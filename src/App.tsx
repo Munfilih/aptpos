@@ -1944,7 +1944,7 @@ export function App() {
               purchaseReturnVouchers={purchaseReturnVouchers}
               sales={sales}
               salesReturnVouchers={salesReturnVouchers}
-              settings={settings}
+              settings={{ ...settings, posScreenLayout: isRposMode ? 'rpos' : 'pos' }}
               theme={theme}
               onRefreshProducts={refreshProducts}
               editProductRequest={productEditRequest}
@@ -1974,7 +1974,7 @@ export function App() {
                 purchaseReturnVouchers={purchaseReturnVouchers}
                 sales={sales}
                 salesReturnVouchers={salesReturnVouchers}
-                settings={settings}
+                settings={{ ...settings, posScreenLayout: isRposMode ? 'rpos' : 'pos' }}
                 theme={theme}
                 onRefreshProducts={refreshProducts}
                 createProductRequest={productCreateRequest}
