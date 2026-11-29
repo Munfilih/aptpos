@@ -60,6 +60,7 @@ import { APP_COMPONENTS, APP_VERSIONS } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { BUILT_IN_PAYMENT_METHODS, getPaymentMethods } from '../utils/paymentMethods';
 import { APP_SCREEN_MODE_STORAGE_KEY } from '../utils/appScreenMode';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import {
   PRINT_DOCUMENT_OPTIONS,
   getPrintDocumentFormat,
@@ -4377,7 +4378,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 id="reset-admin-password"
                 type="password"
                 autoComplete="current-password"
-                autoFocus
+                autoFocus={shouldAutoFocusForDesktop()}
                 required
                 value={resetAdminPassword}
                 onChange={(event) => setResetAdminPassword(event.target.value)}
@@ -4986,7 +4987,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               id="version-admin-password"
               type="password"
               autoComplete="current-password"
-              autoFocus
+              autoFocus={shouldAutoFocusForDesktop()}
               required
               value={versionAdminPassword}
               onChange={(event) => setVersionAdminPassword(event.target.value)}

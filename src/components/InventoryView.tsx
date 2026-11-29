@@ -35,6 +35,7 @@ import type {
 import { useLanguage } from '../i18n/LanguageContext';
 import { ProductImage } from './ProductImage';
 import { isFlyErpServiceCategory } from '../utils/flyErpServices';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 
 const TRAVEL_SERVICES_CATEGORY = 'Travel Services';
 
@@ -430,7 +431,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   }, [isFlyErpMode]);
 
   useEffect(() => {
-    if (!modalOpen || editingProduct) return;
+    if (!modalOpen || editingProduct || !shouldAutoFocusForDesktop()) return;
     const frame = window.requestAnimationFrame(() => productNameInputRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, [modalOpen, editingProduct]);

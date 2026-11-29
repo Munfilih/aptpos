@@ -1,5 +1,7 @@
 const PWA_SYSTEM_CODE_KEY = 'aptpos_pwa_system_code_v1';
+const PWA_SESSION_SYSTEM_CODE_KEY = 'aptpos_pwa_system_code_session_v1';
 const PWA_TERMINAL_NAME_KEY = 'aptpos_pwa_terminal_name_v1';
+let cachedPwaSystemCode: string | null = null;
 
 export interface DeferredInstallPrompt extends Event {
   prompt: () => Promise<void>;
@@ -64,25 +66,41 @@ export function isRemoteLanBrowser(): boolean {
   return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]';
 }
 
-function generateTenDigitCode(): string {
-  const bytes = new Uint8Array(8);
+function generatePwaSystemCode(): string {
+  const bytes = new Uint8Array(10);
   crypto.getRandomValues(bytes);
-  let value = 0n;
-  for (const b of bytes) {
-    value = (value << 8n) | BigInt(b);
-  }
-  return (value % 10_000_000_000n).toString().padStart(10, '0');
+  const codeValue = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase();
+  return `APT-${codeValue.match(/.{4}/g)!.join('-')}`;
 }
 
 export function getOrCreatePwaSystemCode(): string {
+  if (cachedPwaSystemCode) return cachedPwaSystemCode;
   try {
     const existing = localStorage.getItem(PWA_SYSTEM_CODE_KEY);
-    if (existing && /^\d{10}$/.test(existing)) return existing;
-    const created = generateTenDigitCode();
+    if (existing && (/^\d{10}$/.test(existing) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(existing))) {
+      cachedPwaSystemCode = existing;
+      return existing;
+    }
+    const created = generatePwaSystemCode();
     localStorage.setItem(PWA_SYSTEM_CODE_KEY, created);
+    cachedPwaSystemCode = created;
     return created;
   } catch {
-    return generateTenDigitCode();
+    try {
+      const existing = sessionStorage.getItem(PWA_SESSION_SYSTEM_CODE_KEY);
+      if (existing && (/^\d{10}$/.test(existing) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(existing))) {
+        cachedPwaSystemCode = existing;
+        return existing;
+      }
+      cachedPwaSystemCode = generatePwaSystemCode();
+      sessionStorage.setItem(PWA_SESSION_SYSTEM_CODE_KEY, cachedPwaSystemCode);
+      return cachedPwaSystemCode;
+    } catch {
+      cachedPwaSystemCode = generatePwaSystemCode();
+      return cachedPwaSystemCode;
+    }
   }
 }
 
@@ -110,7 +128,7 @@ export function setPwaTerminalName(name: string): void {
 }
 
 /**
- * Automatically injects this browser/tablet's persistent 10-digit System Code
+ * Automatically injects this browser/tablet's persistent System Code
  * into same-origin `/api/*` requests when opened over LAN Wi-Fi outside Electron,
  * so mobile/tablet PWAs integrate seamlessly with the Primary Server's
  * Additional System Registration security gate.

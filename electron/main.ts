@@ -15,8 +15,9 @@ import {
   DEFAULT_SERVER_PORT,
   defaultTerminalConfig,
   discoverLanServers,
-  getLocalHardwareSystemCode,
+  readOrCreateLocalSystemCode,
   readTerminalConfig,
+  saveLocalSystemCode,
   sanitizeTerminalConfig,
   startLanDiscoveryResponder,
   testServerConnection,
@@ -1600,10 +1601,10 @@ ipcMain.handle('pos:terminal:save-config', async (event, rawConfig: unknown) => 
   return saved;
 });
 
-ipcMain.handle('pos:terminal:get-system-code', (event) => {
+ipcMain.handle('pos:terminal:get-system-code', async (event) => {
   assertTrustedSender(event, true);
   if (!localHardwareSystemCode) {
-    localHardwareSystemCode = getLocalHardwareSystemCode();
+    localHardwareSystemCode = await readOrCreateLocalSystemCode(app.getPath('userData'));
   }
   return localHardwareSystemCode;
 });
@@ -1700,13 +1701,8 @@ if (!app.requestSingleInstanceLock()) {
       } catch (error) {
         console.error('Could not load the saved screen mode; using the launch mode.', error);
       }
-      try {
-        localHardwareSystemCode = getLocalHardwareSystemCode();
-      } catch (error) {
-        console.warn('Could not read hardware System Code in main process:', error);
-      }
-
       activeTerminalConfig = await readTerminalConfig(app.getPath('userData'));
+      localHardwareSystemCode = await readOrCreateLocalSystemCode(app.getPath('userData'));
       initializeAutoUpdater();
 
       if (!isDev && activeTerminalConfig.mode === 'client') {
@@ -1763,6 +1759,23 @@ if (!app.requestSingleInstanceLock()) {
         ? process.env.ELECTRON_START_URL!
         : `http://127.0.0.1:${port}`;
       await waitForServer(`${new URL(targetUrl).origin}/api/health`);
+      const codeResponse = await fetch(`http://127.0.0.1:${port}/api/registration/system-code`);
+      const codeResult = await codeResponse.json() as { systemCode?: unknown; error?: unknown };
+      const systemCode = typeof codeResult.systemCode === 'string'
+        ? codeResult.systemCode.trim().toUpperCase()
+        : '';
+      if (
+        !codeResponse.ok ||
+        (!/^\d{10}$/.test(systemCode) && !/^APT(?:-[A-Z0-9]{4}){5}$/.test(systemCode))
+      ) {
+        throw new Error(
+          typeof codeResult.error === 'string'
+            ? codeResult.error
+            : 'Could not load this installation’s System Code.'
+        );
+      }
+      localHardwareSystemCode = systemCode;
+      await saveLocalSystemCode(app.getPath('userData'), systemCode);
       createWindow(targetUrl, currentScreenMode);
       if (app.isPackaged) {
         setTimeout(() => {

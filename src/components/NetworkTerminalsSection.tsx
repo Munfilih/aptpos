@@ -13,19 +13,16 @@ import {
   Shield,
   ShieldCheck,
   Smartphone,
-  Trash2,
   Wifi,
-  Ban,
-  Play,
 } from 'lucide-react';
 import type {
   LanDiscoveredServer,
-  LinkedTerminal,
   NetworkServerInfo,
   TerminalConfig,
   TerminalMode,
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
+import { getOrCreatePwaSystemCode, isRemoteLanBrowser } from '../utils/pwaClient';
 
 const DEFAULT_PORT = 43187;
 
@@ -46,7 +43,6 @@ export const NetworkTerminalsSection: React.FC = () => {
 
   const [localSystemCode, setLocalSystemCode] = useState('');
   const [networkInfo, setNetworkInfo] = useState<NetworkServerInfo | null>(null);
-  const [linkedTerminals, setLinkedTerminals] = useState<LinkedTerminal[]>([]);
   const [discoveredServers, setDiscoveredServers] = useState<LanDiscoveredServer[]>([]);
   const [scanning, setScanning] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -61,12 +57,10 @@ export const NetworkTerminalsSection: React.FC = () => {
 
   const loadData = useCallback(async () => {
     try {
-      const [infoRes, terminalsRes] = await Promise.all([
-        fetch('/api/network/info').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch('/api/terminals').then((r) => (r.ok ? r.json() : [])).catch(() => []),
-      ]);
+      const infoRes = await fetch('/api/network/info')
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
       if (infoRes) setNetworkInfo(infoRes as NetworkServerInfo);
-      if (Array.isArray(terminalsRes)) setLinkedTerminals(terminalsRes as LinkedTerminal[]);
 
       if (window.electronAPI?.getTerminalConfig) {
         const loadedCfg = await window.electronAPI.getTerminalConfig();
@@ -85,6 +79,8 @@ export const NetworkTerminalsSection: React.FC = () => {
       if (window.electronAPI?.getLocalSystemCode) {
         const code = await window.electronAPI.getLocalSystemCode().catch(() => '');
         setLocalSystemCode(code);
+      } else if (isRemoteLanBrowser()) {
+        setLocalSystemCode(getOrCreatePwaSystemCode());
       } else if (infoRes && (infoRes as NetworkServerInfo).primarySystemCode) {
         setLocalSystemCode((infoRes as NetworkServerInfo).primarySystemCode);
       }
@@ -266,36 +262,6 @@ export const NetworkTerminalsSection: React.FC = () => {
     }
   };
 
-  const handleTerminalStatusChange = async (code: string, status: 'active' | 'blocked') => {
-    try {
-      const res = await fetch(`/api/terminals/${encodeURIComponent(code)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      });
-      if (!res.ok) throw new Error('Failed to update terminal status.');
-      await loadData();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to update terminal.',
-      });
-    }
-  };
-
-  const handleRemoveTerminal = async (code: string) => {
-    try {
-      const res = await fetch(`/api/terminals/${encodeURIComponent(code)}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Failed to remove terminal.');
-      await loadData();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to remove terminal.',
-      });
-    }
-  };
-
   const modeCards: Array<{
     id: TerminalMode;
     title: string;
@@ -474,8 +440,8 @@ export const NetworkTerminalsSection: React.FC = () => {
               <div className="text-xs text-slate-700">
                 <strong>{isRtl ? 'تذكير مهم:' : 'Important:'}</strong>{' '}
                 {isRtl
-                  ? 'بعد الاتصال بالخادم الرئيسي، يمكنك تسجيل رمز هذا الجهاز (10 أرقام) تحت الرقم التسلسلي للنشاط التجاري أو استخدام التفعيل التجريبي (نفس الإجراء العادي) بدون قاعدة بيانات محلية.'
-                  : 'After connecting, register this device’s 10-digit System Code under your business Serial Key or use Demo Activation (same as normal setup) — no local database required.'}
+                  ? 'بعد الاتصال بالخادم الرئيسي، يمكنك تسجيل رمز هذا الجهاز ضمن الرقم التسلسلي للنشاط التجاري أو استخدام التفعيل التجريبي (نفس الإجراء العادي) بدون قاعدة بيانات محلية.'
+                  : 'After connecting, register this device’s System Code under your business Serial Key or use Demo Activation (same as normal setup) — no local database required.'}
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -670,8 +636,8 @@ export const NetworkTerminalsSection: React.FC = () => {
                 </div>
                 <p className="text-xs leading-relaxed text-slate-600">
                   {isRtl
-                    ? 'امسح رمز QR بكاميرا الهاتف أو التابلت على نفس شبكة Wi-Fi لفتح aptPOS وتثبيته على الشاشة الرئيسية. سيحصل الجهاز تلقائياً على رمز نظام من 10 أرقام لتسجيله في بوابة الإدارة.'
-                    : 'Scan this QR code with a phone or tablet on the same store Wi-Fi to open aptPOS and add it to the Home Screen. The device automatically gets its own 10-digit System Code for Admin Portal approval.'}
+                    ? 'امسح رمز QR بكاميرا الهاتف أو التابلت على نفس شبكة Wi-Fi لفتح aptPOS وتثبيته على الشاشة الرئيسية. سيحصل الجهاز تلقائياً على رمز نظام لتسجيله في بوابة الإدارة.'
+                    : 'Scan this QR code with a phone or tablet on the same store Wi-Fi to open aptPOS and add it to the Home Screen. The device automatically gets its own System Code for Admin Portal approval.'}
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <code className="rounded-md border border-blue-200 bg-white px-2.5 py-1 font-mono text-xs font-semibold text-blue-700">
@@ -708,165 +674,6 @@ export const NetworkTerminalsSection: React.FC = () => {
         </div>
       )}
 
-      {/* Linked Additional Systems Table */}
-      {config.mode !== 'client' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-sm font-bold text-slate-900">
-                {isRtl
-                  ? `الأجهزة الإضافية المرتبطة (${linkedTerminals.length})`
-                  : `Linked Additional Systems (${linkedTerminals.length})`}
-              </h4>
-              <p className="text-xs text-slate-500">
-                {isRtl
-                  ? 'الأجهزة المعتمدة عبر بوابة الإدارة للاتصال بقاعدة البيانات المحلية.'
-                  : 'Additional PCs approved via the Admin Portal and authorized to access this Primary Server.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void loadData()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              {isRtl ? 'تحديث القائمة' : 'Refresh List'}
-            </button>
-          </div>
-
-          <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full text-start text-sm">
-              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-4 py-2.5 text-start">{isRtl ? 'اسم الكاونتر' : 'Terminal Name'}</th>
-                  <th className="px-4 py-2.5 text-start">{isRtl ? 'رمز النظام' : 'System Code'}</th>
-                  <th className="px-4 py-2.5 text-start">{isRtl ? 'الحالة' : 'Status'}</th>
-                  <th className="px-4 py-2.5 text-start">{isRtl ? 'آخر IP' : 'Last IP'}</th>
-                  <th className="px-4 py-2.5 text-start">{isRtl ? 'آخر نشاط' : 'Last Seen'}</th>
-                  <th className="px-4 py-2.5 text-end">{isRtl ? 'إجراءات' : 'Actions'}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {linkedTerminals.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
-                      {isRtl
-                        ? 'لا توجد أجهزة إضافية مرتبطة بعد. قم بتثبيت aptPOS على جهاز إضافي واختر "جهاز إضافي (عميل شبكة)".'
-                        : 'No additional terminals linked yet. Install aptPOS on another PC and choose Additional PC (Client Mode).'}
-                    </td>
-                  </tr>
-                ) : (
-                  linkedTerminals.map((term) => {
-                    const lastSeenMs = term.lastSeenAt ? Date.parse(term.lastSeenAt) : 0;
-                    const isOnline =
-                      term.status === 'active' && lastSeenMs > 0 && Date.now() - lastSeenMs < 120_000;
-                    return (
-                      <tr key={term.clientSystemCode} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5 font-semibold text-slate-900">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`h-2 w-2 rounded-full ${
-                                isOnline ? 'bg-emerald-500' : 'bg-slate-300'
-                              }`}
-                            />
-                            {term.terminalName || '—'}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-xs font-bold text-blue-700">
-                          {term.clientSystemCode}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                                term.status === 'active'
-                                  ? 'bg-emerald-100 text-emerald-700'
-                                  : term.status === 'blocked'
-                                    ? 'bg-red-100 text-red-700'
-                                    : 'bg-amber-100 text-amber-700'
-                              }`}
-                            >
-                              {term.status === 'active'
-                                ? isRtl
-                                  ? 'نشط'
-                                  : 'Active'
-                                : term.status === 'blocked'
-                                  ? isRtl
-                                    ? 'محظور'
-                                    : 'Blocked'
-                                  : isRtl
-                                    ? 'قيد الانتظار'
-                                    : 'Pending'}
-                            </span>
-                            {term.status === 'active' && term.licenseType && (
-                              <span
-                                className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                  term.licenseType === 'demo'
-                                    ? 'bg-blue-100 text-blue-700'
-                                    : 'bg-purple-100 text-purple-700'
-                                }`}
-                              >
-                                {term.licenseType === 'demo'
-                                  ? isRtl
-                                    ? 'تجريبي'
-                                    : 'Demo'
-                                  : isRtl
-                                    ? 'مسجل'
-                                    : 'Serial'}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-xs text-slate-600">
-                          {term.lastIp || '—'}
-                        </td>
-                        <td className="px-4 py-2.5 text-xs text-slate-500">
-                          {term.lastSeenAt ? new Date(term.lastSeenAt).toLocaleString() : '—'}
-                        </td>
-                        <td className="px-4 py-2.5 text-end">
-                          <div className="inline-flex items-center gap-1.5">
-                            {term.status === 'blocked' ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleTerminalStatusChange(term.clientSystemCode, 'active')
-                                }
-                                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                              >
-                                <Play className="h-3 w-3" />
-                                {isRtl ? 'تفعيل' : 'Unblock'}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleTerminalStatusChange(term.clientSystemCode, 'blocked')
-                                }
-                                className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-700 hover:bg-amber-100"
-                              >
-                                <Ban className="h-3 w-3" />
-                                {isRtl ? 'حظر' : 'Block'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => void handleRemoveTerminal(term.clientSystemCode)}
-                              className="inline-flex items-center rounded-md border border-red-200 bg-red-50 p-1.5 text-red-600 hover:bg-red-100"
-                              title={isRtl ? 'حذف' : 'Remove'}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

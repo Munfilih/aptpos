@@ -1229,6 +1229,7 @@ async function startServer(): Promise<Server> {
   const LAN_AUTH_EXEMPT_PATHS = new Set([
     '/api/health',
     '/api/network/info',
+    '/api/registration/system-code',
     '/api/terminals/status',
     '/api/terminals/register',
     '/api/terminals/request',
@@ -1538,7 +1539,7 @@ async function startServer(): Promise<Server> {
         : (req.header('x-terminal-name') || '').trim().slice(0, 80);
 
       if (!isValidSystemCodeFormat(clientSystemCode)) {
-        res.status(400).json({ error: 'A valid 10-digit System Code is required.' });
+        res.status(400).json({ error: 'A valid System Code is required.' });
         return;
       }
       if ((!/^\d{16}$/.test(registrationKey) && registrationKey.length < 24) || registrationKey.length > 128) {
@@ -1619,7 +1620,7 @@ async function startServer(): Promise<Server> {
       const requestedBy = requestedByRaw.slice(0, 80);
 
       if (!isValidSystemCodeFormat(clientSystemCode)) {
-        res.status(400).json({ error: 'A valid 10-digit System Code is required.' });
+        res.status(400).json({ error: 'A valid System Code is required.' });
         return;
       }
       const primarySystemCode = await getRegistrationSystemCode();
@@ -1679,7 +1680,7 @@ async function startServer(): Promise<Server> {
         : (req.header('x-terminal-name') || '').trim().slice(0, 80);
 
       if (!isValidSystemCodeFormat(clientSystemCode)) {
-        res.status(400).json({ error: 'A valid 10-digit System Code is required.' });
+        res.status(400).json({ error: 'A valid System Code is required.' });
         return;
       }
       if (!activationKey || activationKey.length < 10 || activationKey.length > 256) {
@@ -1810,9 +1811,21 @@ async function startServer(): Promise<Server> {
     }
   });
 
-  app.get('/api/registration/system-code', async (_req, res) => {
+  app.get('/api/registration/system-code', async (req, res) => {
     try {
-      res.json({ systemCode: await getRegistrationSystemCode() });
+      const primarySystemCode = await getRegistrationSystemCode();
+      const terminalSystemCode = (req.header('x-terminal-system-code') || '').trim().toUpperCase();
+      const localRequest = isLoopbackIp(normalizeRemoteIp(req.socket.remoteAddress));
+      if (!localRequest && !isValidSystemCodeFormat(terminalSystemCode)) {
+        res.status(400).json({ error: 'Could not determine this terminal’s System Code.' });
+        return;
+      }
+      res.json({
+        systemCode:
+          isValidSystemCodeFormat(terminalSystemCode) && terminalSystemCode !== primarySystemCode
+            ? terminalSystemCode
+            : primarySystemCode,
+      });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }

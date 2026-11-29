@@ -719,6 +719,10 @@
   background-image: none;
 }
 
+[data-theme="medium"].pos-app-shell[data-screen-mode="rpos"] .rpos-product-card {
+  background-color: #ffffff;
+}
+
 .pos-app-shell {
   font-family: var(--font-sans);
   background-color: var(--theme-bg);
@@ -1338,10 +1342,11 @@
 .settings-content-scroll {
   background: var(--theme-bg);
   color: var(--theme-ink);
+  overflow-anchor: none;
 }
 
 .settings-content-inner {
-  padding-bottom: 5.5rem;
+  padding-bottom: 4rem;
 }
 
 .settings-floating-save {

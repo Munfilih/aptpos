@@ -3,6 +3,7 @@ import { Languages, Loader2, X } from 'lucide-react';
 import type { Customer } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { translateEnglishToArabic } from '../utils/arabicTranslate';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 
 interface CustomerFormState {
   name: string;
@@ -176,7 +177,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
               <input
                 type="text"
                 required
-                autoFocus
+                autoFocus={shouldAutoFocusForDesktop()}
                 value={form.name}
                 onChange={(event) => setForm({ ...form, name: event.target.value })}
                 placeholder="e.g., Al Rajhi Trading Co."

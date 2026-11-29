@@ -66,6 +66,7 @@ import type {
 } from './types/pos';
 import { APP_COMPONENTS, APP_VERSIONS } from './types/pos';
 import { parseVersionComponentPolicies } from './utils/versionComponentPolicies';
+import { shouldAutoFocusForDesktop } from './utils/focusBehavior';
 import {
   getStoredAppScreenMode,
   getAppProductName,
@@ -2298,7 +2299,7 @@ export function App() {
                     document.getElementById('pos-barcode-scanner-input') ||
                     document.querySelector('[data-erp-first-barcode="true"]')
                   ) as HTMLInputElement | null;
-                  if (target && !target.disabled) {
+                  if (shouldAutoFocusForDesktop() && target && !target.disabled) {
                     target.focus();
                     target.select();
                   }
@@ -2325,7 +2326,7 @@ export function App() {
                     document.getElementById('pos-barcode-scanner-input') ||
                     document.querySelector('[data-erp-first-barcode="true"]')
                   ) as HTMLInputElement | null;
-                  if (target && !target.disabled) {
+                  if (shouldAutoFocusForDesktop() && target && !target.disabled) {
                     target.focus();
                     target.select();
                   }

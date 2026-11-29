@@ -4,6 +4,7 @@ import type { AppScreenMode, DemoAccessStatus, UserSession } from '../types/pos'
 import { useLanguage } from '../i18n/LanguageContext';
 import { parseDemoActivationResult } from '../utils/demoActivation';
 import { getAppProductName } from '../utils/appScreenMode';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 
 function getDemoCredentialError(username: string, password: string, isRtl: boolean): string | null {
   if (!username || !/^[A-Za-z0-9._-]+$/.test(username) || username.toLowerCase() === 'aptadmin') {
@@ -177,7 +178,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({
 
   useEffect(() => {
     if (splashState !== 'ready') return;
-    usernameRef.current?.focus();
+    if (shouldAutoFocusForDesktop()) usernameRef.current?.focus();
   }, [splashState]);
 
   const handleUsernameKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

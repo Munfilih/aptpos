@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
+import { randomBytes } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   openSqliteDatabase,
   openSqliteFromBuffer,
   type CompatibleDatabase,
 } from './sqliteAdapter';
-import { getHardwareSystemIdentity } from './systemIdentity';
 
 type Database = CompatibleDatabase;
 import type {
@@ -3619,28 +3619,29 @@ export async function markPrintQueueJobPrinted(id: number): Promise<boolean> {
 }
 
 function getSystemCode(database: Database): string {
-  const { fingerprint, systemCode } = getHardwareSystemIdentity();
   const existing = database.exec(
-    'SELECT system_code, hardware_fingerprint FROM app_installation WHERE id = 1'
+    'SELECT system_code FROM app_installation WHERE id = 1'
   );
   const current = existing[0]?.values[0];
+  const currentSystemCode = String(current?.[0] || '').trim().toUpperCase();
 
   if (
     current &&
-    String(current[1]) === fingerprint &&
-    String(current[0]) === systemCode
+    (/^\d{10}$/.test(currentSystemCode) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(currentSystemCode))
   ) {
-    return systemCode;
+    return currentSystemCode;
   }
+  const codeValue = randomBytes(10).toString('hex').toUpperCase();
+  const systemCode = `APT-${codeValue.match(/.{4}/g)!.join('-')}`;
   if (current) {
     database.run(
-      'UPDATE app_installation SET system_code = ?, hardware_fingerprint = ? WHERE id = 1',
-      [systemCode, fingerprint]
+      'UPDATE app_installation SET system_code = ? WHERE id = 1',
+      [systemCode]
     );
   } else {
     database.run(
-      'INSERT INTO app_installation (id, system_code, hardware_fingerprint) VALUES (1, ?, ?)',
-      [systemCode, fingerprint]
+      'INSERT INTO app_installation (id, system_code) VALUES (1, ?)',
+      [systemCode]
     );
   }
   saveDatabase();

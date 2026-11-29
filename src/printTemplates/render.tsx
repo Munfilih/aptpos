@@ -22,7 +22,36 @@ import type {
 
 const A4_PAGE_SIZE = { width: 210_000, height: 297_000 };
 const A5_PAGE_SIZE = { width: 148_000, height: 210_000 };
-const THERMAL_ROLL_HEIGHT_MICRONS = 3_276_000; // 3276mm standard thermal roll height
+const THERMAL_ROLL_HEIGHT_MICRONS = 3_276_000; // 3276mm max thermal roll height
+const THERMAL_FALLBACK_HEIGHT_MICRONS = 297_000;
+const THERMAL_MIN_HEIGHT_MICRONS = 60_000;
+const SHEET_GOOGLE_FONTS_URL =
+  'https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap';
+
+let cachedSheetFontCssPromise: Promise<string> | null = null;
+
+function resolveSheetFontStyleTag(): Promise<string> {
+  if (cachedSheetFontCssPromise) return cachedSheetFontCssPromise;
+  if (typeof fetch !== 'function' || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return Promise.resolve('');
+  }
+  cachedSheetFontCssPromise = (async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 500);
+    try {
+      const response = await fetch(SHEET_GOOGLE_FONTS_URL, { signal: controller.signal });
+      if (!response.ok) return '';
+      const css = await response.text();
+      const safeCss = css.replace(/<\/style/gi, '<\\/style');
+      return safeCss.trim() ? `<style>${safeCss}</style>` : '';
+    } catch {
+      return '';
+    } finally {
+      clearTimeout(timeout);
+    }
+  })();
+  return cachedSheetFontCssPromise;
+}
 
 function isSheetFormat(format: PaperWidth): boolean {
   return format === 'A4' || format === 'A5' || format === 'Custom';
@@ -124,7 +153,8 @@ function documentHtml(
   template: PrintTemplateDefinition,
   pageHeightMm: number,
   margins: InvoiceMarginsMm,
-  pageWidthMmOverride?: number
+  pageWidthMmOverride?: number,
+  sheetFontStyleTag = ''
 ): string {
   const sheet = isSheetFormat(template.format);
   const widthMm = sheet
@@ -158,9 +188,7 @@ function documentHtml(
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${escapeHtml(documentTitle)}</title>
-    ${sheet ? `<link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">` : ''}
+    ${sheet ? sheetFontStyleTag : ''}
     <style>
       @page { size: ${pageSize}; margin: ${pageTopMarginMm}mm ${margins.right}mm ${pageBottomMarginMm}mm ${margins.left}mm; ${pageFooterRules} }
       *, *::before, *::after { box-sizing: border-box; }
@@ -199,7 +227,19 @@ function documentHtml(
 </html>`;
 }
 
+function raceTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => {
+      window.setTimeout(() => resolve(fallback), ms);
+    }),
+  ]);
+}
+
 async function measureThermalHeight(html: string, verticalMarginsMm: number): Promise<number> {
+  if (typeof document === 'undefined' || !document.body) {
+    return THERMAL_FALLBACK_HEIGHT_MICRONS;
+  }
   const frame = document.createElement('iframe');
   frame.title = 'Print template measurement';
   frame.setAttribute('aria-hidden', 'true');
@@ -211,27 +251,48 @@ async function measureThermalHeight(html: string, verticalMarginsMm: number): Pr
     height: '1200mm',
     border: '0',
     visibility: 'hidden',
+    pointerEvents: 'none',
   });
   document.body.appendChild(frame);
 
   try {
-    const loaded = new Promise<void>((resolve, reject) => {
-      frame.onload = () => resolve();
+    const loaded = new Promise<boolean>((resolve, reject) => {
+      frame.onload = () => resolve(true);
       frame.onerror = () => reject(new Error('Could not render the print template for measurement.'));
     });
     frame.srcdoc = html.replace(/@page \{ size: [^;]+;/, '@page { size: 100mm 1200mm;');
-    await loaded;
+    const didLoad = await raceTimeout(loaded, 1000, false);
+    if (!didLoad) return THERMAL_FALLBACK_HEIGHT_MICRONS;
 
     const frameDocument = frame.contentDocument;
-    if (!frameDocument) throw new Error('The print template measurement frame is unavailable.');
-    await frameDocument.fonts?.ready;
+    if (!frameDocument) return THERMAL_FALLBACK_HEIGHT_MICRONS;
+
+    if (frameDocument.fonts?.ready) {
+      await raceTimeout(frameDocument.fonts.ready.then(() => undefined), 300, undefined);
+    }
+    const pendingImages = Array.from(frameDocument.images || []).map((img) =>
+      img.complete
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            img.addEventListener('load', () => resolve(), { once: true });
+            img.addEventListener('error', () => resolve(), { once: true });
+          })
+    );
+    if (pendingImages.length > 0) {
+      await raceTimeout(Promise.all(pendingImages).then(() => undefined), 500, undefined);
+    }
+
     const documentElement = frameDocument.querySelector<HTMLElement>('[data-print-document]');
-    if (!documentElement) throw new Error('The print template content is unavailable.');
+    if (!documentElement) return THERMAL_FALLBACK_HEIGHT_MICRONS;
     const heightPx = documentElement.getBoundingClientRect().height;
     if (!Number.isFinite(heightPx) || heightPx <= 0) {
-      throw new Error('Could not measure the print template height.');
+      return THERMAL_FALLBACK_HEIGHT_MICRONS;
     }
-    return Math.ceil((heightPx * 25_400) / 96) + Math.ceil(verticalMarginsMm * 1000) + 4_000;
+    const measuredMicrons =
+      Math.ceil((heightPx * 25_400) / 96) + Math.ceil(verticalMarginsMm * 1000) + 8_000;
+    return Math.min(THERMAL_ROLL_HEIGHT_MICRONS, Math.max(THERMAL_MIN_HEIGHT_MICRONS, measuredMicrons));
+  } catch {
+    return THERMAL_FALLBACK_HEIGHT_MICRONS;
   } finally {
     frame.remove();
   }
@@ -308,7 +369,8 @@ export async function createPrintTemplateJob(
   const sheetDims = sheet
     ? resolveSheetDimensionsMm(template.format, configuredProfile?.customWidthMm, configuredProfile?.customHeightMm)
     : undefined;
-  const pageSize = template.format === 'A4'
+  const sheetFontStyleTag = sheet ? await resolveSheetFontStyleTag() : '';
+  const initialPageSize = template.format === 'A4'
     ? A4_PAGE_SIZE
     : template.format === 'A5'
       ? A5_PAGE_SIZE
@@ -316,10 +378,29 @@ export async function createPrintTemplateJob(
         ? { width: Math.round(sheetDims.widthMm * 1000), height: Math.round(sheetDims.heightMm * 1000) }
         : {
             width: Number.parseInt(template.format, 10) * 1000,
-            height: THERMAL_ROLL_HEIGHT_MICRONS,
+            height: THERMAL_FALLBACK_HEIGHT_MICRONS,
           };
+  const initialHtml = documentHtml(
+    resolvedData,
+    template,
+    initialPageSize.height / 1000,
+    margins,
+    sheetDims?.widthMm,
+    sheetFontStyleTag
+  );
+  const pageSize = sheet
+    ? initialPageSize
+    : {
+        width: initialPageSize.width,
+        height: await measureThermalHeight(initialHtml, margins.top + margins.bottom),
+      };
   const pageHeightMm = pageSize.height / 1000;
-  const html = documentHtml(resolvedData, template, pageHeightMm, margins, sheetDims?.widthMm);
+  const html = sheet
+    ? initialHtml
+    : initialHtml.replace(
+        /@page \{ size: [^;]+;/,
+        `@page { size: ${pageSize.width / 1000}mm ${pageHeightMm}mm;`
+      );
   const rawPrinterName =
     configuredProfile?.printerName ||
     (data.documentType === 'kot' ? settings.kotPrinter : settings.defaultPrinter) ||
@@ -456,30 +537,64 @@ export async function printTemplateJob(job: PrintTemplateJob): Promise<boolean> 
 
   const frame = document.createElement('iframe');
   frame.title = 'Print document';
-  frame.style.position = 'fixed';
-  frame.style.left = '0';
-  frame.style.top = '0';
-  frame.style.width = '1px';
-  frame.style.height = '1px';
-  frame.style.border = '0';
+  Object.assign(frame.style, {
+    position: 'fixed',
+    left: '0',
+    top: '0',
+    width: '1px',
+    height: '1px',
+    border: '0',
+    opacity: '0',
+    pointerEvents: 'none',
+  });
   document.body.appendChild(frame);
   const printed = new Promise<boolean>((resolve, reject) => {
-    frame.onload = () => {
-      try {
-        const printWindow = frame.contentWindow;
-        if (!printWindow) throw new Error('The print window is unavailable.');
-        printWindow.addEventListener('afterprint', () => frame.remove(), { once: true });
-        printWindow.focus();
-        printWindow.print();
-        resolve(true);
-      } catch (error) {
+    let settled = false;
+    const loadTimeout = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      frame.remove();
+      reject(new Error('Timed out while preparing the print document.'));
+    }, 10_000);
+
+    frame.addEventListener(
+      'error',
+      () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(loadTimeout);
         frame.remove();
-        reject(error);
-      }
-    };
+        reject(new Error('Could not load the print document.'));
+      },
+      { once: true }
+    );
+
+    frame.addEventListener(
+      'load',
+      () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(loadTimeout);
+        window.setTimeout(() => {
+          try {
+            const printWindow = frame.contentWindow;
+            if (!printWindow) throw new Error('The print window is unavailable.');
+            const cleanup = () => frame.remove();
+            printWindow.addEventListener('afterprint', cleanup, { once: true });
+            window.setTimeout(cleanup, 60_000);
+            printWindow.focus();
+            printWindow.print();
+            resolve(true);
+          } catch (error) {
+            frame.remove();
+            reject(error);
+          }
+        }, 0);
+      },
+      { once: true }
+    );
   });
   frame.srcdoc = job.html;
-  window.setTimeout(() => frame.remove(), 60_000);
   return printed;
 }
 

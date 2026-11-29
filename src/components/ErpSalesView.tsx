@@ -3,6 +3,7 @@ import { AlertCircle, Plus, Save, Search, Trash2, X } from 'lucide-react';
 import type { Customer, Product, Sale, StoreSettings } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { calculateSalesTax } from '../utils/salesTax';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import { AppDateInput } from './AppDateInput';
 
 interface ErpSalesViewProps {
@@ -118,7 +119,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   };
 
   useEffect(() => {
-    focusCell(1, 'productSearch', false);
+    if (shouldAutoFocusForDesktop()) focusCell(1, 'productSearch', false);
   }, []);
 
   useEffect(() => {

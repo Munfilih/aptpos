@@ -1,9 +1,7 @@
 import React, { useState } from 'react';
 import {
-  ArrowLeft,
   Banknote,
   CheckCircle2,
-  ChevronRight,
   CreditCard,
   Download,
   FileText,
@@ -57,7 +55,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
   sale,
   sales,
   settings,
-  appScreenMode,
   customer,
   queuedOffline,
   isReprint = false,
@@ -65,7 +62,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
 }) => {
   const { isRtl } = useLanguage();
   const text = (english: string, arabic: string) => isRtl ? arabic : english;
-  const [selectedDocument, setSelectedDocument] = useState<SaleDocument | null>(null);
   const [busy, setBusy] = useState(false);
   const [printingDirectDoc, setPrintingDirectDoc] = useState<SaleDocument | null>(null);
   const [savingPdfDirectDoc, setSavingPdfDirectDoc] = useState<SaleDocument | null>(null);
@@ -77,9 +73,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
   >({});
   const isDraftSale = sale.status === 'DRAFT';
   const isFlyErpSale = sale.appScreenMode === 'flyerp';
-  const isFlyErpMode = isFlyErpSale || appScreenMode === 'flyerp';
-  const isRposSale = sale.appScreenMode === 'rpos';
-  const isDirectPrintMode = isRposSale || isFlyErpMode;
   const defaultFormatFallback = isFlyErpSale ? 'A4' : (settings.paperWidth || '80mm');
   const paymentMethod = sale.paymentMethod.trim().toUpperCase();
   const canPrintCashReceipt = !isDraftSale && Boolean(settings.enableCashReceipt) && paymentMethod.includes('CASH');
@@ -88,15 +81,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     Boolean(settings.enableCashReceipt) &&
     (paymentMethod.includes('CARD') || paymentMethod.includes('BANK'));
   const canPrintKot = !isDraftSale && sale.appScreenMode === 'rpos' && settings.enableKot === true;
-
-  const documentTitle = (document: SaleDocument) => {
-    if (document === 'cash-receipt') return text('Cash Receipt', 'إيصال نقدي');
-    if (document === 'bank-receipt') return text('Bank Receipt', 'إيصال بنكي');
-    if (document === 'kot') return text('Kitchen Order (KOT)', 'طلب المطبخ (KOT)');
-    return isDraftSale
-      ? text('Sales Draft', 'مسودة مبيعات')
-      : text('Sales Invoice', 'فاتورة المبيعات');
-  };
 
   const getDocumentPrintSummary = (docType: SaleDocument) => {
     const effective = buildEffectiveSettings(docType);
@@ -427,11 +411,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     );
   };
 
-  const createSelectedJob = async () => {
-    if (!selectedDocument) throw new Error('Choose a sales document first.');
-    return createJobForDocument(selectedDocument);
-  };
-
   const handleDirectPrint = async (docType: SaleDocument) => {
     if (busy) return;
     setError(null);
@@ -458,46 +437,14 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     }
   };
 
-  const handleDocumentClick = async (docType: SaleDocument) => {
+  const handleSavePdf = async (docTypeOverride: SaleDocument = 'sales-invoice') => {
     if (busy) return;
-    setError(null);
-    setNotice(null);
-    if (!isDirectPrintMode) {
-      setSelectedDocument(docType);
-      return;
-    }
-    await handleDirectPrint(docType);
-  };
-
-  const handlePrint = async () => {
     setBusy(true);
+    setSavingPdfDirectDoc(docTypeOverride);
     setError(null);
     setNotice(null);
     try {
-      const job = await createSelectedJob();
-      const printed = await printTemplateJob({ ...job, silent: false });
-      setNotice(printed
-        ? text('Print dialog opened.', 'تم فتح نافذة الطباعة.')
-        : text('Printing was cancelled.', 'تم إلغاء الطباعة.'));
-      if (printed) setSelectedDocument(null);
-    } catch (printError) {
-      setError(printError instanceof Error
-        ? printError.message
-        : text('Could not print this document.', 'تعذرت طباعة المستند.'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSavePdf = async (docTypeOverride?: SaleDocument) => {
-    if (busy) return;
-    const targetDoc = docTypeOverride ?? selectedDocument ?? 'sales-invoice';
-    setBusy(true);
-    setSavingPdfDirectDoc(targetDoc);
-    setError(null);
-    setNotice(null);
-    try {
-      const job = await createJobForDocument(targetDoc);
+      const job = await createJobForDocument(docTypeOverride);
       const now = new Date();
       const currentDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       const baseFileName = `${sale.receiptNumber}_${currentDateStr}`;
@@ -516,7 +463,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
           setNotice(text('PDF saving was cancelled.', 'تم إلغاء حفظ ملف PDF.'));
         } else {
           setNotice(text(`PDF saved as ${fileName}.`, `تم حفظ ملف PDF باسم ${fileName}.`));
-          setSelectedDocument(null);
         }
       } else {
         const printed = await printTemplateJob({ ...job, html: titledHtml, silent: false });
@@ -526,7 +472,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
               `اختر حفظ كملف PDF. اسم الملف: ${fileName}`
             )
           : text('PDF saving was cancelled.', 'تم إلغاء حفظ ملف PDF.'));
-        if (printed) setSelectedDocument(null);
       }
     } catch (pdfError) {
       setError(pdfError instanceof Error
@@ -536,13 +481,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
       setBusy(false);
       setSavingPdfDirectDoc(null);
     }
-  };
-
-  const closeDocumentChoice = () => {
-    if (busy) return;
-    setSelectedDocument(null);
-    setError(null);
-    setNotice(null);
   };
 
   const currency = settings.currencySymbol || 'SAR';
@@ -578,8 +516,7 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !busy) {
           event.preventDefault();
-          if (selectedDocument) closeDocumentChoice();
-          else onClose();
+          onClose();
         }
       }}
     >
@@ -595,17 +532,13 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 id="flyerp-sale-completion-title" className="truncate text-base font-bold text-slate-900">
-                  {selectedDocument
-                    ? documentTitle(selectedDocument)
-                    : isReprint
-                      ? text('Invoice Summary & Reprint', 'ملخص الفاتورة وإعادة الطباعة')
-                      : text('Invoice Summary', 'ملخص الفاتورة')}
+                  {isReprint
+                    ? text('Invoice Summary & Reprint', 'ملخص الفاتورة وإعادة الطباعة')
+                    : text('Invoice Summary', 'ملخص الفاتورة')}
                 </h2>
-                {!selectedDocument && (
-                  <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${paymentStatusClass}`}>
-                    {paymentStatusLabel}
-                  </span>
-                )}
+                <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${paymentStatusClass}`}>
+                  {paymentStatusLabel}
+                </span>
               </div>
               <p className="mt-0.5 font-mono text-xs text-slate-500">
                 {sale.receiptNumber} · {formattedInvoiceDate}
@@ -615,22 +548,16 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
           <button
             type="button"
             disabled={busy}
-            onClick={selectedDocument ? closeDocumentChoice : onClose}
-            aria-label={selectedDocument
-              ? text('Back to documents', 'العودة إلى المستندات')
-              : text('Close', 'إغلاق')}
+            onClick={onClose}
+            aria-label={text('Close', 'إغلاق')}
             className="rounded-lg p-2 text-slate-500 transition-colors hover:bg-white hover:text-slate-800 disabled:opacity-50"
           >
-            {selectedDocument
-              ? <ArrowLeft className={`h-4 w-4 ${isRtl ? 'rotate-180' : ''}`} />
-              : <X className="h-4 w-4" />}
+            <X className="h-4 w-4" />
           </button>
         </header>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
-          {!selectedDocument && (
-            <>
-              <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
                 <div className="flex items-center justify-between gap-4 border-b border-slate-200 bg-emerald-50/40 px-4 py-3">
                   <div className="min-w-0">
                     <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -714,155 +641,100 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
                 </div>
               </section>
 
-              {queuedOffline && (
-                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-                  {text(
-                    'The sale was saved offline. Printing will be queued until the printer is available.',
-                    'تم حفظ البيع دون اتصال. ستتم إضافة الطباعة إلى قائمة الانتظار حتى تتوفر الطابعة.'
-                  )}
-                </p>
+          {queuedOffline && (
+            <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+              {text(
+                'The sale was saved offline. Printing will be queued until the printer is available.',
+                'تم حفظ البيع دون اتصال. ستتم إضافة الطباعة إلى قائمة الانتظار حتى تتوفر الطابعة.'
               )}
-            </>
+            </p>
           )}
 
-          {!selectedDocument ? (
-            <section className="space-y-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                {text('Documents & Output', 'المستندات والطباعة')}
-              </p>
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleDocumentClick('sales-invoice')}
-                  className="group flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-start transition-colors hover:border-emerald-400 hover:bg-emerald-50/50 disabled:opacity-60"
-                >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700">
-                    {printingDirectDoc === 'sales-invoice'
-                      ? <Loader2 className="h-4.5 w-4.5 animate-spin" />
-                      : <FileText className="h-4.5 w-4.5" />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold text-slate-900">
-                      {isDraftSale
-                        ? text('Sales Draft', 'مسودة مبيعات')
-                        : text('Sales Invoice', 'فاتورة المبيعات')}
-                    </span>
-                    <span className="mt-0.5 block truncate text-[10px] font-medium text-slate-400">
-                      {getDocumentPrintSummary('sales-invoice')}
-                    </span>
-                  </span>
-                  {isDirectPrintMode
-                    ? <Printer className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-emerald-700" />
-                    : <ChevronRight className={`h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-emerald-700 ${isRtl ? 'rotate-180' : ''}`} />}
-                </button>
+          {(() => {
+            const documentButtons: Array<{
+              id: SaleDocument;
+              label: string;
+              icon: React.ReactNode;
+              buttonHoverClass: string;
+              iconBoxClass: string;
+              printerHoverClass: string;
+            }> = [
+              {
+                id: 'sales-invoice',
+                label: isDraftSale
+                  ? text('Sales Draft', 'مسودة مبيعات')
+                  : text('Sales Invoice', 'فاتورة المبيعات'),
+                icon: <FileText className="h-4.5 w-4.5" />,
+                buttonHoverClass: 'hover:border-emerald-400 hover:bg-emerald-50/50',
+                iconBoxClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+                printerHoverClass: 'group-hover:text-emerald-700',
+              },
+              ...(canPrintCashReceipt
+                ? [{
+                    id: 'cash-receipt' as const,
+                    label: text('Cash Receipt', 'إيصال نقدي'),
+                    icon: <Banknote className="h-4.5 w-4.5" />,
+                    buttonHoverClass: 'hover:border-emerald-400 hover:bg-emerald-50/50',
+                    iconBoxClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+                    printerHoverClass: 'group-hover:text-emerald-700',
+                  }]
+                : []),
+              ...(canPrintBankReceipt
+                ? [{
+                    id: 'bank-receipt' as const,
+                    label: text('Bank Receipt', 'إيصال بنكي'),
+                    icon: <CreditCard className="h-4.5 w-4.5" />,
+                    buttonHoverClass: 'hover:border-blue-400 hover:bg-blue-50/50',
+                    iconBoxClass: 'border-blue-200 bg-blue-50 text-blue-700',
+                    printerHoverClass: 'group-hover:text-blue-700',
+                  }]
+                : []),
+              ...(canPrintKot
+                ? [{
+                    id: 'kot' as const,
+                    label: text('Kitchen Order (KOT)', 'طلب المطبخ (KOT)'),
+                    icon: <UtensilsCrossed className="h-4.5 w-4.5" />,
+                    buttonHoverClass: 'hover:border-amber-400 hover:bg-amber-50/50',
+                    iconBoxClass: 'border-amber-200 bg-amber-50 text-amber-700',
+                    printerHoverClass: 'group-hover:text-amber-700',
+                  }]
+                : []),
+            ];
 
-                {canPrintCashReceipt && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDocumentClick('cash-receipt')}
-                    className="group flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-start transition-colors hover:border-emerald-400 hover:bg-emerald-50/50 disabled:opacity-60"
-                  >
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700">
-                      {printingDirectDoc === 'cash-receipt'
-                        ? <Loader2 className="h-4.5 w-4.5 animate-spin" />
-                        : <Banknote className="h-4.5 w-4.5" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold text-slate-900">
-                        {text('Cash Receipt', 'إيصال نقدي')}
+            return (
+              <section className="space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  {text('Documents & Output', 'المستندات والطباعة')}
+                </p>
+                <div className="space-y-2">
+                  {documentButtons.map((doc) => (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDirectPrint(doc.id)}
+                      className={`group flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-start transition-colors disabled:opacity-60 ${doc.buttonHoverClass}`}
+                    >
+                      <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${doc.iconBoxClass}`}>
+                        {printingDirectDoc === doc.id
+                          ? <Loader2 className="h-4.5 w-4.5 animate-spin" />
+                          : doc.icon}
                       </span>
-                      <span className="mt-0.5 block truncate text-[10px] font-medium text-slate-400">
-                        {getDocumentPrintSummary('cash-receipt')}
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold text-slate-900">
+                          {doc.label}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[10px] font-medium text-slate-400">
+                          {getDocumentPrintSummary(doc.id)}
+                        </span>
                       </span>
-                    </span>
-                    {isDirectPrintMode
-                      ? <Printer className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-emerald-700" />
-                      : <ChevronRight className={`h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-emerald-700 ${isRtl ? 'rotate-180' : ''}`} />}
-                  </button>
-                )}
-
-                {canPrintBankReceipt && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDocumentClick('bank-receipt')}
-                    className="group flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-start transition-colors hover:border-blue-400 hover:bg-blue-50/50 disabled:opacity-60"
-                  >
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700">
-                      {printingDirectDoc === 'bank-receipt'
-                        ? <Loader2 className="h-4.5 w-4.5 animate-spin" />
-                        : <CreditCard className="h-4.5 w-4.5" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold text-slate-900">
-                        {text('Bank Receipt', 'إيصال بنكي')}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[10px] font-medium text-slate-400">
-                        {getDocumentPrintSummary('bank-receipt')}
-                      </span>
-                    </span>
-                    {isDirectPrintMode
-                      ? <Printer className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-blue-700" />
-                      : <ChevronRight className={`h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-blue-700 ${isRtl ? 'rotate-180' : ''}`} />}
-                  </button>
-                )}
-
-                {canPrintKot && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDocumentClick('kot')}
-                    className="group flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-start transition-colors hover:border-amber-400 hover:bg-amber-50/50 disabled:opacity-60"
-                  >
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-700">
-                      {printingDirectDoc === 'kot'
-                        ? <Loader2 className="h-4.5 w-4.5 animate-spin" />
-                        : <UtensilsCrossed className="h-4.5 w-4.5" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold text-slate-900">
-                        {text('Kitchen Order (KOT)', 'طلب المطبخ (KOT)')}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[10px] font-medium text-slate-400">
-                        {getDocumentPrintSummary('kot')}
-                      </span>
-                    </span>
-                    {isDirectPrintMode
-                      ? <Printer className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-amber-700" />
-                      : <ChevronRight className={`h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-amber-700 ${isRtl ? 'rotate-180' : ''}`} />}
-                  </button>
-                )}
-              </div>
-            </section>
-          ) : (
-            <section className="rounded-xl border border-slate-200 bg-emerald-50/40 p-4">
-              <p className="text-sm font-semibold text-slate-900">
-                {text('Print or save as PDF?', 'هل تريد الطباعة أم الحفظ كملف PDF؟')}
-              </p>
-              <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handlePrint()}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
-                >
-                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
-                  {text('Print', 'طباعة')}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleSavePdf()}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
-                >
-                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                  {text('Save PDF', 'حفظ PDF')}
-                </button>
-              </div>
-            </section>
-          )}
+                      <Printer className={`h-4 w-4 shrink-0 text-slate-400 ${doc.printerHoverClass}`} />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
 
           {error && (
             <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -878,17 +750,6 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
 
         <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3">
           <div className="flex items-center gap-3">
-            {selectedDocument && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={closeDocumentChoice}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                <ArrowLeft className={`h-4 w-4 ${isRtl ? 'rotate-180' : ''}`} />
-                {text('Back', 'رجوع')}
-              </button>
-            )}
             <button
               type="button"
               disabled={busy}
@@ -907,10 +768,10 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleSavePdf(selectedDocument ?? 'sales-invoice')}
+              onClick={() => void handleSavePdf('sales-invoice')}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 underline-offset-4 hover:text-emerald-800 hover:underline disabled:opacity-50"
             >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              {savingPdfDirectDoc !== null ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
               <span>{text('Save as PDF', 'حفظ كـ PDF')}</span>
             </button>
           </div>
@@ -942,7 +803,7 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
               ? [{ id: 'kot' as const, label: text('Kitchen Order (KOT)', 'طلب المطبخ (KOT)') }]
               : []),
           ]}
-          initialDocument={selectedDocument ?? 'sales-invoice'}
+          initialDocument="sales-invoice"
           overrides={oneTimeOverrides}
           onBuildPreviewJob={(docType, override) =>
             createJobForDocument(docType as SaleDocument, override)

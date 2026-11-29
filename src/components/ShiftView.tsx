@@ -24,6 +24,7 @@ import type {
   UserSession,
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import {
   createPrintTemplateJob,
   printTemplateJob,
@@ -1414,7 +1415,7 @@ export const ShiftView: React.FC<ShiftViewProps> = ({ currentUser, settings, the
                   id="shift-confirm-password"
                   type="password"
                   autoComplete="current-password"
-                  autoFocus
+                  autoFocus={shouldAutoFocusForDesktop()}
                   required
                   value={confirmationPassword}
                   onChange={(event) => setConfirmationPassword(event.target.value)}

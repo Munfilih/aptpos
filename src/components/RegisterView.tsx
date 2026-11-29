@@ -43,6 +43,7 @@ import { createPrintTemplateJob, printTemplateJob } from '../printTemplates/rend
 import { getPrintDocumentFormat, resolvePrintTemplate } from '../printTemplates/catalog';
 import { DocumentTemplate } from '../printTemplates/DocumentTemplate';
 import type { PrintDocumentData } from '../printTemplates/types';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 
 export interface InvoiceTab {
   id: string;
@@ -804,6 +805,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     if (
       !pendingPriceItem ||
       !editingTicketItemId ||
+      !shouldAutoFocusForDesktop() ||
       getCartItemLineId(pendingPriceItem) !== editingTicketItemId
     ) {
       return;
@@ -829,6 +831,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       return;
     }
     setMobileTab('table');
+    if (!shouldAutoFocusForDesktop()) return;
 
     const focusTarget = (initial = false) => {
       if (
@@ -2562,7 +2565,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         type="button"
                         disabled={isOut}
                         onClick={() => addToCart(prod)}
-                        className={`group relative flex w-full select-none flex-col overflow-hidden rounded-2xl border bg-white p-1.5 text-start shadow-sm transition-all active:scale-[0.99] ${
+                        className={`rpos-product-card group relative flex w-full select-none flex-col overflow-hidden rounded-2xl border bg-white p-1.5 text-start shadow-sm transition-all active:scale-[0.99] ${
                           isOut
                             ? 'cursor-not-allowed border-slate-200 opacity-60'
                             : inCartCount > 0
@@ -2574,7 +2577,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                           height: `${productCardHeightIn}in`,
                         }}
                       >
-                        <div className="product-image-surface relative mb-1.5 flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl border border-slate-100 bg-white">
+                        <div className="product-image-surface relative mb-1.5 flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border border-slate-100 bg-white">
                           {!prod.imagePath && !prod.imageData && (
                             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300">
                               <PackageCheck className="h-10 w-10" />
@@ -3580,7 +3583,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         </div>
       )}
 
-      {isRpos && (
+      {isRpos && !isSaleConfirmationOpen && (
         <button
           type="button"
           onClick={() => setMobileTab(mobileTab === 'table' ? 'checkout' : 'table')}

@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import http from 'node:http';
 import os from 'node:os';
@@ -39,10 +39,12 @@ export const LAN_DISCOVERY_PORT = 43188;
 const DISCOVERY_MAGIC_REQ = 'APTPOS_DISCOVER_V1';
 const DISCOVERY_MAGIC_RES = 'APTPOS_SERVER_V1';
 
-let cachedSystemCode: string | null = null;
+let cachedGeneratedSystemCode: string | null = null;
+let cachedLegacySystemCode: string | null = null;
+let cachedHardwareFingerprint: string | null = null;
 
-export function getLocalHardwareSystemCode(): string {
-  if (cachedSystemCode) return cachedSystemCode;
+function getHardwareFingerprint(): string {
+  if (cachedHardwareFingerprint) return cachedHardwareFingerprint;
   if (process.platform !== 'win32') {
     throw new Error('Hardware-based system codes are supported on Windows only.');
   }
@@ -73,18 +75,58 @@ export function getLocalHardwareSystemCode(): string {
     throw new Error('This computer did not provide a valid hardware UUID for its system code.');
   }
 
-  const fingerprint = createHash('sha256')
+  cachedHardwareFingerprint = createHash('sha256')
     .update('aptPOS-registration-system-v1:')
     .update(hardwareUuid)
     .digest('hex');
+  return cachedHardwareFingerprint;
+}
 
-  cachedSystemCode = (
-    BigInt(`0x${fingerprint.slice(0, 16)}`) % 10_000_000_000n
+function createLocalSystemCode(): string {
+  if (cachedGeneratedSystemCode) return cachedGeneratedSystemCode;
+  const codeValue = randomBytes(10).toString('hex').toUpperCase();
+  cachedGeneratedSystemCode = `APT-${codeValue.match(/.{4}/g)!.join('-')}`;
+  return cachedGeneratedSystemCode;
+}
+
+export function getLegacyLocalHardwareSystemCode(): string {
+  if (cachedLegacySystemCode) return cachedLegacySystemCode;
+  cachedLegacySystemCode = (
+    BigInt(`0x${getHardwareFingerprint().slice(0, 16)}`) % 10_000_000_000n
   )
     .toString()
     .padStart(10, '0');
+  return cachedLegacySystemCode;
+}
 
-  return cachedSystemCode;
+export async function readOrCreateLocalSystemCode(userDataDir: string): Promise<string> {
+  const codePath = path.join(userDataDir, 'system-code.txt');
+  try {
+    const stored = (await readFile(codePath, 'utf8')).trim().toUpperCase();
+    if (/^\d{10}$/.test(stored) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(stored)) return stored;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+
+  let hasSavedTerminalConfig = false;
+  try {
+    await readFile(path.join(userDataDir, 'terminal-config.json'));
+    hasSavedTerminalConfig = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+
+  const code = hasSavedTerminalConfig
+    ? getLegacyLocalHardwareSystemCode()
+    : createLocalSystemCode();
+  await mkdir(userDataDir, { recursive: true });
+  await writeFile(codePath, code, 'utf8');
+  return code;
+}
+
+export async function saveLocalSystemCode(userDataDir: string, code: string): Promise<void> {
+  await mkdir(userDataDir, { recursive: true });
+  await writeFile(path.join(userDataDir, 'system-code.txt'), code, 'utf8');
 }
 
 export function defaultTerminalConfig(): TerminalConfig {

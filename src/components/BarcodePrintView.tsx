@@ -18,6 +18,7 @@ import {
 import type { Product, ProductMultiUnit, StoreSettings } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { printTemplateJob } from '../printTemplates/render';
+import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 
 interface BarcodePrintViewProps {
   products: Product[];
@@ -423,7 +424,7 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
 
   useEffect(() => {
     void loadPrinters();
-    barcodeInputRef.current?.focus();
+    if (shouldAutoFocusForDesktop()) barcodeInputRef.current?.focus();
   }, [loadPrinters]);
 
   const activePreset = LABEL_PRESETS.find((p) => p.id === prefs.presetId) || LABEL_PRESETS[2];
