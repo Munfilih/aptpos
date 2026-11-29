@@ -1085,10 +1085,6 @@ async function openCustomerDisplayWindow(): Promise<boolean> {
   return true;
 }
 
-screen.on('display-removed', (_event, display) => {
-  if (display.id === customerDisplayDisplayId) customerDisplayWindow?.close();
-});
-
 ipcMain.handle('pos:choose-product-image', async (event) => {
   assertTrustedSender(event);
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow!, {
@@ -1791,6 +1787,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    screen.on('display-removed', (_event, display) => {
+      if (display.id === customerDisplayDisplayId) customerDisplayWindow?.close();
+    });
+
     try {
       try {
         const preferredScreenMode = await readDefaultScreenMode();
