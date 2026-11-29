@@ -44,6 +44,10 @@ import { getPrintDocumentFormat, resolvePrintTemplate } from '../printTemplates/
 import { DocumentTemplate } from '../printTemplates/DocumentTemplate';
 import type { PrintDocumentData } from '../printTemplates/types';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
+import {
+  CUSTOMER_DISPLAY_CHANNEL,
+  type CustomerDisplayMessage,
+} from '../utils/customerDisplay';
 
 export interface InvoiceTab {
   id: string;
@@ -1893,6 +1897,55 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     }
     return calculatedTotal;
   }, [calculatedTotal, settings.roundTotalToFiveCents]);
+
+  useEffect(() => {
+    if (!window.electronAPI) return;
+    const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+    const snapshot = {
+      storeName: settings.storeName,
+      storeNameAr: settings.storeNameAr,
+      storeLogoDataUrl: settings.storeLogoDataUrl,
+      currencySymbol: settings.currencySymbol || 'SAR',
+      lines: cart.map((item, index) => ({
+        id: item.lineId || `${item.product.id}:${index}`,
+        name: item.product.name,
+        nameAr: item.product.nameAr,
+        quantity: item.quantity,
+        unitName: item.unitName || item.product.unit,
+        lineTotal: Number((item.product.retailPrice * item.quantity).toFixed(2)),
+      })),
+      subtotal,
+      discountAmount,
+      taxAmount,
+      total,
+    };
+    const publishSnapshot = () => {
+      channel.postMessage({
+        type: 'snapshot',
+        snapshot,
+      } satisfies CustomerDisplayMessage);
+    };
+    const handleMessage = (event: MessageEvent<CustomerDisplayMessage>) => {
+      if (event.data.type === 'request') publishSnapshot();
+    };
+
+    channel.addEventListener('message', handleMessage);
+    publishSnapshot();
+    return () => {
+      channel.removeEventListener('message', handleMessage);
+      channel.close();
+    };
+  }, [
+    cart,
+    discountAmount,
+    settings.currencySymbol,
+    settings.storeLogoDataUrl,
+    settings.storeName,
+    settings.storeNameAr,
+    subtotal,
+    taxAmount,
+    total,
+  ]);
 
   const cashTenderedNum = Math.max(0, Number(cashTendered) || 0);
   const cardTenderedNum = Math.max(0, Number(cardTendered) || 0);

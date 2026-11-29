@@ -42,6 +42,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   installUpdate: () => ipcRenderer.invoke('pos:updates:install'),
   setDefaultScreenMode: (mode: 'pos' | 'rpos' | 'erp') =>
     ipcRenderer.invoke('pos:app:set-default-screen-mode', mode),
+  getCustomerDisplayStatus: () => ipcRenderer.invoke('pos:customer-display:get-status'),
+  setCustomerDisplayOpen: (open: boolean) =>
+    ipcRenderer.invoke('pos:customer-display:set-open', open),
+  onCustomerDisplayStatus: (listener: (open: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, open: boolean) => listener(open);
+    ipcRenderer.on('pos:customer-display:status', handler);
+    return () => ipcRenderer.removeListener('pos:customer-display:status', handler);
+  },
   getBackupDirectory: () => ipcRenderer.invoke('pos:backup:get-directory'),
   getBackupConfiguration: () => ipcRenderer.invoke('pos:backup:get-configuration'),
   setBackupConfiguration: (configuration: { mode: 'on-close' | 'manual' | 'scheduled'; scheduledTime: string }) =>

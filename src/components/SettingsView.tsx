@@ -461,6 +461,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [screenModeActionBusy, setScreenModeActionBusy] = useState(false);
   const [screenModeActionError, setScreenModeActionError] = useState<string | null>(null);
   const [screenModeApplied, setScreenModeApplied] = useState(false);
+  const [customerDisplayOpen, setCustomerDisplayOpen] = useState(false);
+  const [customerDisplayBusy, setCustomerDisplayBusy] = useState(false);
+  const [customerDisplayError, setCustomerDisplayError] = useState<string | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [backupDirectory, setBackupDirectory] = useState<string | null>(null);
@@ -496,6 +499,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     error: string | null;
   }>({ format: '80mm', job: null, loading: false, error: null });
   const [livePreviewPrinting, setLivePreviewPrinting] = useState(false);
+
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.getCustomerDisplayStatus) return;
+    let active = true;
+    const unsubscribe = api.onCustomerDisplayStatus((open) => {
+      if (active) setCustomerDisplayOpen(open);
+    });
+    void api.getCustomerDisplayStatus()
+      .then((open) => {
+        if (active) setCustomerDisplayOpen(open);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setCustomerDisplayError(
+            error instanceof Error ? error.message : 'Could not read customer display status.'
+          );
+        }
+      });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const handlePreviewVoucher = async (
     docType: PrintDocumentType,
@@ -933,6 +960,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       );
     } finally {
       setScreenModeActionBusy(false);
+    }
+  };
+
+  const handleToggleCustomerDisplay = async () => {
+    const api = window.electronAPI;
+    if (!api?.setCustomerDisplayOpen) return;
+    setCustomerDisplayBusy(true);
+    setCustomerDisplayError(null);
+    try {
+      const open = await api.setCustomerDisplayOpen(!customerDisplayOpen);
+      setCustomerDisplayOpen(open);
+    } catch (error) {
+      setCustomerDisplayError(
+        error instanceof Error ? error.message : 'Could not change customer display state.'
+      );
+    } finally {
+      setCustomerDisplayBusy(false);
     }
   };
 
@@ -1565,6 +1609,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                 )}
               </section>
+          )}
+
+          {activeSettingsSection === 'general' && window.electronAPI?.setCustomerDisplayOpen && (
+            <section
+              className="settings-item-list settings-item-row settings-input-row"
+              aria-label={isRtl ? 'شاشة العميل الثانية' : 'Second customer display'}
+            >
+              <div className="settings-item-copy">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Monitor className="h-4 w-4" />
+                  {isRtl ? 'شاشة العميل الثانية' : 'Second customer display'}
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {isRtl
+                    ? 'اعرض المنتجات والإجمالي المباشر على شاشة العميل المتصلة.'
+                    : 'Show the live cart and total on a connected customer-facing monitor.'}
+                </p>
+              </div>
+              <div className="settings-item-control flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleCustomerDisplay()}
+                  disabled={customerDisplayBusy}
+                  className="rounded-md border border-blue-200 bg-white px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-60"
+                >
+                  {customerDisplayBusy
+                    ? isRtl ? 'جارٍ التحديث...' : 'Updating...'
+                    : customerDisplayOpen
+                      ? isRtl ? 'إغلاق شاشة العميل' : 'Close customer display'
+                      : isRtl ? 'فتح شاشة العميل' : 'Open customer display'}
+                </button>
+                <p className="min-h-4 text-xs text-slate-500" role="status" aria-live="polite">
+                  {customerDisplayOpen
+                    ? isRtl ? 'شاشة العميل مفتوحة.' : 'Customer display is open.'
+                    : isRtl
+                      ? 'وصّل شاشة ثانية واضبط Windows على Extend لفتحها.'
+                      : 'Connect a second monitor and set Windows to Extend to open it.'}
+                </p>
+                {customerDisplayError && (
+                  <p className="text-xs text-red-700" role="alert">{customerDisplayError}</p>
+                )}
+              </div>
+            </section>
           )}
 
           {activeSettingsSection === 'general' && (

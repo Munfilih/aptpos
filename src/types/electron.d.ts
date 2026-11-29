@@ -29,6 +29,9 @@ declare global {
       downloadUpdate: () => Promise<UpdateStatus>;
       installUpdate: () => Promise<{ cancelled: boolean }>;
       setDefaultScreenMode: (mode: AppScreenMode) => Promise<void>;
+      getCustomerDisplayStatus: () => Promise<boolean>;
+      setCustomerDisplayOpen: (open: boolean) => Promise<boolean>;
+      onCustomerDisplayStatus: (listener: (open: boolean) => void) => () => void;
       getBackupDirectory: () => Promise<string>;
       getBackupConfiguration: () => Promise<{
         directory: string;

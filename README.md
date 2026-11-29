@@ -5,6 +5,7 @@ A retail point-of-sale application built with React, Express, SQLite, and Electr
 ## Features
 
 - POS register with barcode scanning, payment handling, and receipt printing
+- Customer-facing second display with live cart and totals
 - Inventory, sales history, purchases, customers, and vendors
 - Cashbook, reporting, and configurable payment methods
 - Local SQLite storage and database backup/restore
@@ -23,6 +24,10 @@ npm run electron:dev
 ```
 
 The desktop development command starts the Express/Vite server and Electron. To run only the web application, use `npm run dev` and open `http://localhost:3000`.
+
+## Customer-facing second display
+
+Connect a second monitor and set Windows display mode to **Extend**. In the desktop app, open **Settings → General → Second customer display → Open customer display**. The second monitor shows the current cart, subtotal, discount, tax, and total as items are added or removed. Close it from the same Settings control or disconnect the second monitor.
 
 ## Demo and license registration
 

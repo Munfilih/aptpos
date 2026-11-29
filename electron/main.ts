@@ -131,6 +131,8 @@ let activeTerminalConfig: TerminalConfig = defaultTerminalConfig();
 let localHardwareSystemCode = '';
 let isRecoveryScreenActive = false;
 let trustedOrigin = '';
+let customerDisplayWindow: BrowserWindow | null = null;
+let customerDisplayDisplayId: number | null = null;
 let updateStatus: UpdateStatus = { state: 'idle' };
 let currentReleaseNotes: string | undefined;
 let closeApproved = false;
@@ -999,6 +1001,9 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
     void handleAppCloseAttempt();
   });
   mainWindow.on('closed', () => {
+    customerDisplayWindow?.close();
+    customerDisplayWindow = null;
+    customerDisplayDisplayId = null;
     mainWindow = null;
   });
 
@@ -1007,6 +1012,82 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
   launchUrl.searchParams.set('aptposMode', screenMode);
   void mainWindow.loadURL(launchUrl.toString());
 }
+
+function notifyCustomerDisplayStatus(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(
+      'pos:customer-display:status',
+      Boolean(customerDisplayWindow && !customerDisplayWindow.isDestroyed())
+    );
+  }
+}
+
+async function openCustomerDisplayWindow(): Promise<boolean> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    throw new Error('The main POS window is not available.');
+  }
+  if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
+    customerDisplayWindow.focus();
+    return true;
+  }
+
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const secondaryDisplay = screen
+    .getAllDisplays()
+    .find((display) => display.id !== primaryDisplay.id);
+  if (!secondaryDisplay) {
+    throw new Error('Connect and enable a second display before opening the customer screen.');
+  }
+
+  const customerUrl = new URL(mainWindow.webContents.getURL());
+  customerUrl.searchParams.set('customerDisplay', '1');
+  const displayWindow = new BrowserWindow({
+    ...secondaryDisplay.bounds,
+    title: 'aptPOS Customer Display',
+    backgroundColor: '#020617',
+    autoHideMenuBar: true,
+    frame: false,
+    fullscreen: true,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  customerDisplayWindow = displayWindow;
+  customerDisplayDisplayId = secondaryDisplay.id;
+
+  displayWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  displayWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      if (new URL(url).origin !== trustedOrigin) event.preventDefault();
+    } catch {
+      event.preventDefault();
+    }
+  });
+  displayWindow.once('ready-to-show', () => displayWindow.show());
+  displayWindow.on('closed', () => {
+    if (customerDisplayWindow !== displayWindow) return;
+    customerDisplayWindow = null;
+    customerDisplayDisplayId = null;
+    notifyCustomerDisplayStatus();
+  });
+  notifyCustomerDisplayStatus();
+
+  try {
+    await displayWindow.loadURL(customerUrl.toString());
+  } catch (error) {
+    if (!displayWindow.isDestroyed()) displayWindow.close();
+    throw error;
+  }
+  return true;
+}
+
+screen.on('display-removed', (_event, display) => {
+  if (display.id === customerDisplayDisplayId) customerDisplayWindow?.close();
+});
 
 ipcMain.handle('pos:choose-product-image', async (event) => {
   assertTrustedSender(event);
@@ -1499,6 +1580,22 @@ ipcMain.handle('pos:app:set-default-screen-mode', async (event, rawMode: unknown
   currentScreenMode = rawMode;
   mainWindow?.setTitle(getAppProductName(rawMode));
   mainWindow?.setIcon(getAppIconPath(rawMode));
+});
+
+ipcMain.handle('pos:customer-display:get-status', (event) => {
+  assertTrustedSender(event);
+  return Boolean(customerDisplayWindow && !customerDisplayWindow.isDestroyed());
+});
+
+ipcMain.handle('pos:customer-display:set-open', async (event, rawOpen: unknown) => {
+  assertTrustedSender(event);
+  if (typeof rawOpen !== 'boolean') {
+    throw new Error('Customer display state is invalid.');
+  }
+  if (rawOpen) return openCustomerDisplayWindow();
+
+  customerDisplayWindow?.close();
+  return false;
 });
 
 ipcMain.handle('pos:backup:get-directory', (event) => {
