@@ -71,6 +71,7 @@ import {
   listInventoryOptions,
   listPurchases,
   listPurchaseReturnVouchers,
+  getSaleById,
   listSales,
   listSalesPage,
   listCashierShifts,
@@ -2857,7 +2858,7 @@ async function startServer(): Promise<Server> {
       const settings = await getSettings();
       const voucherType = req.params.voucherType;
       if (voucherType === 'sales-invoice') {
-        const sale = (await listSales()).find((entry) => entry.id === voucherId);
+        const sale = await getSaleById(voucherId);
         if (!sale) {
           res.status(404).json({ error: 'Sales invoice was not found.' });
           return;

@@ -7,8 +7,9 @@ import { generateZatcaTlvBase64 } from '../utils/zatcaQr';
 import { getPrintedSalesTaxBreakdown } from '../utils/salesTax';
 import { getInvoiceDateTime } from '../utils/dateFilters';
 import type { ThermalPageSize } from '../utils/thermalPrinting';
-import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
+import { createSalesInvoiceTemplateJobFast, printTemplateJob } from '../printTemplates/render';
 import { getPrintDocumentFormat } from '../printTemplates/catalog';
+import type { PrintTemplateJob } from '../printTemplates/types';
 
 interface ThermalReceiptModalProps {
   sale: Sale;
@@ -96,18 +97,35 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     minute: '2-digit',
   });
 
+  const cachedJobPromiseRef = useRef<Promise<PrintTemplateJob> | null>(null);
+
+  const getOrBuildInvoiceJob = (): Promise<PrintTemplateJob> => {
+    if (cachedJobPromiseRef.current) return cachedJobPromiseRef.current;
+    const promise = createSalesInvoiceTemplateJobFast(
+      sale,
+      settings,
+      activeFormat,
+      isAr,
+      undefined,
+      zatcaQrDataUrl || undefined
+    ).catch((err) => {
+      cachedJobPromiseRef.current = null;
+      throw err;
+    });
+    cachedJobPromiseRef.current = promise;
+    return promise;
+  };
+
+  useEffect(() => {
+    cachedJobPromiseRef.current = null;
+    void getOrBuildInvoiceJob().catch(() => {});
+  }, [sale.id, activeFormat, isAr, settings, zatcaQrDataUrl]);
+
   const handlePrint = async () => {
     setPrintError(null);
     setIsPrintingReceipt(true);
     try {
-      const job = await createVoucherTemplateJob(
-        'sales-invoice',
-        sale.id,
-        settings,
-        activeFormat,
-        isAr,
-        zatcaQrDataUrl
-      );
+      const job = await getOrBuildInvoiceJob();
       const printJob = showPrintPreview && previewHtml && previewPageSize
         ? { ...job, html: previewHtml, pageSize: previewPageSize }
         : job;
@@ -125,14 +143,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     setPrintError(null);
     setIsPrintingReceipt(true);
     try {
-      const job = await createVoucherTemplateJob(
-        'sales-invoice',
-        sale.id,
-        settings,
-        activeFormat,
-        isAr,
-        zatcaQrDataUrl
-      );
+      const job = await getOrBuildInvoiceJob();
       setPreviewHtml(job.html);
       setPreviewPageSize(job.pageSize);
       setShowPrintPreview(true);

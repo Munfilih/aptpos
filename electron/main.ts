@@ -30,7 +30,16 @@ const _require = createRequire(import.meta.url);
 const { print: pdfPrint } = _require('pdf-to-printer') as {
   print: (
     pdf: string,
-    options?: { printer?: string; scale?: string; silent?: boolean; copies?: number; sumatraPdfPath?: string }
+    options?: {
+      printer?: string;
+      orientation?: 'portrait' | 'landscape';
+      scale?: string;
+      monochrome?: boolean;
+      silent?: boolean;
+      printDialog?: boolean;
+      copies?: number;
+      sumatraPdfPath?: string;
+    }
   ) => Promise<void>;
 };
 
@@ -133,6 +142,45 @@ let isRecoveryScreenActive = false;
 let trustedOrigin = '';
 let customerDisplayWindow: BrowserWindow | null = null;
 let customerDisplayDisplayId: number | null = null;
+let sharedPrintWindow: BrowserWindow | null = null;
+let printWindowQueue: Promise<unknown> = Promise.resolve();
+
+function getOrCreateSharedPrintWindow(): BrowserWindow {
+  if (sharedPrintWindow && !sharedPrintWindow.isDestroyed()) {
+    return sharedPrintWindow;
+  }
+  const win = new BrowserWindow({
+    show: false,
+    width: 820,
+    height: 1200,
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      javascript: true,
+    },
+  });
+  win.on('closed', () => {
+    if (sharedPrintWindow === win) {
+      sharedPrintWindow = null;
+    }
+  });
+  sharedPrintWindow = win;
+  return win;
+}
+
+function runWithSharedPrintWindow<T>(task: (win: BrowserWindow) => Promise<T>): Promise<T> {
+  const next = printWindowQueue.then(async () => {
+    const win = getOrCreateSharedPrintWindow();
+    return task(win);
+  });
+  printWindowQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
 let updateStatus: UpdateStatus = { state: 'idle' };
 let currentReleaseNotes: string | undefined;
 let closeApproved = false;
@@ -994,6 +1042,17 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
   mainWindow.once('ready-to-show', () => {
     mainWindow?.maximize();
     mainWindow?.show();
+    // Pre-warm the hidden print renderer so the first Sales Invoice / KOT prints with zero cold-start delay.
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          const warmWin = getOrCreateSharedPrintWindow();
+          void warmWin.loadURL('about:blank');
+        } catch {
+          // Non-fatal pre-warm safety
+        }
+      }
+    }, 600);
   });
   mainWindow.on('close', (event) => {
     if (closeApproved) return;
@@ -1004,6 +1063,10 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
     customerDisplayWindow?.close();
     customerDisplayWindow = null;
     customerDisplayDisplayId = null;
+    if (sharedPrintWindow && !sharedPrintWindow.isDestroyed()) {
+      sharedPrintWindow.destroy();
+    }
+    sharedPrintWindow = null;
     mainWindow = null;
   });
 
@@ -1218,43 +1281,36 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
       )
     : path.join(__dirname, '..', 'node_modules', 'pdf-to-printer', 'dist', 'SumatraPDF-3.4.6-32.exe');
 
-  // Helper: build a hidden BrowserWindow, load HTML, wait for fonts/images, return it.
-  const buildPrintWindow = async (htmlContent: string): Promise<BrowserWindow> => {
+  // Helper: load HTML into a hidden BrowserWindow and wait briefly for local fonts & inline images.
+  const loadHtmlIntoPrintWindow = async (win: BrowserWindow, htmlContent: string): Promise<void> => {
     const tempHtmlPath = path.join(
       app.getPath('temp'),
       `aptpos-print-${randomBytes(8).toString('hex')}.html`
     );
     await writeFile(tempHtmlPath, htmlContent, 'utf8');
-    const win = new BrowserWindow({
-      show: false,
-      width: 820,
-      height: 1200,
-      backgroundColor: '#ffffff',
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        javascript: true,
-      },
-    });
-    await win.loadFile(tempHtmlPath);
-    await win.webContents
-      .executeJavaScript(`
-        Promise.all([
-          Promise.race([
-            document.fonts ? document.fonts.ready : Promise.resolve(),
-            new Promise((res) => setTimeout(res, 800)),
-          ]),
-          ...Array.from(document.images).map((img) =>
-            img.complete
-              ? Promise.resolve()
-              : new Promise((res) => { img.onload = res; img.onerror = res; })
-          ),
-        ])
-      `)
-      .catch(() => {});
-    await unlink(tempHtmlPath).catch(() => {});
-    return win;
+    try {
+      await win.loadFile(tempHtmlPath);
+      await win.webContents
+        .executeJavaScript(`
+          Promise.all([
+            Promise.race([
+              document.fonts ? document.fonts.ready : Promise.resolve(),
+              new Promise((res) => setTimeout(res, 150)),
+            ]),
+            ...Array.from(document.images).map((img) =>
+              img.complete
+                ? Promise.resolve()
+                : Promise.race([
+                    new Promise((res) => { img.onload = res; img.onerror = res; }),
+                    new Promise((res) => setTimeout(res, 250)),
+                  ])
+            ),
+          ])
+        `)
+        .catch(() => {});
+    } finally {
+      await unlink(tempHtmlPath).catch(() => {});
+    }
   };
 
   // ============================================================
@@ -1262,24 +1318,33 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
   // printer subsystem so A4 and thermal documents share the same layout path.
   // ============================================================
   if (html && pageSize) {
-    let printWindow: BrowserWindow | null = null;
     let tempPdfPath: string | null = null;
     try {
-      printWindow = await buildPrintWindow(html);
+      const isThermalJob = pageSize.width <= 90_000;
+      // Guarantee height > width on thermal rolls so 1-item KOTs / short receipts never rotate 90° to Landscape.
+      const effectiveHeightMicrons = isThermalJob
+        ? Math.max(pageSize.height, pageSize.width + 22_000)
+        : pageSize.height;
+      const preparedHtml =
+        isThermalJob && effectiveHeightMicrons !== pageSize.height
+          ? html.replace(
+              /@page\s*\{\s*size:\s*[^;]+;/i,
+              `@page { size: ${pageSize.width / 1000}mm ${effectiveHeightMicrons / 1000}mm;`
+            )
+          : html;
 
-      // Convert microns → inches (printToPDF wants inches)
       const widthIn = pageSize.width / 25400;
-      const heightIn = pageSize.height / 25400;
+      const heightIn = effectiveHeightMicrons / 25400;
 
-      const pdfBuffer = await printWindow.webContents.printToPDF({
-        printBackground: true,
-        pageSize: { width: widthIn, height: heightIn },
-        preferCSSPageSize: true,
+      const pdfBuffer = await runWithSharedPrintWindow(async (printWin) => {
+        await loadHtmlIntoPrintWindow(printWin, preparedHtml);
+        return printWin.webContents.printToPDF({
+          printBackground: true,
+          landscape: false,
+          pageSize: { width: widthIn, height: heightIn },
+          preferCSSPageSize: true,
+        });
       });
-
-      const winToClose = printWindow;
-      printWindow = null;
-      setTimeout(() => { if (!winToClose.isDestroyed()) winToClose.close(); }, 300);
 
       tempPdfPath = path.join(
         app.getPath('temp'),
@@ -1292,32 +1357,20 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
           ? printerName.trim()
           : undefined;
 
-      if (isSilent) {
-        // Send silently via SumatraPDF
-        await pdfPrint(tempPdfPath, {
-          ...(normalizedPrinterName ? { printer: normalizedPrinterName } : {}),
-          scale: scaling === 'fit-to-page' ? 'shrink' : 'noscale',
-          copies,
-          silent: true,
-          sumatraPdfPath,
-        });
-        return { ok: true };
-      } else {
-        // Non-silent: open SumatraPDF print dialog
-        await pdfPrint(tempPdfPath, {
-          ...(normalizedPrinterName ? { printer: normalizedPrinterName } : {}),
-          scale: scaling === 'fit-to-page' ? 'shrink' : 'noscale',
-          copies,
-          silent: false,
-          sumatraPdfPath,
-        });
-        return { ok: true };
-      }
+      await pdfPrint(tempPdfPath, {
+        ...(normalizedPrinterName ? { printer: normalizedPrinterName } : {}),
+        orientation: 'portrait',
+        scale: scaling === 'fit-to-page' ? 'shrink' : 'noscale',
+        ...(isThermalJob ? { monochrome: true } : {}),
+        copies,
+        silent: isSilent,
+        sumatraPdfPath,
+      });
+      return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false, error: msg };
     } finally {
-      if (printWindow && !printWindow.isDestroyed()) printWindow.close();
       if (tempPdfPath) await unlink(tempPdfPath).catch(() => {});
     }
   }
@@ -1352,17 +1405,10 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
   };
 
   if (html) {
-    let printWindow: BrowserWindow | null = null;
-    try {
-      printWindow = await buildPrintWindow(html);
-      const result = await printWithWebContents(printWindow.webContents);
-      const winToClose = printWindow;
-      printWindow = null;
-      setTimeout(() => { if (!winToClose.isDestroyed()) winToClose.close(); }, 500);
-      return result;
-    } finally {
-      if (printWindow && !printWindow.isDestroyed()) printWindow.close();
-    }
+    return runWithSharedPrintWindow(async (printWin) => {
+      await loadHtmlIntoPrintWindow(printWin, html);
+      return printWithWebContents(printWin.webContents);
+    });
   }
 
   if (!mainWindow || mainWindow.isDestroyed()) {

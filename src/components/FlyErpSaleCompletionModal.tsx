@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Banknote,
   CheckCircle2,
@@ -28,11 +28,11 @@ import {
 import type { FlyErpServiceDetailKey } from '../utils/flyErpServices';
 import {
   createPrintTemplateJob,
-  createVoucherTemplateJob,
+  createSalesInvoiceTemplateJobFast,
   printTemplateJob,
 } from '../printTemplates/render';
 import { getPrintDocumentFormat, resolvePrintTemplate } from '../printTemplates/catalog';
-import type { PrintDocumentData } from '../printTemplates/types';
+import type { PrintDocumentData, PrintTemplateJob } from '../printTemplates/types';
 import {
   OneTimeTemplateModal,
   type OneTimeDocumentOverride,
@@ -152,12 +152,12 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
       const salesFormat = getPrintDocumentFormat(effectiveSettings, 'sales-invoice', defaultFormatFallback);
       const salesTemplateId =
         effectiveSettings.printDocumentProfiles?.['sales-invoice']?.[salesFormat]?.templateId;
-      return createVoucherTemplateJob(
-        'sales-invoice',
-        sale.id,
+      return createSalesInvoiceTemplateJobFast(
+        sale,
         effectiveSettings,
         salesFormat,
         isRtl,
+        customer,
         undefined,
         salesTemplateId,
         customerAccount
@@ -411,6 +411,30 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     );
   };
 
+  const jobCacheRef = useRef<Map<string, Promise<PrintTemplateJob>>>(new Map());
+
+  const getCachedOrCreateJob = (docType: SaleDocument): Promise<PrintTemplateJob> => {
+    const cacheKey = `${docType}:${sale.id}:${JSON.stringify(oneTimeOverrides[docType] || null)}`;
+    const existing = jobCacheRef.current.get(cacheKey);
+    if (existing) return existing;
+    const promise = createJobForDocument(docType).catch((err) => {
+      jobCacheRef.current.delete(cacheKey);
+      throw err;
+    });
+    jobCacheRef.current.set(cacheKey, promise);
+    return promise;
+  };
+
+  // Pre-build Sales Invoice (and KOT when enabled) as soon as the summary modal opens
+  // so clicking "Sales Invoice" sends to the printer with zero build delay.
+  useEffect(() => {
+    jobCacheRef.current.clear();
+    void getCachedOrCreateJob('sales-invoice').catch(() => {});
+    if (canPrintKot) {
+      void getCachedOrCreateJob('kot').catch(() => {});
+    }
+  }, [sale.id, oneTimeOverrides, settings, canPrintKot]);
+
   const handleDirectPrint = async (docType: SaleDocument) => {
     if (busy) return;
     setError(null);
@@ -418,11 +442,14 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     setBusy(true);
     setPrintingDirectDoc(docType);
     try {
-      const job = await createJobForDocument(docType);
-      const printed = await printTemplateJob({ ...job, silent: false });
+      const job = await getCachedOrCreateJob(docType);
+      const isElectronRuntime = Boolean(window.electronAPI?.isElectron);
+      const printed = await printTemplateJob({ ...job, silent: isElectronRuntime });
       setNotice(
         printed
-          ? text('Print dialog opened.', 'تم فتح نافذة الطباعة.')
+          ? isElectronRuntime
+            ? text('Sent to printer.', 'تم الإرسال إلى الطابعة.')
+            : text('Print dialog opened.', 'تم فتح نافذة الطباعة.')
           : text('Printing was cancelled.', 'تم إلغاء الطباعة.')
       );
     } catch (printError) {
@@ -444,7 +471,7 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     setError(null);
     setNotice(null);
     try {
-      const job = await createJobForDocument(docTypeOverride);
+      const job = await getCachedOrCreateJob(docTypeOverride);
       const now = new Date();
       const currentDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       const baseFileName = `${sale.receiptNumber}_${currentDateStr}`;

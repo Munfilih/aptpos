@@ -2249,6 +2249,136 @@ export async function listSales(): Promise<Sale[]> {
   });
 }
 
+export async function getSaleById(saleId: number): Promise<Sale | undefined> {
+  const database = await getDb();
+  const salesRes = database.exec(
+    `SELECT id, receipt_number, created_at, cashier_name, customer_name,
+            subtotal, discount_type, discount_value, discount_amount,
+            tax_rate, tax_amount, total, payment_method,
+            amount_tendered, change_due, status, tax_type, customer_id, invoice_date,
+            app_screen_mode
+     FROM sales WHERE id = ? LIMIT 1`,
+    [saleId]
+  );
+  const row = salesRes[0]?.values?.[0];
+  if (!row) return undefined;
+
+  const itemsRes = database.exec(
+    `SELECT si.id, si.sale_id, si.product_id, si.sku, si.product_name, si.quantity,
+            si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
+            si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
+            p.tax_rate AS product_tax_rate, si.description
+     FROM sale_items si
+     LEFT JOIN products p ON p.id = si.product_id
+     WHERE si.sale_id = ?
+     ORDER BY si.id ASC`,
+    [saleId]
+  );
+
+  const returnedQuantitiesRes = database.exec(
+    `SELECT sri.sale_item_id, SUM(sri.returned_quantity)
+     FROM sale_return_items sri
+     INNER JOIN sale_items si ON si.id = sri.sale_item_id
+     WHERE si.sale_id = ?
+     GROUP BY sri.sale_item_id`,
+    [saleId]
+  );
+  const returnedQuantities = new Map<number, number>();
+  for (const rRow of returnedQuantitiesRes[0]?.values || []) {
+    returnedQuantities.set(Number(rRow[0]), Number(rRow[1]));
+  }
+
+  const items: SaleItem[] = (itemsRes[0]?.values || []).map((iRow) => {
+    const itemId = Number(iRow[0]);
+    return {
+      id: itemId,
+      saleId: Number(iRow[1]),
+      productId: Number(iRow[2]),
+      sku: String(iRow[3]),
+      productName: String(iRow[4]),
+      description: iRow[16] ? String(iRow[16]) : undefined,
+      quantity: Number(iRow[5]),
+      unitPrice: Number(iRow[6]),
+      lineTotal: Number(iRow[7]),
+      nameAr: iRow[8] ? String(iRow[8]) : undefined,
+      unitId: iRow[9] ? String(iRow[9]) : undefined,
+      unitName: iRow[10] ? String(iRow[10]) : undefined,
+      unitsPerBase: Number(iRow[11] || 1),
+      taxRate:
+        iRow[12] !== null && iRow[12] !== undefined
+          ? Number(iRow[12])
+          : iRow[15] !== null && iRow[15] !== undefined
+            ? Number(iRow[15])
+            : undefined,
+      taxAmount: iRow[13] === null || iRow[13] === undefined ? undefined : Number(iRow[13]),
+      discountAmount: iRow[14] === null || iRow[14] === undefined ? undefined : Number(iRow[14]),
+      returnedQuantity: returnedQuantities.get(itemId) || 0,
+    };
+  });
+
+  const returnTotalsRes = database.exec(
+    `SELECT SUM(refund_amount), SUM(tax_refund_amount)
+     FROM sale_returns WHERE sale_id = ?`,
+    [saleId]
+  );
+  const returnedTotal = Number(returnTotalsRes[0]?.values?.[0]?.[0] || 0);
+  const returnedTaxAmount = Number(returnTotalsRes[0]?.values?.[0]?.[1] || 0);
+
+  const returnPaymentsRes = database.exec(
+    `SELECT DISTINCT payment_method FROM sale_returns WHERE sale_id = ?`,
+    [saleId]
+  );
+  const returnPaymentMethods: PaymentMethod[] = (returnPaymentsRes[0]?.values || [])
+    .map((pRow) => String(pRow[0] || '').trim())
+    .filter(Boolean);
+
+  const returnedQuantity = items.reduce((sum, item) => sum + (item.returnedQuantity || 0), 0);
+  const totalQuantity = items.reduce((sum, item) => sum + item.quantity, 0);
+
+  return {
+    id: Number(row[0]),
+    receiptNumber: String(row[1]),
+    createdAt: String(row[2]),
+    cashierName: String(row[3]),
+    customerName: String(row[4]),
+    customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
+    invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
+    appScreenMode:
+      row[19] === 'rpos' || row[19] === 'erp' || row[19] === 'flyerp' ? row[19] : 'pos',
+    subtotal: Number(row[5]),
+    discountType: String(row[6]) === 'percent' ? 'percent' : 'fixed',
+    discountValue: Number(row[7]),
+    discountAmount: Number(row[8]),
+    taxRate: Number(row[9]),
+    taxType:
+      row[16] === 'inclusive' || row[16] === 'exclusive'
+        ? (String(row[16]) as 'inclusive' | 'exclusive')
+        : undefined,
+    taxAmount: Number(row[10]),
+    total: Number(row[11]),
+    paymentMethod: String(row[12]) as PaymentMethod,
+    amountTendered: Number(row[13]),
+    changeDue: Number(row[14]),
+    status:
+      String(row[15]) === 'VOIDED'
+        ? 'VOIDED'
+        : String(row[15]) === 'DRAFT'
+          ? 'DRAFT'
+          : 'COMPLETED',
+    kotNumber: getKotNumberFromInvoice(String(row[1])),
+    returnStatus:
+      returnedQuantity === 0
+        ? undefined
+        : returnedQuantity >= totalQuantity
+          ? 'FULL'
+          : 'PARTIAL',
+    returnedTotal,
+    returnedTaxAmount,
+    returnPaymentMethods,
+    items,
+  };
+}
+
 export interface CreateSaleInput {
   customerName?: string;
   customerId?: number | null;

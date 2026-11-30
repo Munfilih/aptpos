@@ -67,11 +67,14 @@ export function measureThermalPageSize(
       throw new Error('Could not measure the thermal print content.');
     }
 
+    const pageWidthMicrons = Math.round(options.pageWidthMm * 1000);
+    const minPortraitHeightMicrons = pageWidthMicrons + 22_000;
     return {
-      width: Math.round(options.pageWidthMm * 1000),
+      width: pageWidthMicrons,
       // 4000 microns (4mm) safety margin prevents Chromium from splitting into a 2nd page
-      // due to DPI rounding, font metrics differences, or cutter distance
-      height: Math.ceil((heightPx * 25_400) / 96) + 4000,
+      // due to DPI rounding, font metrics differences, or cutter distance; enforce height > width
+      // so short receipts / 1-item KOTs never rotate to Landscape.
+      height: Math.max(minPortraitHeightMicrons, Math.ceil((heightPx * 25_400) / 96) + 4000),
     };
   } finally {
     if (originalElementStyle === null) element.removeAttribute('style');

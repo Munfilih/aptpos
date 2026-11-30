@@ -1,8 +1,8 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import QRCode from 'qrcode';
-import type { InvoiceMarginsMm, PaperWidth, StoreSettings } from '../types/pos';
-import type { PrintDataContext } from '../utils/voucherPrintData';
+import type { Customer, InvoiceMarginsMm, PaperWidth, Sale, StoreSettings } from '../types/pos';
+import { buildSalesInvoicePrintData, type PrintDataContext } from '../utils/voucherPrintData';
 import { resolveInvoiceMarginsMm } from '../utils/thermalPrinting';
 import {
   PRINT_TEMPLATE_CATALOG,
@@ -200,9 +200,11 @@ function documentHtml(
         min-height: ${sheet ? `${pageHeightMm}mm` : '0'};
         background: #fff;
         color: ${sheet ? '#111827' : '#000000'};
+        ${sheet ? '' : '-webkit-font-smoothing: none; text-rendering: geometricPrecision;'}
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
       }
+      ${sheet ? '' : 'img[alt*="QR"] { image-rendering: pixelated; }'}
       [data-print-document] {
         width: 100% !important;
         max-width: 100% !important;
@@ -236,9 +238,16 @@ function raceTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   ]);
 }
 
-async function measureThermalHeight(html: string, verticalMarginsMm: number): Promise<number> {
+async function measureThermalHeight(
+  html: string,
+  verticalMarginsMm: number,
+  pageWidthMicrons = 80_000
+): Promise<number> {
+  // Always keep thermal page height strictly greater than page width so neither
+  // Chromium printToPDF nor Windows/SumatraPDF auto-rotates short receipts/KOTs to Landscape.
+  const minPortraitHeightMicrons = Math.max(THERMAL_MIN_HEIGHT_MICRONS, pageWidthMicrons + 22_000);
   if (typeof document === 'undefined' || !document.body) {
-    return THERMAL_FALLBACK_HEIGHT_MICRONS;
+    return Math.max(minPortraitHeightMicrons, THERMAL_FALLBACK_HEIGHT_MICRONS);
   }
   const frame = document.createElement('iframe');
   frame.title = 'Print template measurement';
@@ -261,14 +270,14 @@ async function measureThermalHeight(html: string, verticalMarginsMm: number): Pr
       frame.onerror = () => reject(new Error('Could not render the print template for measurement.'));
     });
     frame.srcdoc = html.replace(/@page \{ size: [^;]+;/, '@page { size: 100mm 1200mm;');
-    const didLoad = await raceTimeout(loaded, 1000, false);
+    const didLoad = await raceTimeout(loaded, 500, false);
     if (!didLoad) return THERMAL_FALLBACK_HEIGHT_MICRONS;
 
     const frameDocument = frame.contentDocument;
     if (!frameDocument) return THERMAL_FALLBACK_HEIGHT_MICRONS;
 
     if (frameDocument.fonts?.ready) {
-      await raceTimeout(frameDocument.fonts.ready.then(() => undefined), 300, undefined);
+      await raceTimeout(frameDocument.fonts.ready.then(() => undefined), 60, undefined);
     }
     const pendingImages = Array.from(frameDocument.images || []).map((img) =>
       img.complete
@@ -279,7 +288,7 @@ async function measureThermalHeight(html: string, verticalMarginsMm: number): Pr
           })
     );
     if (pendingImages.length > 0) {
-      await raceTimeout(Promise.all(pendingImages).then(() => undefined), 500, undefined);
+      await raceTimeout(Promise.all(pendingImages).then(() => undefined), 250, undefined);
     }
 
     const documentElement = frameDocument.querySelector<HTMLElement>('[data-print-document]');
@@ -290,7 +299,7 @@ async function measureThermalHeight(html: string, verticalMarginsMm: number): Pr
     }
     const measuredMicrons =
       Math.ceil((heightPx * 25_400) / 96) + Math.ceil(verticalMarginsMm * 1000) + 8_000;
-    return Math.min(THERMAL_ROLL_HEIGHT_MICRONS, Math.max(THERMAL_MIN_HEIGHT_MICRONS, measuredMicrons));
+    return Math.min(THERMAL_ROLL_HEIGHT_MICRONS, Math.max(minPortraitHeightMicrons, measuredMicrons));
   } catch {
     return THERMAL_FALLBACK_HEIGHT_MICRONS;
   } finally {
@@ -369,7 +378,9 @@ export async function createPrintTemplateJob(
   const sheetDims = sheet
     ? resolveSheetDimensionsMm(template.format, configuredProfile?.customWidthMm, configuredProfile?.customHeightMm)
     : undefined;
-  const sheetFontStyleTag = await resolveSheetFontStyleTag();
+  // Thermal 80mm/58mm templates use native hinted system fonts so they print razor-sharp
+  // on 203-DPI thermal printheads with zero network font fetch delay.
+  const sheetFontStyleTag = sheet ? await resolveSheetFontStyleTag() : '';
   const initialPageSize = template.format === 'A4'
     ? A4_PAGE_SIZE
     : template.format === 'A5'
@@ -392,7 +403,11 @@ export async function createPrintTemplateJob(
     ? initialPageSize
     : {
         width: initialPageSize.width,
-        height: await measureThermalHeight(initialHtml, margins.top + margins.bottom),
+        height: await measureThermalHeight(
+          initialHtml,
+          margins.top + margins.bottom,
+          initialPageSize.width
+        ),
       };
   const pageHeightMm = pageSize.height / 1000;
   const html = sheet
@@ -494,7 +509,7 @@ export async function createVoucherTemplateJob(
           ? await QRCode.toDataURL(qrPayload, {
               errorCorrectionLevel: 'M',
               margin: 1,
-              width: 512,
+              width: 320,
               color: { dark: '#000000', light: '#ffffff' },
             })
           : undefined
@@ -511,6 +526,76 @@ export async function createVoucherTemplateJob(
     {
       includeArabicCompanyName: lang.enableArabic,
       includePartyDetails: template.variant === 'flyerp' || printFormat === '80mm' || printFormat === 'A4' || printFormat === 'A5' || printFormat === 'Custom',
+      isFlyErp: template.variant === 'flyerp',
+      pendingBalance: template.variant === 'flyerp' ? customerAccount?.balance : undefined,
+    }
+  );
+  data.qrSizeMm = resolveInvoiceQrCodeSizeMm(settings.invoiceQrCodeSizeMm);
+  data.logoSizeMm = settings.invoiceLogoSizeMm;
+  return createPrintTemplateJob(data, settings, printFormat, template.id);
+}
+
+export async function createSalesInvoiceTemplateJobFast(
+  sale: Sale,
+  settings: StoreSettings,
+  format: PaperWidth,
+  isRtl = false,
+  customer?: Customer,
+  qrDataUrl?: string,
+  requestedTemplateId?: string,
+  customerAccount?: { balance: number }
+): Promise<PrintTemplateJob> {
+  if (settings.zatcaPhase === '2') {
+    return createVoucherTemplateJob(
+      'sales-invoice',
+      sale.id,
+      settings,
+      format,
+      isRtl,
+      qrDataUrl,
+      requestedTemplateId,
+      customerAccount
+    );
+  }
+  const printFormat = getPrintDocumentFormat(settings, 'sales-invoice', format);
+  const configuredTemplateId =
+    settings.printDocumentProfiles?.['sales-invoice']?.[printFormat]?.templateId;
+  const template = resolvePrintTemplate(
+    'sales-invoice',
+    printFormat,
+    requestedTemplateId || configuredTemplateId
+  );
+  const printContext = buildSalesInvoicePrintData(sale, settings, customer);
+  const showQr = settings.invoiceShowQrCode !== false;
+  const qrPayload = printContext.voucher.eInvoiceQrCodePhase1;
+  const resolvedQrDataUrl = showQr
+    ? qrDataUrl ||
+      (typeof qrPayload === 'string' && qrPayload.trim()
+        ? await QRCode.toDataURL(qrPayload, {
+            errorCorrectionLevel: 'M',
+            margin: 1,
+            width: 320,
+            color: { dark: '#000000', light: '#ffffff' },
+          })
+        : undefined)
+    : undefined;
+  const configuredProfile =
+    settings.printDocumentProfiles?.['sales-invoice']?.[printFormat];
+  const lang = resolveProfileLanguages(configuredProfile);
+  const data = toVoucherDocumentData(
+    'sales-invoice',
+    printContext,
+    lang.direction === 'rtl',
+    resolvedQrDataUrl,
+    lang.multiLanguage,
+    {
+      includeArabicCompanyName: lang.enableArabic,
+      includePartyDetails:
+        template.variant === 'flyerp' ||
+        printFormat === '80mm' ||
+        printFormat === 'A4' ||
+        printFormat === 'A5' ||
+        printFormat === 'Custom',
       isFlyErp: template.variant === 'flyerp',
       pendingBalance: template.variant === 'flyerp' ? customerAccount?.balance : undefined,
     }

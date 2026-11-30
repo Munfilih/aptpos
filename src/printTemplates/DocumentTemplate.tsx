@@ -31,7 +31,9 @@ const THERMAL_PALETTE = {
 
 const MODERN_TEXT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const MODERN_DIGIT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-const RECEIPT_80MM_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const THERMAL_TEXT_FONT = '"Segoe UI", "Tahoma", "Cairo", Arial, sans-serif';
+const THERMAL_DIGIT_FONT = '"Segoe UI", "Tahoma", Arial, sans-serif';
+const RECEIPT_80MM_FONT = THERMAL_TEXT_FONT;
 
 function stripItemCurrencyPrefix(value: string): string {
   const trimmed = value.trim();
@@ -384,7 +386,7 @@ function renderResponsiveProductCell(
         return (
           <div key={lineIndex}>
             {renderBilingualText(line, isMultiLanguage, isRtlOnly, {
-              fontWeight: 500,
+              fontWeight: isThermal ? 600 : 500,
               fontSize: isThermal ? '0.92em' : '0.88em',
               lineHeight: 1.28,
               color: isThermal ? '#000000' : '#475569',
@@ -441,7 +443,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   const strongDivider = isThermal ? '1.5px solid #000000' : `2px solid ${palette.accent}`;
 
   if (isModern80mm) {
-    const rule = '1px solid #222222';
+    const rule = '1px solid #000000';
     const isRtlOnly = data.direction === 'rtl' && !data.multiLanguage;
     const isMulti = Boolean(data.multiLanguage);
     const lbl = (en: string, ar: string) => (isMulti ? `${en} / ${ar}` : isRtlOnly ? ar : en);
@@ -513,15 +515,17 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           maxWidth: '100%',
           margin: '0 auto',
           padding: 0,
-          paddingBottom: '4mm',
+          paddingBottom: isKot ? '22mm' : '6mm',
+          minHeight: isKot ? '92mm' : undefined,
           background: '#ffffff',
-          color: '#0f172a',
+          color: '#000000',
           fontFamily: RECEIPT_80MM_FONT,
-          fontSize: '11px',
-          lineHeight: 1.4,
-          letterSpacing: '-0.005em',
-          fontFeatureSettings: '"tnum" 1, "cv05" 1',
-          WebkitFontSmoothing: 'antialiased',
+          fontSize: '12.5px',
+          fontWeight: 600,
+          lineHeight: 1.38,
+          letterSpacing: '0',
+          fontFeatureSettings: '"tnum" 1',
+          textRendering: 'geometricPrecision',
           overflowWrap: 'break-word',
         }}
       >
@@ -543,6 +547,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   maxHeight: `${logoHeightMm}mm`,
                   objectFit: 'contain',
                   margin: '0 auto 5px',
+                  filter: 'grayscale(1) contrast(1.45)',
                 }}
               />
             )}
@@ -560,20 +565,20 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               </div>
             )}
             {data.companyPhone && (
-              <div style={{ fontSize: '0.88em', lineHeight: 1.3, fontFamily: MODERN_DIGIT_FONT }}>
+              <div style={{ fontSize: '0.88em', lineHeight: 1.3, fontFamily: THERMAL_DIGIT_FONT }}>
                 {lbl('Tel', 'هاتف')} : {data.companyPhone}
               </div>
             )}
             {data.companyTaxId && (
               <div style={{ fontSize: '0.86em', lineHeight: 1.3 }}>
                 {lbl('VAT No', 'الرقم الضريبي')} :{' '}
-                <span style={{ fontFamily: MODERN_DIGIT_FONT }}>{data.companyTaxId}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{data.companyTaxId}</span>
               </div>
             )}
             {data.companyCrNumber && (
               <div style={{ fontSize: '0.86em', lineHeight: 1.3 }}>
                 {lbl('CR No', 'السجل التجاري')} :{' '}
-                <span style={{ fontFamily: MODERN_DIGIT_FONT }}>{data.companyCrNumber}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{data.companyCrNumber}</span>
               </div>
             )}
           </header>
@@ -669,7 +674,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   const itemText = row.values[itemColIndex] ?? '';
                   return (
                     <div key={rowIndex} style={{ padding: '4px 0' }}>
-                      <div style={{ fontWeight: 600, lineHeight: 1.28 }}>
+                      <div style={{ fontWeight: 700, lineHeight: 1.28 }}>
                         {renderResponsiveProductCell(itemText, true, false, isMulti, isRtlOnly)}
                       </div>
                       <div
@@ -678,7 +683,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                           gridTemplateColumns: `minmax(0, 1.25fr) ${detailColIndices.map(() => 'minmax(0, 1fr)').join(' ')}`,
                           gap: '4px',
                           marginTop: '2px',
-                          fontFamily: MODERN_DIGIT_FONT,
+                          fontFamily: THERMAL_DIGIT_FONT,
                           fontVariantNumeric: 'tabular-nums',
                           fontSize: '0.94em',
                         }}
@@ -690,7 +695,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                             style={{
                               textAlign: 'end',
                               whiteSpace: 'nowrap',
-                              fontWeight: pos === detailColIndices.length - 1 ? 700 : 500,
+                              fontWeight: pos === detailColIndices.length - 1 ? 800 : 600,
                             }}
                           >
                             {stripItemCurrencyPrefix(row.values[colIdx] ?? '')}
@@ -735,7 +740,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                     style={{
                       borderBottom:
                         rowIndex < data.rows.length - 1
-                          ? '1px dashed #222222'
+                          ? '1px dashed #000000'
                           : 'none',
                     }}
                   >
@@ -743,11 +748,11 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       <td
                         key={`${rowIndex}-${colIdx}`}
                         style={{
-                          padding: isKot ? '6px 2px' : '4px 2px',
+                          padding: isKot ? '7px 2px' : '4px 2px',
                           verticalAlign: 'top',
                           textAlign: colIdx === data.columns.length - 1 ? 'end' : 'start',
-                          fontWeight: isKot && colIdx === 1 ? 800 : 500,
-                          fontFamily: colIdx === data.columns.length - 1 ? MODERN_DIGIT_FONT : undefined,
+                          fontWeight: isKot && colIdx === 1 ? 900 : 600,
+                          fontFamily: colIdx === data.columns.length - 1 ? THERMAL_DIGIT_FONT : undefined,
                         }}
                       >
                         {colIdx === 0
@@ -829,20 +834,20 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                     marginTop: '5px',
                     paddingTop: '5px',
                     paddingBottom: '2px',
-                    borderTop: '1.5px solid #111111',
+                    borderTop: '1.5px solid #000000',
                   }}
                 >
-                  <span style={{ fontWeight: 800, fontSize: '1.16em', letterSpacing: '0.01em' }}>
+                  <span style={{ fontWeight: 800, fontSize: '1.16em', letterSpacing: '0' }}>
                     {lbl('Total Amount', 'المبلغ الإجمالي')}
                   </span>
                   <span
                     style={{
-                      fontFamily: RECEIPT_80MM_FONT,
+                      fontFamily: THERMAL_DIGIT_FONT,
                       fontVariantNumeric: 'tabular-nums',
                       fontWeight: 900,
-                      fontSize: '1.68em',
+                      fontSize: '1.62em',
                       lineHeight: 1.15,
-                      letterSpacing: '-0.02em',
+                      letterSpacing: '0',
                       whiteSpace: 'nowrap',
                     }}
                   >
@@ -950,7 +955,12 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             <img
               src={data.qrDataUrl}
               alt="ZATCA e-Invoice QR Code"
-              style={{ display: 'inline-block', width: `${qrSizeMm}mm`, height: `${qrSizeMm}mm` }}
+              style={{
+                display: 'inline-block',
+                width: `${qrSizeMm}mm`,
+                height: `${qrSizeMm}mm`,
+                imageRendering: 'pixelated',
+              }}
             />
           </div>
         )}
@@ -972,20 +982,37 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           </div>
         )}
 
-        {data.footer && (
+        {isKot ? (
           <footer
             style={{
-              marginTop: '6px',
-              paddingTop: '5px',
-              borderTop: rule,
+              marginTop: '12mm',
+              paddingTop: '6px',
+              borderTop: '1px dashed #000000',
               textAlign: 'center',
-              fontSize: '0.86em',
-              fontWeight: 600,
+              fontSize: '0.9em',
+              fontWeight: 700,
               whiteSpace: 'pre-line',
             }}
           >
-            {data.footer}
+            {data.footer ? `${data.footer}\n` : ''}
+            {lbl('*** END OF KOT ***', '*** نهاية الطلب ***')}
           </footer>
+        ) : (
+          data.footer && (
+            <footer
+              style={{
+                marginTop: '6px',
+                paddingTop: '5px',
+                borderTop: rule,
+                textAlign: 'center',
+                fontSize: '0.88em',
+                fontWeight: 600,
+                whiteSpace: 'pre-line',
+              }}
+            >
+              {data.footer}
+            </footer>
+          )
         )}
       </article>
     );
@@ -1001,12 +1028,14 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         maxWidth: '100%',
         margin: '0 auto',
         padding: 0,
-        paddingBottom: isThermal ? '4mm' : 0,
+        paddingBottom: isThermal ? (isKot ? '22mm' : '6mm') : 0,
+        minHeight: isThermal && isKot ? (format === '80mm' ? '92mm' : '70mm') : undefined,
         background: '#ffffff',
         color: isThermal ? '#000000' : '#0f172a',
-        fontFamily: MODERN_TEXT_FONT,
-        fontSize: baseFontSize,
-        lineHeight: isCompact ? 1.25 : 1.35,
+        fontFamily: isThermal ? THERMAL_TEXT_FONT : MODERN_TEXT_FONT,
+        fontSize: isThermal && format === '80mm' ? '12px' : baseFontSize,
+        fontWeight: isThermal ? 600 : undefined,
+        lineHeight: isCompact ? 1.28 : 1.35,
         overflowWrap: 'break-word',
       }}
     >
@@ -1691,21 +1720,43 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
       )}
 
       {/* ── FOOTER ──────────────────────────────────────────────────────────── */}
-      {data.footer && (
+      {isKot && isThermal ? (
         <footer
           style={{
-            marginTop: isCompact ? '7px' : '12px',
+            marginTop: '12mm',
             paddingTop: '6px',
             borderTop: divider,
             textAlign: 'center',
-            color: palette.muted,
-            fontSize: '0.88em',
-            fontWeight: 600,
+            color: '#000000',
+            fontSize: '0.9em',
+            fontWeight: 700,
             whiteSpace: 'pre-line',
           }}
         >
-          {data.footer}
+          {data.footer ? `${data.footer}\n` : ''}
+          {data.direction === 'rtl' && !data.multiLanguage
+            ? '*** نهاية الطلب ***'
+            : data.multiLanguage
+              ? '*** END OF KOT / نهاية الطلب ***'
+              : '*** END OF KOT ***'}
         </footer>
+      ) : (
+        data.footer && (
+          <footer
+            style={{
+              marginTop: isCompact ? '7px' : '12px',
+              paddingTop: '6px',
+              borderTop: divider,
+              textAlign: 'center',
+              color: palette.muted,
+              fontSize: '0.88em',
+              fontWeight: 600,
+              whiteSpace: 'pre-line',
+            }}
+          >
+            {data.footer}
+          </footer>
+        )
       )}
     </article>
   );
