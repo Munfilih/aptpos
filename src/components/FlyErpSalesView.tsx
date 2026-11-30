@@ -22,6 +22,7 @@ import { getPrintDocumentFormat } from '../printTemplates/catalog';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
 import {
   CUSTOMER_DISPLAY_CHANNEL,
+  getScreenSaverConfigFromSettings,
   type CustomerDisplayMessage,
 } from '../utils/customerDisplay';
 
@@ -428,6 +429,100 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   const paymentStatus = balanceDue > 0
     ? amountPaid > 0 ? 'Partially Paid' : 'Unpaid'
     : 'Paid';
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let active = true;
+    const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+    const lines = rows.flatMap((row, index) => {
+      const detail = rowDetails[index];
+      const unitPrice = Number(row.unitPrice);
+      if (
+        !detail?.product ||
+        row.unitPrice.trim() === '' ||
+        !Number.isFinite(unitPrice) ||
+        unitPrice < 0
+      ) {
+        return [];
+      }
+      return [
+        {
+          id: `flyerp:${row.id}`,
+          name: detail.product.name,
+          nameAr: detail.product.nameAr,
+          category: detail.product.category,
+          description: row.passengerName.trim() || row.details.trim() || undefined,
+          quantity: 1,
+          unitName: detail.product.unit || 'Service',
+          unitPrice: detail.amount,
+          lineTotal: detail.amount,
+          barcode: detail.product.barcode || detail.product.sku,
+        },
+      ];
+    });
+    const isSavingFinal = saving && !savingAsDraft;
+    const status = isSavingFinal
+      ? ('saving' as const)
+      : lines.length > 0
+        ? ('active' as const)
+        : ('idle' as const);
+    const selectedCustomer = customers.find((c) => c.id === customerId);
+
+    const publishSnapshot = () => {
+      if (!active) return;
+      channel.postMessage({
+        type: 'snapshot',
+        snapshot: {
+          storeName: settings.storeName,
+          storeNameAr: settings.storeNameAr,
+          storeLogoDataUrl: settings.storeLogoDataUrl,
+          storeAddress: settings.address || settings.city,
+          storePhone: settings.phone,
+          receiptFooter: settings.receiptFooter,
+          receiptFooterAr: settings.receiptFooterAr,
+          taxRate: settings.taxRate,
+          currencySymbol: settings.currencySymbol || 'SAR',
+          customerName: selectedCustomer?.name || settings.defaultCustomer || undefined,
+          showProductImages: false,
+          lines,
+          grossTotal: totals.grossTotal,
+          subtotal: totals.subtotal,
+          discountAmount: totals.discountAmount,
+          taxAmount: totals.taxAmount,
+          total: totals.total,
+          itemCount: lines.length,
+          totalUnits: lines.length,
+          paymentMethod,
+          tenderedAmount: isSavingFinal ? amountPaid : undefined,
+          changeAmount: 0,
+          status,
+          screenSaver: getScreenSaverConfigFromSettings(settings),
+        },
+      } satisfies CustomerDisplayMessage);
+    };
+
+    const handleMessage = (event: MessageEvent<CustomerDisplayMessage>) => {
+      if (event.data?.type === 'request') publishSnapshot();
+    };
+    channel.addEventListener('message', handleMessage);
+    publishSnapshot();
+    return () => {
+      active = false;
+      channel.removeEventListener('message', handleMessage);
+      channel.close();
+    };
+  }, [
+    amountPaid,
+    customerId,
+    customers,
+    paymentMethod,
+    rowDetails,
+    rows,
+    saving,
+    savingAsDraft,
+    settings,
+    totals,
+  ]);
 
   const updateRow = (rowId: number, patch: Partial<TravelSaleRow>) => {
     setServiceModalError(null);

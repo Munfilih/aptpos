@@ -536,10 +536,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [screenModeActionBusy, setScreenModeActionBusy] = useState(false);
   const [screenModeActionError, setScreenModeActionError] = useState<string | null>(null);
   const [screenModeApplied, setScreenModeApplied] = useState(false);
+  const [customerDisplayEnabled, setCustomerDisplayEnabled] = useState(true);
   const [customerDisplayOpen, setCustomerDisplayOpen] = useState(false);
   const [customerDisplayBusy, setCustomerDisplayBusy] = useState(false);
   const [customerDisplayError, setCustomerDisplayError] = useState<string | null>(null);
   const [customerDisplayInfo, setCustomerDisplayInfo] = useState<{
+    enabled?: boolean;
+    isOpen?: boolean;
     hasSecondaryDisplay: boolean;
     secondaryDisplayResolution: string | null;
   } | null>(null);
@@ -583,10 +586,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const api = window.electronAPI;
     if (!api?.getCustomerDisplayStatus) return;
     let active = true;
+    const refreshInfo = () => {
+      if (!api.getCustomerDisplayInfo) return;
+      void api
+        .getCustomerDisplayInfo()
+        .then((info) => {
+          if (!active || !info) return;
+          setCustomerDisplayInfo(info);
+          if (typeof info.enabled === 'boolean') setCustomerDisplayEnabled(info.enabled);
+          if (typeof info.isOpen === 'boolean') setCustomerDisplayOpen(info.isOpen);
+        })
+        .catch(() => {});
+    };
     const unsubscribe = api.onCustomerDisplayStatus((open) => {
-      if (active) setCustomerDisplayOpen(open);
+      if (!active) return;
+      setCustomerDisplayOpen(open);
+      refreshInfo();
     });
-    void api.getCustomerDisplayStatus()
+    void api
+      .getCustomerDisplayStatus()
       .then((open) => {
         if (active) setCustomerDisplayOpen(open);
       })
@@ -597,13 +615,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           );
         }
       });
-    if (api.getCustomerDisplayInfo) {
-      void api.getCustomerDisplayInfo()
-        .then((info) => {
-          if (active && info) setCustomerDisplayInfo(info);
-        })
-        .catch(() => {});
-    }
+    refreshInfo();
     return () => {
       active = false;
       unsubscribe();
@@ -1169,21 +1181,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleToggleCustomerDisplay = async () => {
+  const handleToggleCustomerDisplayEnabled = async () => {
     const api = window.electronAPI;
     if (!api?.setCustomerDisplayOpen) return;
+    const nextEnabled = !customerDisplayEnabled;
     setCustomerDisplayBusy(true);
     setCustomerDisplayError(null);
     try {
-      const open = await api.setCustomerDisplayOpen(!customerDisplayOpen);
-      setCustomerDisplayOpen(open);
-      if (api.getCustomerDisplayInfo) {
-        const info = await api.getCustomerDisplayInfo().catch(() => null);
-        if (info) setCustomerDisplayInfo(info);
+      if (api.setCustomerDisplayEnabled) {
+        const info = await api.setCustomerDisplayEnabled(nextEnabled);
+        setCustomerDisplayEnabled(info.enabled);
+        setCustomerDisplayOpen(info.isOpen);
+        setCustomerDisplayInfo(info);
+      } else {
+        const open = await api.setCustomerDisplayOpen(nextEnabled);
+        setCustomerDisplayEnabled(nextEnabled);
+        setCustomerDisplayOpen(open);
+        if (api.getCustomerDisplayInfo) {
+          const info = await api.getCustomerDisplayInfo().catch(() => null);
+          if (info) setCustomerDisplayInfo(info);
+        }
       }
     } catch (error) {
       setCustomerDisplayError(
         error instanceof Error ? error.message : 'Could not change customer display state.'
+      );
+    } finally {
+      setCustomerDisplayBusy(false);
+    }
+  };
+
+  const handleToggleCustomerDisplayPreview = async () => {
+    const api = window.electronAPI;
+    if (!api) return;
+    setCustomerDisplayBusy(true);
+    setCustomerDisplayError(null);
+    try {
+      const nextOpen = !customerDisplayOpen;
+      const open = api.setCustomerDisplayPreviewOpen
+        ? await api.setCustomerDisplayPreviewOpen(nextOpen)
+        : await api.setCustomerDisplayOpen(nextOpen);
+      setCustomerDisplayOpen(open);
+      if (api.getCustomerDisplayInfo) {
+        const info = await api.getCustomerDisplayInfo().catch(() => null);
+        if (info) {
+          setCustomerDisplayInfo(info);
+          if (typeof info.enabled === 'boolean') setCustomerDisplayEnabled(info.enabled);
+        }
+      }
+    } catch (error) {
+      setCustomerDisplayError(
+        error instanceof Error ? error.message : 'Could not change customer display preview state.'
       );
     } finally {
       setCustomerDisplayBusy(false);
@@ -1839,27 +1887,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {window.electronAPI?.setCustomerDisplayOpen && (
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                            customerDisplayOpen
+                            customerDisplayEnabled && customerDisplayOpen
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                              : customerDisplayEnabled
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                : 'bg-slate-100 text-slate-600 border border-slate-200'
                           }`}
                         >
                           <span
                             className={`h-2 w-2 rounded-full ${
-                              customerDisplayOpen ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                              customerDisplayEnabled && customerDisplayOpen
+                                ? 'bg-emerald-500 animate-pulse'
+                                : customerDisplayEnabled
+                                  ? 'bg-blue-500'
+                                  : 'bg-slate-400'
                             }`}
                           />
-                          {customerDisplayOpen
-                            ? isRtl ? 'مفتوحة وتعمل' : 'Active & Running'
-                            : isRtl ? 'مغلقة' : 'Closed'}
+                          {customerDisplayEnabled && customerDisplayOpen
+                            ? isRtl
+                              ? 'مفتوحة وتعمل'
+                              : 'Active & Running'
+                            : customerDisplayEnabled
+                              ? isRtl
+                                ? 'مفعّلة تلقائياً'
+                                : 'Turned On (Auto-Start)'
+                              : isRtl
+                                ? 'متوقفة'
+                                : 'Turned Off'}
                         </span>
                       )}
                     </div>
 
                     <p className="mt-1 text-xs text-slate-500 max-w-lg leading-relaxed">
                       {isRtl
-                        ? 'اعرض سلة المشتريات، أسعار الأصناف، والخصومات والإجمالي المباشر على شاشة ثانية أمام العميل.'
-                        : 'Broadcast real-time cart items, unit pricing, discounts, and grand totals to a customer-facing display.'}
+                        ? 'تعمل تلقائياً على الشاشة الثانية عند فتح aptPOS وتبقى مفعّلة حتى يتم إيقافها يدوياً.'
+                        : 'Automatically turns on the second display when opening aptPOS and stays turned on until you manually turn it off.'}
                     </p>
 
                     {customerDisplayInfo && (
@@ -1868,15 +1930,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 border border-emerald-200">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                             {isRtl
-                              ? `تم اكتشاف شاشة ثانية (${customerDisplayInfo.secondaryDisplayResolution || 'متصلة'}) — وضع ملء الشاشة جاهز`
-                              : `Secondary screen detected (${customerDisplayInfo.secondaryDisplayResolution || 'ready'}) — Fullscreen enabled`}
+                              ? `تم اكتشاف شاشة ثانية (${customerDisplayInfo.secondaryDisplayResolution || 'متصلة'}) — وضع ملء الشاشة التلقائي جاهز`
+                              : `Secondary screen detected (${customerDisplayInfo.secondaryDisplayResolution || 'ready'}) — Auto-fullscreen enabled`}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 rounded-md bg-sky-50 px-2.5 py-1 font-medium text-sky-800 border border-sky-200">
                             <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
                             {isRtl
-                              ? 'شاشة واحدة فقط — ستفتح شاشة العميل كنافذة معاينة مريحة للمعاينة والاختبار'
-                              : 'Single screen detected — Opens in interactive Preview Window for easy testing'}
+                              ? 'شاشة واحدة حالياً — ستعمل تلقائياً فور توصيل شاشة ثانية، أو افتح نافذة المعاينة'
+                              : 'Single screen detected — Auto-starts when a 2nd screen is connected, or open Preview Window'}
                           </span>
                         )}
                       </div>
@@ -1885,31 +1947,85 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {window.electronAPI?.setCustomerDisplayOpen && (
-                  <div className="flex flex-col sm:items-end gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleCustomerDisplay()}
-                      disabled={customerDisplayBusy}
-                      className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-bold shadow-xs transition-all disabled:opacity-60 cursor-pointer ${
-                        customerDisplayOpen
-                          ? 'border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 hover:border-red-300'
-                          : 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                      }`}
-                    >
-                      <Monitor className="h-4 w-4" />
-                      {customerDisplayBusy
-                        ? isRtl ? 'جارٍ التحديث...' : 'Updating...'
-                        : customerDisplayOpen
-                          ? isRtl ? 'إغلاق شاشة العميل' : 'Close Customer Display'
-                          : isRtl ? 'فتح شاشة العميل' : 'Open Customer Display'}
-                    </button>
+                  <div className="flex flex-col sm:items-end gap-2.5 shrink-0">
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs font-bold text-slate-700">
+                        {customerDisplayEnabled
+                          ? isRtl
+                            ? 'مفعّل'
+                            : 'Turned On'
+                          : isRtl
+                            ? 'متوقف'
+                            : 'Turned Off'}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        disabled={customerDisplayBusy}
+                        aria-label={
+                          isRtl
+                            ? 'تفعيل شاشة العميل الثانية تلقائياً'
+                            : 'Keep Second Customer Display turned on'
+                        }
+                        aria-checked={customerDisplayEnabled}
+                        onClick={() => void handleToggleCustomerDisplayEnabled()}
+                        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                          customerDisplayEnabled ? 'bg-emerald-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                            isRtl ? 'right-0.5' : 'left-0.5'
+                          } ${
+                            customerDisplayEnabled
+                              ? isRtl
+                                ? '-translate-x-5'
+                                : 'translate-x-5'
+                              : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {customerDisplayEnabled &&
+                      (!customerDisplayInfo?.hasSecondaryDisplay || !customerDisplayOpen) && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleCustomerDisplayPreview()}
+                          disabled={customerDisplayBusy}
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold shadow-2xs transition-all disabled:opacity-60 cursor-pointer ${
+                            customerDisplayOpen
+                              ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              : 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                          }`}
+                        >
+                          <Monitor className="h-3.5 w-3.5" />
+                          {customerDisplayBusy
+                            ? isRtl
+                              ? 'جارٍ التحديث...'
+                              : 'Updating...'
+                            : customerDisplayOpen
+                              ? isRtl
+                                ? 'إغلاق نافذة المعاينة'
+                                : 'Close Preview Window'
+                              : isRtl
+                                ? 'فتح شاشة العميل / معاينة'
+                                : 'Open Preview Window'}
+                        </button>
+                      )}
 
                     <p className="text-[11px] text-slate-500 max-w-[240px] text-center sm:text-right" role="status">
-                      {customerDisplayOpen
-                        ? isRtl ? 'الشاشة نشطة وتستقبل الطلبات فوراً.' : 'Display is streaming live cart events.'
+                      {customerDisplayEnabled
+                        ? customerDisplayOpen
+                          ? isRtl
+                            ? 'الشاشة نشطة وتستقبل الطلبات فوراً.'
+                            : 'Display is active and synced with POS.'
+                          : isRtl
+                            ? 'يبقى الإعداد قيد التشغيل تلقائياً عند فتح التطبيق.'
+                            : 'Stays turned on across restarts until turned off.'
                         : isRtl
-                          ? 'اضغط Win + P في ويندوز واختر Extend لتفعيل الشاشة الثانية.'
-                          : 'Press Win + P in Windows and choose Extend for dual monitors.'}
+                          ? 'تم إيقاف شاشة العميل يدوياً ولن تفتح تلقائياً.'
+                          : 'Manually turned off — will not open automatically.'}
                     </p>
                   </div>
                 )}

@@ -44,8 +44,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('pos:app:set-default-screen-mode', mode),
   getCustomerDisplayStatus: () => ipcRenderer.invoke('pos:customer-display:get-status'),
   getCustomerDisplayInfo: () => ipcRenderer.invoke('pos:customer-display:get-info'),
+  setCustomerDisplayEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('pos:customer-display:set-enabled', enabled),
   setCustomerDisplayOpen: (open: boolean) =>
     ipcRenderer.invoke('pos:customer-display:set-open', open),
+  setCustomerDisplayPreviewOpen: (open: boolean) =>
+    ipcRenderer.invoke('pos:customer-display:set-preview-open', open),
   onCustomerDisplayStatus: (listener: (open: boolean) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, open: boolean) => listener(open);
     ipcRenderer.on('pos:customer-display:status', handler);

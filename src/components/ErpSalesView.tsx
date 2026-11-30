@@ -17,6 +17,7 @@ import {
 } from '../utils/erpTickets';
 import {
   CUSTOMER_DISPLAY_CHANNEL,
+  getScreenSaverConfigFromSettings,
   type CustomerDisplayMessage,
 } from '../utils/customerDisplay';
 
@@ -349,6 +350,102 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   const changeAmount = paymentMethod === 'Cash' && Number.isFinite(tenderedAmount)
     ? Math.max(0, Number((tenderedAmount - totals.total).toFixed(2)))
     : 0;
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let active = true;
+    const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+    const lines = rows.flatMap((row, index) => {
+      const detail = rowDetails[index];
+      const quantity = Number(row.quantity);
+      const unitPrice = Number(row.unitPrice);
+      if (
+        !detail?.product ||
+        !Number.isFinite(quantity) ||
+        quantity <= 0 ||
+        !Number.isFinite(unitPrice) ||
+        unitPrice < 0
+      ) {
+        return [];
+      }
+      return [
+        {
+          id: `${ticket.id}:${row.id}`,
+          name: detail.product.name,
+          nameAr: detail.product.nameAr,
+          category: detail.product.category,
+          description: row.remark.trim() || undefined,
+          quantity,
+          unitName: detail.unitName || detail.product.unit,
+          unitPrice,
+          lineTotal: Number((quantity * unitPrice).toFixed(2)),
+          barcode: detail.product.barcode || detail.product.sku,
+        },
+      ];
+    });
+    const isSavingFinal = saving && !savingAsDraft;
+    const status = isSavingFinal
+      ? ('saving' as const)
+      : lines.length > 0
+        ? ('active' as const)
+        : ('idle' as const);
+
+    const publishSnapshot = () => {
+      if (!active) return;
+      channel.postMessage({
+        type: 'snapshot',
+        snapshot: {
+          storeName: settings.storeName,
+          storeNameAr: settings.storeNameAr,
+          storeLogoDataUrl: settings.storeLogoDataUrl,
+          storeAddress: settings.address || settings.city,
+          storePhone: settings.phone,
+          receiptFooter: settings.receiptFooter,
+          receiptFooterAr: settings.receiptFooterAr,
+          taxRate: settings.taxRate,
+          currencySymbol: settings.currencySymbol || 'SAR',
+          customerName: customer?.name || settings.defaultCustomer || undefined,
+          showProductImages: false,
+          lines,
+          grossTotal: totals.grossTotal,
+          subtotal: totals.subtotal,
+          discountAmount: totals.discountAmount,
+          taxAmount: totals.tax,
+          total: totals.total,
+          itemCount: lines.length,
+          totalUnits: totals.totalUnits,
+          paymentMethod,
+          tenderedAmount: isSavingFinal && Number.isFinite(tenderedAmount) ? tenderedAmount : undefined,
+          changeAmount: isSavingFinal ? changeAmount : undefined,
+          status,
+          screenSaver: getScreenSaverConfigFromSettings(settings),
+        },
+      } satisfies CustomerDisplayMessage);
+    };
+
+    const handleMessage = (event: MessageEvent<CustomerDisplayMessage>) => {
+      if (event.data?.type === 'request') publishSnapshot();
+    };
+    channel.addEventListener('message', handleMessage);
+    publishSnapshot();
+    return () => {
+      active = false;
+      channel.removeEventListener('message', handleMessage);
+      channel.close();
+    };
+  }, [
+    changeAmount,
+    customer?.name,
+    paymentMethod,
+    rowDetails,
+    rows,
+    saving,
+    savingAsDraft,
+    settings,
+    tenderedAmount,
+    ticket.id,
+    totals,
+  ]);
 
   const addRow = (focusField: GridField = 'productSearch') => {
     const newId = nextRowId;

@@ -1,4 +1,5 @@
 import type {
+  AppScreenMode,
   ScreenSaverImageItem,
   ScreenSaverTransitionEffect,
   StoreSettings,
@@ -105,8 +106,15 @@ export interface CustomerDisplaySnapshot {
 
 export type CustomerDisplayMessage =
   | { type: 'request' }
+  | {
+      type: 'auth-status';
+      isAuthenticated: boolean;
+      appScreenMode?: AppScreenMode;
+      receiptModalOpen?: boolean;
+    }
   | { type: 'snapshot'; snapshot: CustomerDisplaySnapshot }
   | { type: 'sale-completed'; notice: CustomerDisplaySaleNotice }
+  | { type: 'ticket-opened' }
   | {
       type: 'settings-updated';
       storeName?: string;
@@ -118,3 +126,14 @@ export type CustomerDisplayMessage =
     };
 
 export const CUSTOMER_DISPLAY_CHANNEL = 'aptpos-customer-display';
+
+export function postCustomerDisplayMessage(message: CustomerDisplayMessage): void {
+  try {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+    channel.postMessage(message);
+    channel.close();
+  } catch {
+    // BroadcastChannel optional failure safety
+  }
+}

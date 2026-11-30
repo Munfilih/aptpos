@@ -1,5 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Loader2, Package, Store } from 'lucide-react';
+import {
+  BadgeCheck,
+  BarChart3,
+  CheckCircle2,
+  Loader2,
+  Lock,
+  Monitor,
+  Package,
+  PackageCheck,
+  Plane,
+  ReceiptText,
+  ShoppingBag,
+  Sparkles,
+  Store,
+  User,
+} from 'lucide-react';
 import {
   CUSTOMER_DISPLAY_CHANNEL,
   getScreenSaverConfigFromSettings,
@@ -10,7 +25,12 @@ import {
   type ScreenSaverImageItem,
   type ScreenSaverTransitionEffect,
 } from '../utils/customerDisplay';
-import type { StoreSettings } from '../types/pos';
+import {
+  getAppProductName,
+  getAppScreenModeFromLocation,
+  getStoredAppScreenMode,
+} from '../utils/appScreenMode';
+import type { AppScreenMode, StoreSettings } from '../types/pos';
 
 const money = (value: number, currencySymbol: string) =>
   `${currencySymbol} ${value.toLocaleString(undefined, {
@@ -74,9 +94,21 @@ interface FallbackStoreMeta {
   storeLogoDataUrl?: string;
   currencySymbol?: string;
   taxRate?: number;
+  appLanguage?: 'en' | 'ar';
 }
 
 export const CustomerDisplay: React.FC = () => {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [appScreenMode, setAppScreenMode] = useState<AppScreenMode>(
+    () => getAppScreenModeFromLocation() || getStoredAppScreenMode() || 'pos'
+  );
+  const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [splashState, setSplashState] = useState<'splash' | 'fading' | 'ready'>('splash');
+  const [systemCode, setSystemCode] = useState('');
+  const [isRegisteredSystem, setIsRegisteredSystem] = useState(false);
+  const [registeredAppVersion, setRegisteredAppVersion] = useState<string | null>(null);
+  const [registeredBusinessName, setRegisteredBusinessName] = useState('');
+
   const [snapshot, setSnapshot] = useState<CustomerDisplaySnapshot | null>(null);
   const [fallbackMeta, setFallbackMeta] = useState<FallbackStoreMeta>({});
   const [screenSaverConfig, setScreenSaverConfig] = useState<CustomerDisplayScreenSaverConfig>({
@@ -98,15 +130,62 @@ export const CustomerDisplay: React.FC = () => {
   const [idleTriggerToken, setIdleTriggerToken] = useState(0);
 
   const itemsContainerRef = useRef<HTMLDivElement | null>(null);
-  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // Load initial settings directly from backend so Screen Saver & Store branding
-  // work immediately even before RegisterView mounts or while configuring in Settings.
+  // Match LoginForm opening splash transition when the second display starts up
+  useEffect(() => {
+    const timer1 = setTimeout(() => setSplashState('fading'), 1400);
+    const timer2 = setTimeout(() => setSplashState('ready'), 2100);
+    return () => {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+    };
+  }, []);
+
+  // Load registration metadata for the aptPOS Login Screen view
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/registration/system-code')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { systemCode?: unknown } | null) => {
+        if (active && data && typeof data.systemCode === 'string') {
+          setSystemCode(data.systemCode.trim());
+        }
+      })
+      .catch(() => {});
+
+    void fetch('/api/registration/demo-access')
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            status?: unknown;
+            appVersion?: unknown;
+            businessName?: unknown;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          setIsRegisteredSystem(data.status === 'registered');
+          if (typeof data.appVersion === 'string') {
+            setRegisteredAppVersion(data.appVersion);
+          }
+          if (typeof data.businessName === 'string') {
+            setRegisteredBusinessName(data.businessName.trim());
+          }
+        }
+      )
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load store settings & Screen Saver configuration from backend
   useEffect(() => {
     let active = true;
     void fetch('/api/settings')
@@ -119,6 +198,7 @@ export const CustomerDisplay: React.FC = () => {
           storeLogoDataUrl: data.storeLogoDataUrl,
           currencySymbol: data.currencySymbol,
           taxRate: data.taxRate,
+          appLanguage: data.appLanguage,
         });
         setScreenSaverConfig(getScreenSaverConfigFromSettings(data));
       })
@@ -126,25 +206,51 @@ export const CustomerDisplay: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
 
     const showCompletion = (notice: CustomerDisplaySaleNotice) => {
+      setIsAuthenticated(true);
       setIsScreenSaverActive(false);
       setCompletedNotice(notice);
       setIdleTriggerToken((n) => n + 1);
-      if (completionTimerRef.current) clearTimeout(completionTimerRef.current);
-      completionTimerRef.current = setTimeout(() => {
-        setCompletedNotice(null);
-        completionTimerRef.current = null;
-      }, 4500);
+    };
+
+    const clearForNextTicket = () => {
+      setIsAuthenticated(true);
+      setCompletedNotice(null);
+      setIsScreenSaverActive(false);
+      setIdleTriggerToken((n) => n + 1);
     };
 
     const handleMessage = (event: MessageEvent<CustomerDisplayMessage>) => {
       const data = event.data;
-      if (data.type === 'snapshot') {
+      if (!data) return;
+
+      if (data.type === 'auth-status') {
+        if (data.appScreenMode) {
+          setAppScreenMode(data.appScreenMode);
+        }
+        if (typeof data.receiptModalOpen === 'boolean') {
+          setReceiptModalOpen(data.receiptModalOpen);
+        }
+        setIsAuthenticated((wasAuthenticated) => {
+          if (!data.isAuthenticated) {
+            setIsScreenSaverActive(false);
+            setCompletedNotice(null);
+            setSnapshot(null);
+            setReceiptModalOpen(false);
+            return false;
+          }
+          if (!wasAuthenticated) {
+            setIdleTriggerToken((n) => n + 1);
+          }
+          return true;
+        });
+      } else if (data.type === 'snapshot') {
+        setIsAuthenticated(true);
         setSnapshot(data.snapshot);
         if (data.snapshot.screenSaver) {
           setScreenSaverConfig(data.snapshot.screenSaver);
@@ -154,10 +260,6 @@ export const CustomerDisplay: React.FC = () => {
           data.snapshot.status !== 'saving' &&
           data.snapshot.status !== 'completed'
         ) {
-          if (completionTimerRef.current) {
-            clearTimeout(completionTimerRef.current);
-            completionTimerRef.current = null;
-          }
           setCompletedNotice(null);
           setIsScreenSaverActive(false);
         } else if (data.snapshot.completedNotice) {
@@ -165,14 +267,17 @@ export const CustomerDisplay: React.FC = () => {
         }
       } else if (data.type === 'sale-completed') {
         showCompletion(data.notice);
+      } else if (data.type === 'ticket-opened') {
+        clearForNextTicket();
       } else if (data.type === 'settings-updated') {
-        setFallbackMeta({
+        setFallbackMeta((prev) => ({
+          ...prev,
           storeName: data.storeName,
           storeNameAr: data.storeNameAr,
           storeLogoDataUrl: data.storeLogoDataUrl,
           currencySymbol: data.currencySymbol,
           taxRate: data.taxRate,
-        });
+        }));
         setScreenSaverConfig(data.screenSaver);
         setIdleTriggerToken((n) => n + 1);
       }
@@ -184,7 +289,6 @@ export const CustomerDisplay: React.FC = () => {
     return () => {
       channel.removeEventListener('message', handleMessage);
       channel.close();
-      if (completionTimerRef.current) clearTimeout(completionTimerRef.current);
     };
   }, []);
 
@@ -212,39 +316,45 @@ export const CustomerDisplay: React.FC = () => {
   const status = snapshot?.status || (isEmpty ? 'idle' : 'active');
   const isCompleting = status === 'completing' && !isEmpty;
   const isSaving = status === 'saving';
+  const hasThankYouHoldingScreen = isSaving || Boolean(completedNotice);
   const hasActiveBillActivity = !isEmpty || isCompleting || isSaving;
   const canRunScreenSaver =
-    screenSaverConfig.enabled && screenSaverConfig.images.length > 0;
+    isAuthenticated && screenSaverConfig.enabled && screenSaverConfig.images.length > 0;
 
-  // Immediately exit Screen Saver if cart becomes active or Screen Saver is disabled
+  // Immediately exit Screen Saver if user logs out, cart becomes active, Thank You popup is shown, or Screen Saver is disabled
   useEffect(() => {
-    if (hasActiveBillActivity || !canRunScreenSaver) {
+    if (!isAuthenticated || hasActiveBillActivity || hasThankYouHoldingScreen || !canRunScreenSaver) {
       setIsScreenSaverActive(false);
       setSlideState((prev) => (prev.prev ? { ...prev, prev: null } : prev));
     }
-  }, [hasActiveBillActivity, canRunScreenSaver]);
+  }, [isAuthenticated, hasActiveBillActivity, hasThankYouHoldingScreen, canRunScreenSaver]);
 
-  // Schedule Screen Saver activation after `timeoutSec` seconds following bill completion / idle
+  // Schedule Screen Saver activation after `timeoutSec` seconds when logged in & idle (and not holding Thank You)
   useEffect(() => {
-    if (!canRunScreenSaver || hasActiveBillActivity || isScreenSaverActive) {
+    if (
+      !isAuthenticated ||
+      !canRunScreenSaver ||
+      hasActiveBillActivity ||
+      hasThankYouHoldingScreen ||
+      receiptModalOpen ||
+      isScreenSaverActive
+    ) {
       return;
     }
 
     const delayMs = Math.max(1, screenSaverConfig.timeoutSec) * 1000;
     const timer = setTimeout(() => {
-      setCompletedNotice(null);
-      if (completionTimerRef.current) {
-        clearTimeout(completionTimerRef.current);
-        completionTimerRef.current = null;
-      }
       setSlideState((prev) => ({ index: 0, prev: null, step: prev.step + 1 }));
       setIsScreenSaverActive(true);
     }, delayMs);
 
     return () => clearTimeout(timer);
   }, [
+    isAuthenticated,
     canRunScreenSaver,
     hasActiveBillActivity,
+    hasThankYouHoldingScreen,
+    receiptModalOpen,
     isScreenSaverActive,
     screenSaverConfig.timeoutSec,
     idleTriggerToken,
@@ -277,16 +387,308 @@ export const CustomerDisplay: React.FC = () => {
   const currentSlide =
     slides.length > 0 ? slides[activeSlideIndex % slides.length] : null;
   const showScreenSaverOverlay =
-    isScreenSaverActive && canRunScreenSaver && !hasActiveBillActivity && Boolean(currentSlide);
+    isAuthenticated &&
+    isScreenSaverActive &&
+    canRunScreenSaver &&
+    !hasActiveBillActivity &&
+    !hasThankYouHoldingScreen &&
+    Boolean(currentSlide);
 
   const showGreenThankYouPopup =
-    !showScreenSaverOverlay && (isSaving || Boolean(completedNotice));
+    isAuthenticated && !showScreenSaverOverlay && (isSaving || Boolean(completedNotice));
 
   const formattedTime = currentTime.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
   });
+
+  // BEFORE USER LOGIN: Show the aptPOS Login Screen until user signs in on the main terminal
+  if (!isAuthenticated) {
+    const isRtl = fallbackMeta.appLanguage === 'ar';
+    const appName = getAppProductName(appScreenMode);
+    const appNameSuffix = appName.slice(3);
+
+    return (
+      <main
+        className="login-screen min-h-screen h-screen w-screen flex flex-col items-center justify-center px-4 py-12 relative overflow-hidden select-none"
+        dir={isRtl ? 'rtl' : 'ltr'}
+        aria-label={`${appName} Login Screen`}
+      >
+        {/* Top right clock badge */}
+        <div className="absolute top-4 right-4 z-20">
+          <div className="login-language inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-mono font-bold rounded-lg">
+            <Monitor className="w-3.5 h-3.5 text-violet-300" />
+            <span>{formattedTime}</span>
+          </div>
+        </div>
+
+        {/* Opening Splash Screen matching LoginForm */}
+        {splashState !== 'ready' && (
+          <div
+            className={`login-splash fixed inset-0 z-50 flex flex-col items-center justify-center transition-opacity duration-700 ease-in-out ${
+              splashState === 'fading' ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
+          >
+            <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-blue-900/30 via-slate-950 to-slate-950 pointer-events-none" />
+
+            <div
+              className={`relative z-10 flex flex-col items-center text-center px-6 transition-all duration-700 ease-out transform ${
+                splashState === 'fading' ? 'scale-105' : 'scale-100'
+              }`}
+            >
+              <div className="relative mb-6">
+                <div className="login-logo-badge flex h-20 w-20 items-center justify-center rounded-2xl">
+                  {appScreenMode === 'flyerp' ? (
+                    <Plane className="h-10 w-10 text-emerald-100" />
+                  ) : (
+                    <ShoppingBag className="h-10 w-10 text-violet-100" />
+                  )}
+                </div>
+                <div className="absolute -top-1.5 -right-1.5 flex h-7 w-7 items-center justify-center rounded-full border border-fuchsia-300/30 bg-violet-500/20">
+                  <Sparkles
+                    className="h-4 w-4 animate-spin text-violet-200"
+                    style={{ animationDuration: '6s' }}
+                  />
+                </div>
+              </div>
+
+              <h1 className="font-display text-4xl sm:text-5xl font-black tracking-tight text-white mb-2">
+                apt
+                <span
+                  className={
+                    appScreenMode === 'erp'
+                      ? 'text-violet-300'
+                      : appScreenMode === 'flyerp'
+                        ? 'text-emerald-300'
+                        : 'text-blue-400'
+                  }
+                >
+                  {appNameSuffix}
+                </span>
+              </h1>
+              <p className="text-sm sm:text-base font-medium text-slate-400 max-w-xs">
+                {appScreenMode === 'flyerp'
+                  ? isRtl
+                    ? 'نظام فواتير السفر وتذاكر الطيران'
+                    : 'Flight Ticket & Travel Billing'
+                  : isRtl
+                    ? 'نظام نقاط البيع وإدارة المخزون والتجزئة'
+                    : 'Retail Point-of-Sale & Inventory Management'}
+              </p>
+
+              <div className="mt-8 w-44 h-1 bg-slate-800 rounded-full overflow-hidden">
+                <div className="h-full bg-gradient-to-r from-blue-500 via-sky-400 to-indigo-500 rounded-full animate-pulse" />
+              </div>
+              <span className="text-[11px] font-mono text-slate-500 mt-3 tracking-wider uppercase">
+                {isRtl ? 'جاري بدء تشغيل النظام...' : 'Starting Terminal...'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Main aptPOS Login Shell */}
+        <div
+          className={`login-shell relative z-10 transition-all duration-700 ease-out transform ${
+            splashState === 'splash'
+              ? 'opacity-0 translate-y-6 scale-95 pointer-events-none'
+              : 'opacity-100 translate-y-0 scale-100'
+          }`}
+        >
+          <aside className="login-brand-panel" aria-label={appName}>
+            <div className="login-brand-glow" />
+            <div className="relative z-10">
+              <div className="login-brand-mark">
+                {appScreenMode === 'flyerp' ? (
+                  <Plane className="h-7 w-7 text-amber-100" />
+                ) : (
+                  <ShoppingBag className="h-7 w-7 text-violet-100" />
+                )}
+              </div>
+              <p className="login-eyebrow">
+                {appScreenMode === 'flyerp'
+                  ? isRtl
+                    ? 'منصة السفر والطيران'
+                    : 'TRAVEL & FLIGHT PLATFORM'
+                  : isRtl
+                    ? 'منصة البيع الذكية'
+                    : 'SMART RETAIL PLATFORM'}
+              </p>
+              <h1 className="font-display text-4xl font-extrabold tracking-tight text-white">
+                apt
+                <span
+                  className={
+                    appScreenMode === 'erp'
+                      ? 'text-violet-300'
+                      : appScreenMode === 'flyerp'
+                        ? 'text-amber-300'
+                        : 'text-blue-400'
+                  }
+                >
+                  {appNameSuffix}
+                </span>
+              </h1>
+              <p className="mt-3 max-w-xs text-sm leading-6 text-slate-300">
+                {appScreenMode === 'flyerp'
+                  ? isRtl
+                    ? 'نظام متكامل لإدارة حجوزات السفر وفواتير الرحلات.'
+                    : 'Integrated travel booking and flight invoicing terminal.'
+                  : isRtl
+                    ? 'نقطة بيع حديثة وسريعة لإدارة المبيعات والمخزون.'
+                    : 'Fast, reliable point-of-sale and inventory management.'}
+              </p>
+            </div>
+
+            <div className="login-feature-list relative z-10">
+              <div className="login-feature">
+                <ReceiptText className="h-4 w-4" />
+                <span>
+                  {appScreenMode === 'flyerp'
+                    ? isRtl
+                      ? 'حجوزات السفر'
+                      : 'Travel bookings'
+                    : isRtl
+                      ? 'فواتير سريعة'
+                      : 'Fast billing'}
+                </span>
+              </div>
+              <div className="login-feature">
+                <PackageCheck className="h-4 w-4" />
+                <span>
+                  {appScreenMode === 'flyerp'
+                    ? isRtl
+                      ? 'تفاصيل الرحلة'
+                      : 'Flight details'
+                    : isRtl
+                      ? 'تحكم بالمخزون'
+                      : 'Stock control'}
+                </span>
+              </div>
+              <div className="login-feature">
+                <BarChart3 className="h-4 w-4" />
+                <span>
+                  {appScreenMode === 'flyerp'
+                    ? isRtl
+                      ? 'فواتير الخدمات'
+                      : 'Service invoices'
+                    : isRtl
+                      ? 'تقارير واضحة'
+                      : 'Clear reports'}
+                </span>
+              </div>
+            </div>
+          </aside>
+
+          <div className="login-panel login-form-panel">
+            <div className="login-mobile-brand">
+              <div className="login-logo-badge flex h-12 w-12 items-center justify-center rounded-xl">
+                <ShoppingBag className="h-6 w-6 text-violet-100" />
+              </div>
+              <span className="font-display text-xl font-extrabold text-white">
+                apt
+                <span
+                  className={
+                    appScreenMode === 'erp'
+                      ? 'text-violet-300'
+                      : appScreenMode === 'flyerp'
+                        ? 'text-amber-300'
+                        : 'text-blue-400'
+                  }
+                >
+                  {appNameSuffix}
+                </span>
+              </span>
+            </div>
+
+            <div className="mb-6">
+              <p className="login-form-kicker">
+                {isRtl ? 'الوصول الآمن' : 'SECURE TERMINAL'}
+              </p>
+              <h2 className="mt-1 text-2xl font-bold text-white">
+                {isRtl ? 'مرحباً بعودتك' : 'Welcome back'}
+              </h2>
+              {(isRegisteredSystem && registeredBusinessName) || fallbackMeta.storeName ? (
+                <p className="mt-1 break-words text-sm font-semibold text-slate-200">
+                  {(isRegisteredSystem && registeredBusinessName) || fallbackMeta.storeName}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <span className="block text-xs font-semibold text-slate-200 mb-1">
+                  {isRtl ? 'اسم المستخدم' : 'Username'}
+                </span>
+                <div className="relative">
+                  <User
+                    className={`w-4 h-4 text-slate-400 absolute ${
+                      isRtl ? 'right-3' : 'left-3'
+                    } top-1/2 -translate-y-1/2 pointer-events-none`}
+                  />
+                  <div
+                    className={`login-input w-full ${
+                      isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                    } py-2.5 text-sm rounded-lg text-slate-400`}
+                  >
+                    {isRtl ? 'بانتظار تسجيل الدخول...' : 'Awaiting cashier sign-in...'}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-200 mb-1">
+                  {isRtl ? 'كلمة المرور' : 'Password'}
+                </span>
+                <div className="relative">
+                  <Lock
+                    className={`w-4 h-4 text-slate-400 absolute ${
+                      isRtl ? 'right-3' : 'left-3'
+                    } top-1/2 -translate-y-1/2 pointer-events-none`}
+                  />
+                  <div
+                    className={`login-input w-full ${
+                      isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                    } py-2.5 text-sm rounded-lg tracking-widest text-slate-500`}
+                  >
+                    ••••••••
+                  </div>
+                </div>
+              </div>
+
+              <div className="login-submit w-full py-3 px-4 text-sm font-semibold text-white/95 flex items-center justify-center gap-2 opacity-90">
+                <Lock className="h-4 w-4 shrink-0" />
+                <span>
+                  {isRtl
+                    ? 'سجّل الدخول من الشاشة الرئيسية للبدء'
+                    : 'Sign in on main terminal to begin'}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[9px]">
+              {systemCode ? (
+                <p className="font-mono text-slate-400">
+                  {isRtl ? 'رمز النظام' : 'System Code'}: <code dir="ltr">{systemCode}</code>
+                </p>
+              ) : (
+                <span />
+              )}
+              {isRegisteredSystem && (
+                <span
+                  className="inline-flex items-center gap-1 font-bold text-emerald-400"
+                  role="status"
+                >
+                  <BadgeCheck className="h-3 w-3" />
+                  {isRtl ? 'مسجل' : 'Registered'}
+                  {registeredAppVersion ? ` · ${registeredAppVersion}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="relative flex h-screen w-screen min-h-0 flex-col overflow-hidden bg-slate-950 text-slate-100 select-none">
@@ -534,7 +936,7 @@ export const CustomerDisplay: React.FC = () => {
         )}
       </div>
 
-      {/* STATE 4: CLEAN GREEN "THANK YOU" POPUP (SAVING -> SAVED) */}
+      {/* STATE 4: CLEAN GREEN "THANK YOU" POPUP (STAYS UNTIL NEXT TICKET IS OPENED) */}
       {showGreenThankYouPopup && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-6 backdrop-blur-md"

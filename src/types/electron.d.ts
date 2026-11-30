@@ -31,11 +31,19 @@ declare global {
       setDefaultScreenMode: (mode: AppScreenMode) => Promise<void>;
       getCustomerDisplayStatus: () => Promise<boolean>;
       getCustomerDisplayInfo?: () => Promise<{
+        enabled: boolean;
+        isOpen: boolean;
+        hasSecondaryDisplay: boolean;
+        secondaryDisplayResolution: string | null;
+      }>;
+      setCustomerDisplayEnabled?: (enabled: boolean) => Promise<{
+        enabled: boolean;
         isOpen: boolean;
         hasSecondaryDisplay: boolean;
         secondaryDisplayResolution: string | null;
       }>;
       setCustomerDisplayOpen: (open: boolean) => Promise<boolean>;
+      setCustomerDisplayPreviewOpen?: (open: boolean) => Promise<boolean>;
       onCustomerDisplayStatus: (listener: (open: boolean) => void) => () => void;
       getBackupDirectory: () => Promise<string>;
       getBackupConfiguration: () => Promise<{

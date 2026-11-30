@@ -48,6 +48,7 @@ import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import {
   CUSTOMER_DISPLAY_CHANNEL,
   getScreenSaverConfigFromSettings,
+  postCustomerDisplayMessage,
   type CustomerDisplayMessage,
 } from '../utils/customerDisplay';
 import { matchesSearchTerms, tokenizeSearchTerms } from '../utils/searchTerms';
@@ -616,6 +617,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setTabs((prev) =>
       prev.map((tab) => (tab.id === activeTabId ? { ...tab, customerName: name } : tab))
     );
+    if (name.trim() && name.trim() !== defaultCustomerName.trim()) {
+      postCustomerDisplayMessage({ type: 'ticket-opened' });
+    }
   };
 
   const setDiscountType = (action: React.SetStateAction<'fixed' | 'percent'>) => {
@@ -1072,6 +1076,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     });
 
     setActiveTabId(newTabId);
+    postCustomerDisplayMessage({ type: 'ticket-opened' });
     setFeedback({
       type: 'info',
       text: `Editing invoice ${restoredSale.receiptNumber}. Save changes to update this invoice.`,
@@ -1651,6 +1656,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setTabs((prev) => renumberTicketTabs([...prev, newTab]));
     setActiveTabId(newTabId);
     setFeedback(null);
+    postCustomerDisplayMessage({ type: 'ticket-opened' });
     focusBarcodeInput();
   };
 
@@ -1683,6 +1689,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
     setTabs((prev) => renumberTicketTabs([...prev, newTab]));
     setActiveTabId(newTabId);
+    postCustomerDisplayMessage({ type: 'ticket-opened' });
     setFeedback({
       type: 'info',
       text: `${activeTab.label} placed ON HOLD. Opened a fresh ticket for next customer.`,
@@ -2589,6 +2596,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      if (tab.id !== activeTabId) {
+                        postCustomerDisplayMessage({ type: 'ticket-opened' });
+                      }
                       setActiveTabId(tab.id);
                       focusBarcodeInput();
                     }}

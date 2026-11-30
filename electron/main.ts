@@ -116,6 +116,35 @@ async function writeDefaultScreenMode(mode: AppScreenMode): Promise<void> {
   await writeFile(preferencesPath, JSON.stringify({ defaultScreenMode: mode }, null, 2), 'utf8');
 }
 
+function getCustomerDisplayPreferencesPath(): string {
+  return path.join(app.getPath('userData'), 'customer-display.json');
+}
+
+async function readCustomerDisplayEnabled(): Promise<boolean> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(getCustomerDisplayPreferencesPath(), 'utf8'));
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'enabled' in parsed &&
+      typeof parsed.enabled === 'boolean'
+    ) {
+      return parsed.enabled;
+    }
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    console.error('Could not read customer display preferences; defaulting to enabled.', error);
+    return true;
+  }
+}
+
+async function writeCustomerDisplayEnabled(enabled: boolean): Promise<void> {
+  const preferencesPath = getCustomerDisplayPreferencesPath();
+  await mkdir(path.dirname(preferencesPath), { recursive: true });
+  await writeFile(preferencesPath, JSON.stringify({ enabled }, null, 2), 'utf8');
+}
+
 function getAppIconPath(mode: AppScreenMode): string {
   const iconFile = mode === 'rpos'
     ? 'aptrpos.ico'
@@ -140,6 +169,7 @@ let activeTerminalConfig: TerminalConfig = defaultTerminalConfig();
 let localHardwareSystemCode = '';
 let isRecoveryScreenActive = false;
 let trustedOrigin = '';
+let customerDisplayEnabled = true;
 let customerDisplayWindow: BrowserWindow | null = null;
 let customerDisplayDisplayId: number | null = null;
 let sharedPrintWindow: BrowserWindow | null = null;
@@ -1042,6 +1072,11 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
   mainWindow.once('ready-to-show', () => {
     mainWindow?.maximize();
     mainWindow?.show();
+    if (customerDisplayEnabled && getSecondaryDisplay()) {
+      void openCustomerDisplayWindow({ focus: false }).catch((error: unknown) => {
+        console.error('Could not automatically open the customer display:', error);
+      });
+    }
     // Pre-warm the hidden print renderer so the first Sales Invoice / KOT prints with zero cold-start delay.
     setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1076,6 +1111,23 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
   void mainWindow.loadURL(launchUrl.toString());
 }
 
+function getSecondaryDisplay() {
+  const primaryDisplay = screen.getPrimaryDisplay();
+  return screen.getAllDisplays().find((display) => display.id !== primaryDisplay.id) || null;
+}
+
+function getCustomerDisplayInfoSnapshot() {
+  const secondaryDisplay = getSecondaryDisplay();
+  return {
+    enabled: customerDisplayEnabled,
+    isOpen: Boolean(customerDisplayWindow && !customerDisplayWindow.isDestroyed()),
+    hasSecondaryDisplay: Boolean(secondaryDisplay),
+    secondaryDisplayResolution: secondaryDisplay
+      ? `${secondaryDisplay.bounds.width}×${secondaryDisplay.bounds.height}`
+      : null,
+  };
+}
+
 function notifyCustomerDisplayStatus(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(
@@ -1085,21 +1137,25 @@ function notifyCustomerDisplayStatus(): void {
   }
 }
 
-async function openCustomerDisplayWindow(): Promise<boolean> {
+async function openCustomerDisplayWindow(options?: { focus?: boolean }): Promise<boolean> {
   if (!mainWindow || mainWindow.isDestroyed()) {
     throw new Error('The main POS window is not available.');
   }
-  if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
-    customerDisplayWindow.focus();
-    return true;
-  }
 
   const primaryDisplay = screen.getPrimaryDisplay();
-  const secondaryDisplay = screen
-    .getAllDisplays()
-    .find((display) => display.id !== primaryDisplay.id);
-
+  const secondaryDisplay = getSecondaryDisplay();
   const hasSecondary = Boolean(secondaryDisplay);
+  const shouldFocus = options?.focus ?? !hasSecondary;
+
+  if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
+    if (hasSecondary && customerDisplayDisplayId === null && secondaryDisplay) {
+      customerDisplayWindow.close();
+    } else {
+      if (shouldFocus) customerDisplayWindow.focus();
+      return true;
+    }
+  }
+
   const targetBounds = secondaryDisplay
     ? secondaryDisplay.bounds
     : {
@@ -1109,13 +1165,18 @@ async function openCustomerDisplayWindow(): Promise<boolean> {
         height: Math.min(760, primaryDisplay.workArea.height - 40),
       };
 
-  const customerUrl = new URL(mainWindow.webContents.getURL());
+  const rawMainUrl = mainWindow.webContents.getURL() || trustedOrigin;
+  if (!rawMainUrl) {
+    throw new Error('The main POS window URL is not ready yet.');
+  }
+  const customerUrl = new URL(rawMainUrl);
+  customerUrl.searchParams.set('aptposMode', currentScreenMode);
   customerUrl.searchParams.set('customerDisplay', '1');
   const displayWindow = new BrowserWindow({
     ...targetBounds,
     title: hasSecondary ? 'aptPOS Customer Display' : 'aptPOS Customer Display (Preview)',
     icon: getAppIconPath(currentScreenMode),
-    backgroundColor: '#020617',
+    backgroundColor: '#12081f',
     autoHideMenuBar: true,
     frame: !hasSecondary,
     fullscreen: hasSecondary,
@@ -1138,7 +1199,13 @@ async function openCustomerDisplayWindow(): Promise<boolean> {
       event.preventDefault();
     }
   });
-  displayWindow.once('ready-to-show', () => displayWindow.show());
+  displayWindow.once('ready-to-show', () => {
+    if (displayWindow.isDestroyed()) return;
+    displayWindow.show();
+    if (!shouldFocus && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.focus();
+    }
+  });
   displayWindow.on('closed', () => {
     if (customerDisplayWindow !== displayWindow) return;
     customerDisplayWindow = null;
@@ -1630,6 +1697,9 @@ ipcMain.handle('pos:app:set-default-screen-mode', async (event, rawMode: unknown
   currentScreenMode = rawMode;
   mainWindow?.setTitle(getAppProductName(rawMode));
   mainWindow?.setIcon(getAppIconPath(rawMode));
+  if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
+    customerDisplayWindow.setIcon(getAppIconPath(rawMode));
+  }
 });
 
 ipcMain.handle('pos:customer-display:get-status', (event) => {
@@ -1639,13 +1709,27 @@ ipcMain.handle('pos:customer-display:get-status', (event) => {
 
 ipcMain.handle('pos:customer-display:get-info', (event) => {
   assertTrustedSender(event);
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const secondaryDisplay = screen.getAllDisplays().find((display) => display.id !== primaryDisplay.id);
-  return {
-    isOpen: Boolean(customerDisplayWindow && !customerDisplayWindow.isDestroyed()),
-    hasSecondaryDisplay: Boolean(secondaryDisplay),
-    secondaryDisplayResolution: secondaryDisplay ? `${secondaryDisplay.bounds.width}×${secondaryDisplay.bounds.height}` : null,
-  };
+  return getCustomerDisplayInfoSnapshot();
+});
+
+ipcMain.handle('pos:customer-display:set-enabled', async (event, rawEnabled: unknown) => {
+  assertTrustedSender(event);
+  if (typeof rawEnabled !== 'boolean') {
+    throw new Error('Customer display setting is invalid.');
+  }
+  customerDisplayEnabled = rawEnabled;
+  await writeCustomerDisplayEnabled(rawEnabled);
+  if (rawEnabled) {
+    if (getSecondaryDisplay()) {
+      await openCustomerDisplayWindow({ focus: false });
+    } else {
+      notifyCustomerDisplayStatus();
+    }
+  } else {
+    customerDisplayWindow?.close();
+    notifyCustomerDisplayStatus();
+  }
+  return getCustomerDisplayInfoSnapshot();
 });
 
 ipcMain.handle('pos:customer-display:set-open', async (event, rawOpen: unknown) => {
@@ -1653,9 +1737,24 @@ ipcMain.handle('pos:customer-display:set-open', async (event, rawOpen: unknown) 
   if (typeof rawOpen !== 'boolean') {
     throw new Error('Customer display state is invalid.');
   }
-  if (rawOpen) return openCustomerDisplayWindow();
+  customerDisplayEnabled = rawOpen;
+  await writeCustomerDisplayEnabled(rawOpen);
+  if (rawOpen) return openCustomerDisplayWindow({ focus: !getSecondaryDisplay() });
 
   customerDisplayWindow?.close();
+  notifyCustomerDisplayStatus();
+  return false;
+});
+
+ipcMain.handle('pos:customer-display:set-preview-open', async (event, rawOpen: unknown) => {
+  assertTrustedSender(event);
+  if (typeof rawOpen !== 'boolean') {
+    throw new Error('Customer display preview state is invalid.');
+  }
+  if (rawOpen) return openCustomerDisplayWindow({ focus: !getSecondaryDisplay() });
+
+  customerDisplayWindow?.close();
+  notifyCustomerDisplayStatus();
   return false;
 });
 
@@ -1852,8 +1951,25 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    screen.on('display-added', () => {
+      notifyCustomerDisplayStatus();
+      if (
+        customerDisplayEnabled &&
+        !isRecoveryScreenActive &&
+        mainWindow &&
+        !mainWindow.isDestroyed()
+      ) {
+        void openCustomerDisplayWindow({ focus: false }).catch((error: unknown) => {
+          console.error('Could not open customer display on newly connected monitor:', error);
+        });
+      }
+    });
     screen.on('display-removed', (_event, display) => {
-      if (display.id === customerDisplayDisplayId) customerDisplayWindow?.close();
+      if (display.id === customerDisplayDisplayId) {
+        customerDisplayWindow?.close();
+      } else {
+        notifyCustomerDisplayStatus();
+      }
     });
 
     try {
@@ -1863,6 +1979,7 @@ if (!app.requestSingleInstanceLock()) {
       } catch (error) {
         console.error('Could not load the saved screen mode; using the launch mode.', error);
       }
+      customerDisplayEnabled = await readCustomerDisplayEnabled();
       activeTerminalConfig = await readTerminalConfig(app.getPath('userData'));
       localHardwareSystemCode = await readOrCreateLocalSystemCode(app.getPath('userData'));
       initializeAutoUpdater();

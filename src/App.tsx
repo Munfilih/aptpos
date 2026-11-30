@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TopBar, type LauncherSummaryData, type NavTab } from './components/TopBar';
 import { FlyErpSideNav } from './components/FlyErpSideNav';
 import { RegisterView } from './components/RegisterView';
@@ -48,6 +48,7 @@ import {
 import {
   CUSTOMER_DISPLAY_CHANNEL,
   getScreenSaverConfigFromSettings,
+  postCustomerDisplayMessage,
   type CustomerDisplayMessage,
 } from './utils/customerDisplay';
 import {
@@ -415,6 +416,7 @@ export function App() {
       };
     });
     setActiveTab('sales-entry');
+    postCustomerDisplayMessage({ type: 'ticket-opened' });
   }, []);
 
   const handleAddErpTicket = useCallback(() => {
@@ -431,6 +433,7 @@ export function App() {
       };
     });
     setActiveTab('sales-entry');
+    postCustomerDisplayMessage({ type: 'ticket-opened' });
   }, []);
 
   const handleCloseErpTicket = useCallback(
@@ -550,6 +553,7 @@ export function App() {
         };
       });
       setActiveTab('sales-entry');
+      postCustomerDisplayMessage({ type: 'ticket-opened' });
     },
     [products, settings.appLanguage]
   );
@@ -1410,11 +1414,13 @@ export function App() {
       setFlyErpInvoiceToEdit(sale);
       setRestoredSale(null);
       setActiveTab('sales-entry');
+      postCustomerDisplayMessage({ type: 'ticket-opened' });
       return;
     }
     setFlyErpInvoiceToEdit(null);
     setRestoredSale(sale);
     setActiveTab('register');
+    postCustomerDisplayMessage({ type: 'ticket-opened' });
   };
 
   const handleDeletePurchase = async (purchaseId: number) => {
@@ -1730,6 +1736,51 @@ export function App() {
       : 'Retail Billing & Inventory';
     document.title = `${titleAppName} — ${descriptor}`;
   }, [appName, currentUser, effectiveScreenMode, loginScreenMode]);
+
+  const isAuthenticatedForDisplay = Boolean(currentUser);
+  const displayScreenMode: AppScreenMode = currentUser ? effectiveScreenMode : loginScreenMode;
+  const isSaleCompletionDialogOpen = Boolean(activeReceipt || flyErpCompletion);
+  const customerDisplayAuthRef = useRef({
+    isAuthenticated: isAuthenticatedForDisplay,
+    appScreenMode: displayScreenMode,
+    receiptModalOpen: isSaleCompletionDialogOpen,
+  });
+  customerDisplayAuthRef.current = {
+    isAuthenticated: isAuthenticatedForDisplay,
+    appScreenMode: displayScreenMode,
+    receiptModalOpen: isSaleCompletionDialogOpen,
+  };
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+    const handleMessage = (event: MessageEvent<CustomerDisplayMessage>) => {
+      if (event.data?.type === 'request') {
+        channel.postMessage({
+          type: 'auth-status',
+          ...customerDisplayAuthRef.current,
+        } satisfies CustomerDisplayMessage);
+      }
+    };
+    channel.addEventListener('message', handleMessage);
+    channel.postMessage({
+      type: 'auth-status',
+      ...customerDisplayAuthRef.current,
+    } satisfies CustomerDisplayMessage);
+    return () => {
+      channel.removeEventListener('message', handleMessage);
+      channel.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    postCustomerDisplayMessage({
+      type: 'auth-status',
+      isAuthenticated: isAuthenticatedForDisplay,
+      appScreenMode: displayScreenMode,
+      receiptModalOpen: isSaleCompletionDialogOpen,
+    });
+  }, [isAuthenticatedForDisplay, displayScreenMode, isSaleCompletionDialogOpen]);
 
   const hasPermission = (tabId: NavTab) => {
     if (!currentUser) return false;
