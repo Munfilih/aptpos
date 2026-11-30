@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BadgeCheck,
   BarChart3,
-  CheckCircle2,
+  Check,
   Loader2,
   Lock,
   Monitor,
@@ -234,7 +234,14 @@ export const CustomerDisplay: React.FC = () => {
           setAppScreenMode(data.appScreenMode);
         }
         if (typeof data.receiptModalOpen === 'boolean') {
-          setReceiptModalOpen(data.receiptModalOpen);
+          setReceiptModalOpen((wasOpen) => {
+            if (wasOpen && !data.receiptModalOpen) {
+              setCompletedNotice(null);
+              setIsScreenSaverActive(false);
+              setIdleTriggerToken((n) => n + 1);
+            }
+            return data.receiptModalOpen!;
+          });
         }
         setIsAuthenticated((wasAuthenticated) => {
           if (!data.isAuthenticated) {
@@ -936,57 +943,29 @@ export const CustomerDisplay: React.FC = () => {
         )}
       </div>
 
-      {/* STATE 4: CLEAN GREEN "THANK YOU" POPUP (STAYS UNTIL NEXT TICKET IS OPENED) */}
+      {/* STATE 4: FULL-SCREEN GREEN "THANK YOU" SCREEN (STAYS UNTIL DONE / NEXT TICKET) */}
       {showGreenThankYouPopup && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-6 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-emerald-500 via-green-600 to-emerald-700 p-8 text-center text-white select-none"
+          style={{ animation: 'aptpos-ss-overlay-in 250ms ease-out both' }}
           role="dialog"
           aria-modal="true"
           aria-label="Thank You"
         >
-          <div className="w-full max-w-lg rounded-[2rem] border-2 border-emerald-300/60 bg-gradient-to-br from-emerald-600 via-green-600 to-teal-700 p-10 text-center text-white shadow-[0_25px_80px_-15px_rgba(16,185,129,0.65)]">
-            <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-full border-4 border-white/40 bg-white/20">
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.16)_0%,transparent_65%)]" />
+
+          <div className="relative z-10 flex flex-col items-center">
+            <div className="mb-8 flex h-32 w-32 items-center justify-center rounded-full bg-white text-emerald-600 shadow-[0_24px_60px_rgba(0,0,0,0.22)] ring-8 ring-white/25">
               {isSaving && !completedNotice ? (
-                <Loader2 className="h-10 w-10 animate-spin text-white" />
+                <Loader2 className="h-16 w-16 animate-spin text-emerald-600" />
               ) : (
-                <CheckCircle2 className="h-12 w-12 text-white" />
+                <Check className="h-16 w-16 text-emerald-600" strokeWidth={3.5} />
               )}
             </div>
 
-            <h2 className="text-5xl font-black tracking-tight text-white">Thank You!</h2>
-            <p className="mt-2 text-2xl font-bold text-emerald-50" dir="rtl">
-              شكراً لزيارتكم!
-            </p>
-            <p className="mt-2 text-sm font-medium text-emerald-100">{storeName}</p>
-
-            <div className="mt-7 grid grid-cols-2 gap-4 rounded-2xl bg-black/15 p-5">
-              <div>
-                <p className="text-xs font-semibold uppercase text-emerald-100/80">Total</p>
-                <p className="mt-1 font-mono text-2xl font-black text-white">
-                  {money(
-                    completedNotice?.total ?? snapshot?.total ?? 0,
-                    completedNotice?.currencySymbol || currencySymbol
-                  )}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs font-semibold uppercase text-emerald-100/80">Change</p>
-                <p className="mt-1 font-mono text-2xl font-black text-white">
-                  {money(
-                    completedNotice?.change ?? snapshot?.changeAmount ?? 0,
-                    completedNotice?.currencySymbol || currencySymbol
-                  )}
-                </p>
-              </div>
-            </div>
-
-            <p className="mt-5 text-xs font-semibold uppercase tracking-widest text-emerald-100">
-              {isSaving && !completedNotice
-                ? 'Saving... • جارٍ الحفظ...'
-                : completedNotice?.invoiceNumber
-                  ? `Saved • #${completedNotice.invoiceNumber}`
-                  : 'Saved • تم الحفظ'}
-            </p>
+            <h2 className="text-6xl sm:text-7xl font-black tracking-tight text-white drop-shadow-sm">
+              Thank You
+            </h2>
           </div>
         </div>
       )}

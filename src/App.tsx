@@ -2626,6 +2626,7 @@ export function App() {
               canPrint={canPrintSales}
               onClose={() => {
                 setActiveReceipt(null);
+                postCustomerDisplayMessage({ type: 'ticket-opened' });
                 window.requestAnimationFrame(() => {
                   const target = (
                     document.getElementById('pos-barcode-scanner-input') ||
@@ -2653,6 +2654,7 @@ export function App() {
               isReprint={flyErpCompletion.isReprint}
               onClose={() => {
                 setFlyErpCompletion(null);
+                postCustomerDisplayMessage({ type: 'ticket-opened' });
                 window.requestAnimationFrame(() => {
                   const target = (
                     document.getElementById('pos-barcode-scanner-input') ||
