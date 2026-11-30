@@ -1035,19 +1035,27 @@ async function openCustomerDisplayWindow(): Promise<boolean> {
   const secondaryDisplay = screen
     .getAllDisplays()
     .find((display) => display.id !== primaryDisplay.id);
-  if (!secondaryDisplay) {
-    throw new Error('Connect and enable a second display before opening the customer screen.');
-  }
+
+  const hasSecondary = Boolean(secondaryDisplay);
+  const targetBounds = secondaryDisplay
+    ? secondaryDisplay.bounds
+    : {
+        x: Math.round(primaryDisplay.workArea.x + (primaryDisplay.workArea.width - 1160) / 2),
+        y: Math.round(primaryDisplay.workArea.y + (primaryDisplay.workArea.height - 760) / 2),
+        width: Math.min(1160, primaryDisplay.workArea.width - 40),
+        height: Math.min(760, primaryDisplay.workArea.height - 40),
+      };
 
   const customerUrl = new URL(mainWindow.webContents.getURL());
   customerUrl.searchParams.set('customerDisplay', '1');
   const displayWindow = new BrowserWindow({
-    ...secondaryDisplay.bounds,
-    title: 'aptPOS Customer Display',
+    ...targetBounds,
+    title: hasSecondary ? 'aptPOS Customer Display' : 'aptPOS Customer Display (Preview)',
+    icon: getAppIconPath(currentScreenMode),
     backgroundColor: '#020617',
     autoHideMenuBar: true,
-    frame: false,
-    fullscreen: true,
+    frame: !hasSecondary,
+    fullscreen: hasSecondary,
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -1057,7 +1065,7 @@ async function openCustomerDisplayWindow(): Promise<boolean> {
     },
   });
   customerDisplayWindow = displayWindow;
-  customerDisplayDisplayId = secondaryDisplay.id;
+  customerDisplayDisplayId = secondaryDisplay ? secondaryDisplay.id : null;
 
   displayWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   displayWindow.webContents.on('will-navigate', (event, url) => {
@@ -1581,6 +1589,17 @@ ipcMain.handle('pos:app:set-default-screen-mode', async (event, rawMode: unknown
 ipcMain.handle('pos:customer-display:get-status', (event) => {
   assertTrustedSender(event);
   return Boolean(customerDisplayWindow && !customerDisplayWindow.isDestroyed());
+});
+
+ipcMain.handle('pos:customer-display:get-info', (event) => {
+  assertTrustedSender(event);
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const secondaryDisplay = screen.getAllDisplays().find((display) => display.id !== primaryDisplay.id);
+  return {
+    isOpen: Boolean(customerDisplayWindow && !customerDisplayWindow.isDestroyed()),
+    hasSecondaryDisplay: Boolean(secondaryDisplay),
+    secondaryDisplayResolution: secondaryDisplay ? `${secondaryDisplay.bounds.width}×${secondaryDisplay.bounds.height}` : null,
+  };
 });
 
 ipcMain.handle('pos:customer-display:set-open', async (event, rawOpen: unknown) => {

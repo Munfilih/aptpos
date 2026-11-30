@@ -3,6 +3,17 @@ import { TopBar, type LauncherSummaryData, type NavTab } from './components/TopB
 import { FlyErpSideNav } from './components/FlyErpSideNav';
 import { RegisterView } from './components/RegisterView';
 import { ErpSalesView } from './components/ErpSalesView';
+import {
+  countErpTicketItems,
+  createErpTicketFromSale,
+  createNewErpTicketTab,
+  isErpTicketDirty,
+  loadInitialErpTicketsState,
+  renumberErpTicketTabs,
+  saveErpTicketsState,
+  type ErpTicketTab,
+  type ErpTicketTabSummary,
+} from './utils/erpTickets';
 import { FlyErpSalesView } from './components/FlyErpSalesView';
 import { InventoryView } from './components/InventoryView';
 import { BarcodePrintView } from './components/BarcodePrintView';
@@ -34,6 +45,11 @@ import {
   applyLocalTerminalPrinterOverrides,
   saveLocalTerminalPrinterPrefsFromSettings,
 } from './utils/terminalLocalPrefs';
+import {
+  CUSTOMER_DISPLAY_CHANNEL,
+  getScreenSaverConfigFromSettings,
+  type CustomerDisplayMessage,
+} from './utils/customerDisplay';
 import {
   buildPwaEventSourceUrl,
   getOrCreatePwaSystemCode,
@@ -107,6 +123,10 @@ const DEFAULT_SETTINGS: StoreSettings = {
   cashierName: 'Cashier / الكاشير',
   taxType: 'inclusive',
   posScreenLayout: 'pos',
+  customerDisplayScreenSaverEnabled: false,
+  customerDisplayScreenSaverTimeoutSec: 15,
+  customerDisplayScreenSaverSlideDurationSec: 6,
+  customerDisplayScreenSaverImages: [],
   productCardWidthIn: 2,
   productCardHeightIn: 3,
   categoryCardWidthIn: 2,
@@ -120,6 +140,9 @@ const DEFAULT_SETTINGS: StoreSettings = {
   receiptBarcodeEnabled: true,
   enableStockAlertsOnCheckout: true,
   defaultCustomer: 'Walk-in Customer / عميل نقدي',
+  posDefaultSearchField: 'barcode',
+  rposDefaultSearchField: 'barcode',
+  enableFlavorOnBarcodeScan: false,
   allowInvoiceDateEdit: false,
   paymentMethods: ['Cash', 'Card', 'Split'],
   enableKot: false,
@@ -349,6 +372,211 @@ export function App() {
   const [isClientTerminal, setIsClientTerminal] = useState(false);
   const [terminalBlockInfo, setTerminalBlockInfo] = useState<TerminalRegistrationBlockInfo | null>(null);
   const [billingInvoiceType, setBillingInvoiceType] = useState<'B2B' | 'B2C'>('B2C');
+  const [erpTicketsState, setErpTicketsState] = useState(loadInitialErpTicketsState);
+  const erpTickets = erpTicketsState.tabs;
+  const activeErpTicketId = erpTicketsState.activeTabId;
+  const activeErpTicket = useMemo(
+    () =>
+      erpTickets.find((tab) => tab.id === activeErpTicketId) ||
+      erpTickets[0] ||
+      createNewErpTicketTab(1, 'erp-tab-1'),
+    [erpTickets, activeErpTicketId]
+  );
+
+  useEffect(() => {
+    saveErpTicketsState(erpTickets, activeErpTicket.id);
+  }, [erpTickets, activeErpTicket.id]);
+
+  const handleUpdateActiveErpTicket = useCallback(
+    (updater: (current: ErpTicketTab) => ErpTicketTab) => {
+      setErpTicketsState((prev) => {
+        const targetId = prev.activeTabId;
+        return {
+          ...prev,
+          tabs: prev.tabs.map((tab) => (tab.id === targetId ? updater(tab) : tab)),
+        };
+      });
+    },
+    []
+  );
+
+  const handleSelectErpTicket = useCallback((ticketId: string) => {
+    setErpTicketsState((prev) => {
+      if (prev.activeTabId === ticketId) return prev;
+      return {
+        activeTabId: ticketId,
+        tabs: prev.tabs.map((tab) => {
+          if (tab.id === ticketId) return { ...tab, isHeld: false };
+          if (tab.id === prev.activeTabId && isErpTicketDirty(tab)) {
+            return { ...tab, isHeld: true };
+          }
+          return tab;
+        }),
+      };
+    });
+    setActiveTab('sales-entry');
+  }, []);
+
+  const handleAddErpTicket = useCallback(() => {
+    setErpTicketsState((prev) => {
+      const updatedExisting = prev.tabs.map((tab) =>
+        tab.id === prev.activeTabId && isErpTicketDirty(tab)
+          ? { ...tab, isHeld: true }
+          : tab
+      );
+      const newTab = createNewErpTicketTab(updatedExisting.length + 1);
+      return {
+        activeTabId: newTab.id,
+        tabs: renumberErpTicketTabs([...updatedExisting, newTab]),
+      };
+    });
+    setActiveTab('sales-entry');
+  }, []);
+
+  const handleCloseErpTicket = useCallback(
+    (ticketId: string) => {
+      const target = erpTickets.find((tab) => tab.id === ticketId);
+      if (!target) return;
+      if (isErpTicketDirty(target)) {
+        const itemCount = countErpTicketItems(target);
+        const isAr = settings.appLanguage === 'ar';
+        const message = isAr
+          ? `هل تريد إغلاق وتجاهل فاتورة #${target.tabNumber}${itemCount > 0 ? ` (${itemCount} أصناف)` : ''}؟`
+          : `Discard ${target.label}${itemCount > 0 ? ` with ${itemCount} item(s)` : ''}?`;
+        if (!window.confirm(message)) return;
+      }
+      setErpTicketsState((prev) => {
+        if (prev.tabs.length <= 1) {
+          const resetTab = createNewErpTicketTab(1);
+          return { tabs: [resetTab], activeTabId: resetTab.id };
+        }
+        const remaining = renumberErpTicketTabs(prev.tabs.filter((tab) => tab.id !== ticketId));
+        const nextActiveId =
+          prev.activeTabId === ticketId
+            ? remaining[remaining.length - 1].id
+            : prev.activeTabId;
+        return {
+          activeTabId: nextActiveId,
+          tabs: remaining.map((tab) =>
+            tab.id === nextActiveId ? { ...tab, isHeld: false } : tab
+          ),
+        };
+      });
+    },
+    [erpTickets, settings.appLanguage]
+  );
+
+  const handleClearActiveErpTicket = useCallback(() => {
+    setErpTicketsState((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((tab) =>
+        tab.id === prev.activeTabId
+          ? {
+              ...createNewErpTicketTab(tab.tabNumber, tab.id),
+              label: tab.label,
+            }
+          : tab
+      ),
+    }));
+  }, []);
+
+  const handleCompleteActiveErpTicket = useCallback(() => {
+    setErpTicketsState((prev) => {
+      const remaining = prev.tabs.filter((tab) => tab.id !== prev.activeTabId);
+      if (remaining.length === 0) {
+        const fresh = createNewErpTicketTab(1);
+        return { tabs: [fresh], activeTabId: fresh.id };
+      }
+      const existingEmpty = remaining.find((tab) => !isErpTicketDirty(tab));
+      if (existingEmpty) {
+        const renumbered = renumberErpTicketTabs(remaining);
+        return { tabs: renumbered, activeTabId: existingEmpty.id };
+      }
+      const fresh = createNewErpTicketTab(remaining.length + 1);
+      const renumbered = renumberErpTicketTabs([...remaining, fresh]);
+      return { tabs: renumbered, activeTabId: fresh.id };
+    });
+  }, []);
+
+  const handleLoadErpDraft = useCallback(
+    (draft: Sale) => {
+      const isAr = settings.appLanguage === 'ar';
+      setErpTicketsState((prev) => {
+        const alreadyOpen = prev.tabs.find((tab) => tab.editingSaleId === draft.id);
+        if (alreadyOpen) {
+          return {
+            activeTabId: alreadyOpen.id,
+            tabs: prev.tabs.map((tab) => {
+              if (tab.id === alreadyOpen.id) return { ...tab, isHeld: false };
+              if (tab.id === prev.activeTabId && isErpTicketDirty(tab)) {
+                return { ...tab, isHeld: true };
+              }
+              return tab;
+            }),
+          };
+        }
+
+        const currentActive = prev.tabs.find((tab) => tab.id === prev.activeTabId);
+        if (currentActive && !isErpTicketDirty(currentActive)) {
+          const restored = createErpTicketFromSale(
+            draft,
+            products,
+            currentActive.tabNumber,
+            isAr,
+            currentActive.id
+          );
+          return {
+            activeTabId: restored.id,
+            tabs: renumberErpTicketTabs(
+              prev.tabs.map((tab) => (tab.id === currentActive.id ? restored : tab))
+            ),
+          };
+        }
+
+        const updatedExisting = prev.tabs.map((tab) =>
+          tab.id === prev.activeTabId && isErpTicketDirty(tab)
+            ? { ...tab, isHeld: true }
+            : tab
+        );
+        const restored = createErpTicketFromSale(
+          draft,
+          products,
+          updatedExisting.length + 1,
+          isAr
+        );
+        return {
+          activeTabId: restored.id,
+          tabs: renumberErpTicketTabs([...updatedExisting, restored]),
+        };
+      });
+      setActiveTab('sales-entry');
+    },
+    [products, settings.appLanguage]
+  );
+
+  const erpTicketSummaries = useMemo<ErpTicketTabSummary[]>(
+    () =>
+      erpTickets.map((tab) => {
+        const matchedCustomer =
+          tab.customerId !== null
+            ? customers.find((c) => c.id === tab.customerId)
+            : undefined;
+        return {
+          id: tab.id,
+          tabNumber: tab.tabNumber,
+          label: tab.label,
+          customerName: matchedCustomer
+            ? settings.appLanguage === 'ar'
+              ? matchedCustomer.nameAr || matchedCustomer.name
+              : matchedCustomer.name
+            : undefined,
+          itemCount: countErpTicketItems(tab),
+          isHeld: tab.isHeld,
+          isActive: tab.id === activeErpTicket.id,
+        };
+      }),
+    [erpTickets, customers, settings.appLanguage, activeErpTicket.id]
+  );
   const [purchaseVendor, setPurchaseVendor] = useState<{
     name: string;
     taxNumber: string;
@@ -1070,7 +1298,7 @@ export function App() {
     if (flyErpInvoiceToEdit?.id === sale.id) {
       setFlyErpInvoiceToEdit(null);
     }
-    if (sale.status !== 'DRAFT') {
+    if (sale.status !== 'DRAFT' || sale.appScreenMode === 'erp') {
       setActiveReceipt(null);
       setFlyErpCompletion({ sale, queuedOffline });
     }
@@ -1324,7 +1552,26 @@ export function App() {
         throw new Error('Version component policies were not saved correctly. Please retry.');
       }
     }
-    setSettings(applyLocalTerminalPrinterOverrides(data as StoreSettings, isClientTerminal));
+    const mergedSettings = applyLocalTerminalPrinterOverrides(
+      data as StoreSettings,
+      isClientTerminal
+    );
+    setSettings(mergedSettings);
+    try {
+      const displayChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+      displayChannel.postMessage({
+        type: 'settings-updated',
+        storeName: mergedSettings.storeName,
+        storeNameAr: mergedSettings.storeNameAr,
+        storeLogoDataUrl: mergedSettings.storeLogoDataUrl,
+        currencySymbol: mergedSettings.currencySymbol,
+        taxRate: mergedSettings.taxRate,
+        screenSaver: getScreenSaverConfigFromSettings(mergedSettings),
+      } satisfies CustomerDisplayMessage);
+      displayChannel.close();
+    } catch {
+      // BroadcastChannel optional failure safety
+    }
   };
 
   const handleSaveLauncherBackground = async (dataUrl: string) => {
@@ -1794,6 +2041,10 @@ export function App() {
             amcEndDate={settings.registrationDetails?.amcEndDate}
             purchaseVoucherNumber={effectiveTab === 'purchases' ? nextPurchaseVoucherNumber : undefined}
             purchaseVendor={effectiveTab === 'purchases' ? purchaseVendor : null}
+            erpTickets={isErpMode ? erpTicketSummaries : undefined}
+            onSelectErpTicket={isErpMode ? handleSelectErpTicket : undefined}
+            onAddErpTicket={isErpMode ? handleAddErpTicket : undefined}
+            onCloseErpTicket={isErpMode ? handleCloseErpTicket : undefined}
           />
           )}
 
@@ -1876,9 +2127,39 @@ export function App() {
               <ErpSalesView
                 products={products}
                 customers={customers}
+                sales={sales}
                 settings={settings}
+                ticket={activeErpTicket}
+                onUpdateTicket={handleUpdateActiveErpTicket}
+                onClearTicket={handleClearActiveErpTicket}
+                onCompleteTicket={handleCompleteActiveErpTicket}
+                onLoadDraft={handleLoadErpDraft}
+                onDeleteDraft={
+                  canDeleteSales
+                    ? async (saleId) => {
+                        await handleDeleteSale(saleId);
+                        setErpTicketsState((prev) => ({
+                          ...prev,
+                          tabs: prev.tabs.map((tab) =>
+                            tab.editingSaleId === saleId
+                              ? {
+                                  ...createNewErpTicketTab(tab.tabNumber, tab.id),
+                                  label: tab.label,
+                                }
+                              : tab
+                          ),
+                        }));
+                      }
+                    : undefined
+                }
                 onSaleCompleted={handleSaleCompleted}
                 onInvoiceTypeChange={setBillingInvoiceType}
+                onCustomerCreated={(customer) => {
+                  setCustomers((current) => [
+                    customer,
+                    ...current.filter((entry) => entry.id !== customer.id),
+                  ]);
+                }}
               />
             )
           )}

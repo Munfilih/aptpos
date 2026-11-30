@@ -78,6 +78,9 @@ export function buildSalesInvoicePrintData(
 ): PrintDataContext {
   const amountPaid = getSaleAppliedPayment(sale);
   const balanceDue = getSaleBalanceDue(sale);
+  const grossTotal = Number(
+    sale.items.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2)
+  );
   const phase1QrCode = generateZatcaTlvBase64({
     sellerName: settings.storeNameAr || settings.storeName || 'aptPOS Retail',
     vatNumber: settings.taxId || '300000000000003',
@@ -110,8 +113,9 @@ export function buildSalesInvoicePrintData(
     party: customerData(customer),
     company: companyData(settings),
     totals: {
+      ...(sale.discountAmount > 0 ? { beforeDiscount: grossTotal } : {}),
+      ...(sale.discountAmount > 0 ? { discount: sale.discountAmount } : {}),
       subtotal: sale.subtotal,
-      discount: sale.discountAmount,
       tax: sale.taxAmount,
       total: sale.total,
       amountTendered: sale.amountTendered,
@@ -300,6 +304,7 @@ export function formatPrintField(
     }
   } else if (
     format === 'currency' ||
+    format === 'amount' ||
     format === 'percentage' ||
     format.startsWith('number:') ||
     (typeof value === 'number' && !Number.isInteger(value))

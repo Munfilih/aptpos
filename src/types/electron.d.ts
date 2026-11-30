@@ -30,6 +30,11 @@ declare global {
       installUpdate: () => Promise<{ cancelled: boolean }>;
       setDefaultScreenMode: (mode: AppScreenMode) => Promise<void>;
       getCustomerDisplayStatus: () => Promise<boolean>;
+      getCustomerDisplayInfo?: () => Promise<{
+        isOpen: boolean;
+        hasSecondaryDisplay: boolean;
+        secondaryDisplayResolution: string | null;
+      }>;
       setCustomerDisplayOpen: (open: boolean) => Promise<boolean>;
       onCustomerDisplayStatus: (listener: (open: boolean) => void) => () => void;
       getBackupDirectory: () => Promise<string>;

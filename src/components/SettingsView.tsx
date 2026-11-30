@@ -43,12 +43,19 @@ import {
   Globe,
   Printer,
   Sun,
+  Image as ImageIcon,
+  Sparkles,
+  Clock,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import type {
   AppScreenMode,
   AppVersion,
   PaperWidth,
   PrintDocumentType,
+  ScreenSaverImageItem,
+  ScreenSaverTransitionEffect,
   StoreSettings,
   SettingsSectionId,
   TaxType,
@@ -140,7 +147,30 @@ const CARD_DIMENSION_DEFAULTS: Record<CardDimensionField, number> = {
 
 const MAX_STORE_LOGO_FILE_SIZE = 1_000_000;
 const STORE_LOGO_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const SCREEN_SAVER_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
 const MAX_LAUNCHER_BACKGROUND_FILE_SIZE = 5_000_000;
+const MAX_SCREEN_SAVER_FILE_SIZE = 10_000_000;
+const MAX_SCREEN_SAVER_IMAGES = 24;
+
+const SCREEN_SAVER_TRANSITION_OPTIONS: Array<{
+  value: ScreenSaverTransitionEffect;
+  labelEn: string;
+  labelAr: string;
+}> = [
+  { value: 'fade', labelEn: 'Fade (Crossfade)', labelAr: 'تلاشي ناعم (Fade)' },
+  { value: 'zoom-in', labelEn: 'Zoom In (Cinema)', labelAr: 'تقريب سينمائي (Zoom In)' },
+  { value: 'zoom-out', labelEn: 'Zoom Out', labelAr: 'تبعيد ناعم (Zoom Out)' },
+  { value: 'slide-left', labelEn: 'Slide Left', labelAr: 'انزلاق لليسار (Slide Left)' },
+  { value: 'slide-right', labelEn: 'Slide Right', labelAr: 'انزلاق لليمين (Slide Right)' },
+  { value: 'slide-up', labelEn: 'Slide Up', labelAr: 'انزلاق للأعلى (Slide Up)' },
+  { value: 'blur', labelEn: 'Blur Dissolve', labelAr: 'تلاشي ضبابي (Blur)' },
+  { value: 'flip', labelEn: '3D Flip', labelAr: 'قلب ثلاثي الأبعاد (3D Flip)' },
+];
 
 async function buildSamplePrintDocumentData(
   currentForm: StoreSettings,
@@ -238,7 +268,7 @@ async function buildSamplePrintDocumentData(
                 ? 'Premium Basmati Rice 10Kg\nأرز بسمتي فاخر 10 كجم'
                 : 'Premium Basmati Rice 10Kg',
               '2',
-              `${currency} 40.00`,
+              '40.00',
             ],
           },
           {
@@ -248,7 +278,7 @@ async function buildSamplePrintDocumentData(
                 ? 'Extra Virgin Olive Oil 1L\nزيت زيتون بكر ممتاز 1 لتر'
                 : 'Extra Virgin Olive Oil 1L',
               '1',
-              `${currency} 17.50`,
+              '17.50',
             ],
           },
         ],
@@ -285,6 +315,51 @@ function readImageDataUrl(file: File): Promise<string> {
     reader.onabort = () => reject(new Error('Reading the selected logo was cancelled.'));
     reader.readAsDataURL(file);
   });
+}
+
+async function prepareScreenSaverImageDataUrl(file: File): Promise<string> {
+  const rawDataUrl = await readImageDataUrl(file);
+  if (file.type === 'image/gif') {
+    if (file.size > 5_000_000) {
+      throw new Error(`"${file.name}" exceeds 5 MB limit for animated GIFs.`);
+    }
+    return rawDataUrl;
+  }
+
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error(`"${file.name}" is not a valid image.`));
+    image.src = rawDataUrl;
+  });
+
+  const maxW = 1920;
+  const maxH = 1080;
+  if (
+    file.size <= 1_100_000 &&
+    image.naturalWidth <= maxW &&
+    image.naturalHeight <= maxH &&
+    /^data:image\/(?:png|jpeg|webp);base64,/.test(rawDataUrl)
+  ) {
+    return rawDataUrl;
+  }
+
+  const scale = Math.min(1, maxW / image.naturalWidth, maxH / image.naturalHeight);
+  const targetW = Math.max(1, Math.round(image.naturalWidth * scale));
+  const targetH = Math.max(1, Math.round(image.naturalHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return rawDataUrl;
+  ctx.drawImage(image, 0, 0, targetW, targetH);
+
+  let compressed = canvas.toDataURL('image/webp', 0.86);
+  if (!compressed.startsWith('data:image/webp')) {
+    compressed = canvas.toDataURL('image/jpeg', 0.86);
+  }
+  return compressed;
 }
 
 function resolveCardDimension(value: number | undefined, fallback: number): number {
@@ -464,6 +539,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [customerDisplayOpen, setCustomerDisplayOpen] = useState(false);
   const [customerDisplayBusy, setCustomerDisplayBusy] = useState(false);
   const [customerDisplayError, setCustomerDisplayError] = useState<string | null>(null);
+  const [customerDisplayInfo, setCustomerDisplayInfo] = useState<{
+    hasSecondaryDisplay: boolean;
+    secondaryDisplayResolution: string | null;
+  } | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [backupDirectory, setBackupDirectory] = useState<string | null>(null);
@@ -518,6 +597,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           );
         }
       });
+    if (api.getCustomerDisplayInfo) {
+      void api.getCustomerDisplayInfo()
+        .then((info) => {
+          if (active && info) setCustomerDisplayInfo(info);
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
       unsubscribe();
@@ -660,9 +746,129 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const storeLogoInputRef = useRef<HTMLInputElement>(null);
   const launcherBackgroundInputRef = useRef<HTMLInputElement>(null);
+  const screenSaverInputRef = useRef<HTMLInputElement>(null);
   const [storeLogoError, setStoreLogoError] = useState<string | null>(null);
   const [launcherBackgroundError, setLauncherBackgroundError] = useState<string | null>(null);
   const [launcherBackgroundSaving, setLauncherBackgroundSaving] = useState(false);
+  const [screenSaverImageBusy, setScreenSaverImageBusy] = useState(false);
+  const [screenSaverError, setScreenSaverError] = useState<string | null>(null);
+
+  const handleAddScreenSaverImages = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const selectedFiles: File[] = input.files ? Array.from(input.files) : [];
+    input.value = '';
+    setScreenSaverError(null);
+    if (selectedFiles.length === 0) return;
+
+    const existingCount = (form.customerDisplayScreenSaverImages || []).length;
+    if (existingCount >= MAX_SCREEN_SAVER_IMAGES) {
+      setScreenSaverError(
+        isRtl
+          ? `الحد الأقصى لصور شاشة التوقف هو ${MAX_SCREEN_SAVER_IMAGES} صورة.`
+          : `You can add up to ${MAX_SCREEN_SAVER_IMAGES} screen saver images.`
+      );
+      return;
+    }
+
+    const filesToProcess = selectedFiles.slice(0, MAX_SCREEN_SAVER_IMAGES - existingCount);
+    setScreenSaverImageBusy(true);
+    try {
+      const newSlides: ScreenSaverImageItem[] = [];
+      for (let i = 0; i < filesToProcess.length; i += 1) {
+        const file = filesToProcess[i];
+        if (!SCREEN_SAVER_MIME_TYPES.has(file.type)) {
+          throw new Error(
+            isRtl
+              ? `الملف "${file.name}" غير مدعوم. اختر PNG أو JPEG أو WebP أو GIF.`
+              : `"${file.name}" is not supported. Choose PNG, JPEG, WebP, or GIF images.`
+          );
+        }
+        if (file.size > MAX_SCREEN_SAVER_FILE_SIZE) {
+          throw new Error(
+            isRtl
+              ? `حجم الصورة "${file.name}" يتجاوز 10 ميجابايت.`
+              : `"${file.name}" exceeds the 10 MB file size limit.`
+          );
+        }
+        const dataUrl = await prepareScreenSaverImageDataUrl(file);
+        const defaultTransitionOption =
+          SCREEN_SAVER_TRANSITION_OPTIONS[
+            (existingCount + i) % Math.min(4, SCREEN_SAVER_TRANSITION_OPTIONS.length)
+          ];
+        newSlides.push({
+          id: `ss-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${i}`,
+          imageDataUrl: dataUrl,
+          name: file.name,
+          transition: defaultTransitionOption?.value || 'fade',
+        });
+      }
+
+      setForm((current) => ({
+        ...current,
+        customerDisplayScreenSaverImages: [
+          ...(current.customerDisplayScreenSaverImages || []),
+          ...newSlides,
+        ],
+      }));
+    } catch (err) {
+      setScreenSaverError(
+        err instanceof Error ? err.message : 'Could not load one or more selected images.'
+      );
+    } finally {
+      setScreenSaverImageBusy(false);
+    }
+  };
+
+  const handleUpdateScreenSaverSlideTransition = (
+    slideId: string,
+    transition: ScreenSaverTransitionEffect
+  ) => {
+    setForm((current) => ({
+      ...current,
+      customerDisplayScreenSaverImages: (current.customerDisplayScreenSaverImages || []).map(
+        (slide) => (slide.id === slideId ? { ...slide, transition } : slide)
+      ),
+    }));
+  };
+
+  const handleApplyTransitionToAllSlides = (transition: ScreenSaverTransitionEffect) => {
+    setForm((current) => ({
+      ...current,
+      customerDisplayScreenSaverImages: (current.customerDisplayScreenSaverImages || []).map(
+        (slide) => ({ ...slide, transition })
+      ),
+    }));
+  };
+
+  const handleMoveScreenSaverSlide = (index: number, direction: -1 | 1) => {
+    setForm((current) => {
+      const list = [...(current.customerDisplayScreenSaverImages || [])];
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= list.length) return current;
+      const [moved] = list.splice(index, 1);
+      list.splice(nextIndex, 0, moved);
+      return {
+        ...current,
+        customerDisplayScreenSaverImages: list,
+      };
+    });
+  };
+
+  const handleRemoveScreenSaverSlide = (slideId: string) => {
+    setForm((current) => ({
+      ...current,
+      customerDisplayScreenSaverImages: (current.customerDisplayScreenSaverImages || []).filter(
+        (slide) => slide.id !== slideId
+      ),
+    }));
+  };
+
+  const handleClearScreenSaverSlides = () => {
+    setForm((current) => ({
+      ...current,
+      customerDisplayScreenSaverImages: [],
+    }));
+  };
 
   useEffect(() => {
     setSelectedScreenMode(appScreenMode);
@@ -971,6 +1177,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const open = await api.setCustomerDisplayOpen(!customerDisplayOpen);
       setCustomerDisplayOpen(open);
+      if (api.getCustomerDisplayInfo) {
+        const info = await api.getCustomerDisplayInfo().catch(() => null);
+        if (info) setCustomerDisplayInfo(info);
+      }
     } catch (error) {
       setCustomerDisplayError(
         error instanceof Error ? error.message : 'Could not change customer display state.'
@@ -1611,46 +1821,576 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </section>
           )}
 
-          {activeSettingsSection === 'general' && window.electronAPI?.setCustomerDisplayOpen && (
+          {activeSettingsSection === 'general' && (
             <section
-              className="settings-item-list settings-item-row settings-input-row"
+              className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
               aria-label={isRtl ? 'شاشة العميل الثانية' : 'Second customer display'}
             >
-              <div className="settings-item-copy">
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <Monitor className="h-4 w-4" />
-                  {isRtl ? 'شاشة العميل الثانية' : 'Second customer display'}
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  {isRtl
-                    ? 'اعرض المنتجات والإجمالي المباشر على شاشة العميل المتصلة.'
-                    : 'Show the live cart and total on a connected customer-facing monitor.'}
-                </p>
-              </div>
-              <div className="settings-item-control flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleToggleCustomerDisplay()}
-                  disabled={customerDisplayBusy}
-                  className="rounded-md border border-blue-200 bg-white px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-60"
-                >
-                  {customerDisplayBusy
-                    ? isRtl ? 'جارٍ التحديث...' : 'Updating...'
-                    : customerDisplayOpen
-                      ? isRtl ? 'إغلاق شاشة العميل' : 'Close customer display'
-                      : isRtl ? 'فتح شاشة العميل' : 'Open customer display'}
-                </button>
-                <p className="min-h-4 text-xs text-slate-500" role="status" aria-live="polite">
-                  {customerDisplayOpen
-                    ? isRtl ? 'شاشة العميل مفتوحة.' : 'Customer display is open.'
-                    : isRtl
-                      ? 'وصّل شاشة ثانية واضبط Windows على Extend لفتحها.'
-                      : 'Connect a second monitor and set Windows to Extend to open it.'}
-                </p>
-                {customerDisplayError && (
-                  <p className="text-xs text-red-700" role="alert">{customerDisplayError}</p>
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="flex gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                    <Monitor className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-bold text-slate-900">
+                        {isRtl ? 'شاشة العميل الثانية (Second Customer Display)' : 'Second Customer Display'}
+                      </h2>
+                      {window.electronAPI?.setCustomerDisplayOpen && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            customerDisplayOpen
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              customerDisplayOpen ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                            }`}
+                          />
+                          {customerDisplayOpen
+                            ? isRtl ? 'مفتوحة وتعمل' : 'Active & Running'
+                            : isRtl ? 'مغلقة' : 'Closed'}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="mt-1 text-xs text-slate-500 max-w-lg leading-relaxed">
+                      {isRtl
+                        ? 'اعرض سلة المشتريات، أسعار الأصناف، والخصومات والإجمالي المباشر على شاشة ثانية أمام العميل.'
+                        : 'Broadcast real-time cart items, unit pricing, discounts, and grand totals to a customer-facing display.'}
+                    </p>
+
+                    {customerDisplayInfo && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                        {customerDisplayInfo.hasSecondaryDisplay ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 border border-emerald-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            {isRtl
+                              ? `تم اكتشاف شاشة ثانية (${customerDisplayInfo.secondaryDisplayResolution || 'متصلة'}) — وضع ملء الشاشة جاهز`
+                              : `Secondary screen detected (${customerDisplayInfo.secondaryDisplayResolution || 'ready'}) — Fullscreen enabled`}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-md bg-sky-50 px-2.5 py-1 font-medium text-sky-800 border border-sky-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+                            {isRtl
+                              ? 'شاشة واحدة فقط — ستفتح شاشة العميل كنافذة معاينة مريحة للمعاينة والاختبار'
+                              : 'Single screen detected — Opens in interactive Preview Window for easy testing'}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {window.electronAPI?.setCustomerDisplayOpen && (
+                  <div className="flex flex-col sm:items-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleCustomerDisplay()}
+                      disabled={customerDisplayBusy}
+                      className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-bold shadow-xs transition-all disabled:opacity-60 cursor-pointer ${
+                        customerDisplayOpen
+                          ? 'border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 hover:border-red-300'
+                          : 'border border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                      }`}
+                    >
+                      <Monitor className="h-4 w-4" />
+                      {customerDisplayBusy
+                        ? isRtl ? 'جارٍ التحديث...' : 'Updating...'
+                        : customerDisplayOpen
+                          ? isRtl ? 'إغلاق شاشة العميل' : 'Close Customer Display'
+                          : isRtl ? 'فتح شاشة العميل' : 'Open Customer Display'}
+                    </button>
+
+                    <p className="text-[11px] text-slate-500 max-w-[240px] text-center sm:text-right" role="status">
+                      {customerDisplayOpen
+                        ? isRtl ? 'الشاشة نشطة وتستقبل الطلبات فوراً.' : 'Display is streaming live cart events.'
+                        : isRtl
+                          ? 'اضغط Win + P في ويندوز واختر Extend لتفعيل الشاشة الثانية.'
+                          : 'Press Win + P in Windows and choose Extend for dual monitors.'}
+                    </p>
+                  </div>
                 )}
               </div>
+
+              {/* Setting: Enable Display Product Image with Items in Second Display (RPOS) */}
+              <div className="mt-4 flex items-center justify-between gap-4 border-t border-slate-100 pt-4">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    {isRtl
+                      ? 'عرض صور المنتجات مع الأصناف في شاشة العميل الثانية (RPOS)'
+                      : 'Enable Display Product Image with Items in Second Display (RPOS)'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    {isRtl
+                      ? 'إظهار صورة المنتج بجانب كل صنف في شاشة العميل الثانية عند استخدام وضع RPOS.'
+                      : 'Show product thumbnails alongside ticket items on the Second Display when running in RPOS mode.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={
+                    isRtl
+                      ? 'عرض صور المنتجات مع الأصناف في شاشة العميل الثانية'
+                      : 'Enable Display Product Image with Items in Second Display'
+                  }
+                  aria-checked={form.customerDisplayShowProductImages ?? true}
+                  onClick={() =>
+                    setForm((current) => ({
+                      ...current,
+                      customerDisplayShowProductImages: !(current.customerDisplayShowProductImages ?? true),
+                    }))
+                  }
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                    (form.customerDisplayShowProductImages ?? true) ? 'bg-blue-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                      isRtl ? 'right-0.5' : 'left-0.5'
+                    } ${
+                      (form.customerDisplayShowProductImages ?? true)
+                        ? isRtl
+                          ? '-translate-x-4'
+                          : 'translate-x-4'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Screen Saver Settings for Second Customer Display */}
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-start gap-2.5">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                      <Sparkles className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-xs font-bold text-slate-900">
+                          {isRtl
+                            ? 'إعدادات شاشة التوقف (Screen Saver Settings)'
+                            : 'Screen Saver Settings'}
+                        </h3>
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            form.customerDisplayScreenSaverEnabled
+                              ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                              : 'bg-slate-100 text-slate-500 border border-slate-200'
+                          }`}
+                        >
+                          {form.customerDisplayScreenSaverEnabled
+                            ? isRtl
+                              ? 'مفعّل'
+                              : 'Enabled'
+                            : isRtl
+                              ? 'غير مفعّل'
+                              : 'Disabled'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed">
+                        {isRtl
+                          ? 'تشغيل عرض شرائح الصور الترويجية تلقائياً على شاشة العميل الثانية بعد مرور الثواني المحددة من إتمام الفاتورة.'
+                          : 'Automatically launch a full-screen image slideshow on the Second Display after a specified number of seconds following bill completion.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={
+                      isRtl
+                        ? 'تفعيل شاشة التوقف لشاشة العميل الثانية'
+                        : 'Enable Second Display Screen Saver'
+                    }
+                    aria-checked={Boolean(form.customerDisplayScreenSaverEnabled)}
+                    onClick={() =>
+                      setForm((current) => ({
+                        ...current,
+                        customerDisplayScreenSaverEnabled: !current.customerDisplayScreenSaverEnabled,
+                      }))
+                    }
+                    className={`relative mt-1 h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                      form.customerDisplayScreenSaverEnabled ? 'bg-indigo-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                        isRtl ? 'right-0.5' : 'left-0.5'
+                      } ${
+                        form.customerDisplayScreenSaverEnabled
+                          ? isRtl
+                            ? '-translate-x-4'
+                            : 'translate-x-4'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Timeout + Slide Duration Controls */}
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <div>
+                    <label
+                      htmlFor="screen-saver-timeout-sec"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      <Clock className="h-3.5 w-3.5 text-indigo-600" />
+                      {isRtl
+                        ? 'مهلة تشغيل شاشة التوقف (ثانية بعد إتمام الفاتورة)'
+                        : 'Screen Saver Timeout (sec after bill completion)'}
+                    </label>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                      <div className="relative flex items-center">
+                        <input
+                          id="screen-saver-timeout-sec"
+                          type="number"
+                          min={1}
+                          max={3600}
+                          step={1}
+                          value={form.customerDisplayScreenSaverTimeoutSec ?? 15}
+                          onChange={(e) => {
+                            const raw = Number(e.target.value);
+                            setForm((current) => ({
+                              ...current,
+                              customerDisplayScreenSaverTimeoutSec:
+                                Number.isFinite(raw) && raw >= 1
+                                  ? Math.min(3600, Math.round(raw))
+                                  : 1,
+                            }));
+                          }}
+                          className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                        />
+                        <span className="mx-1.5 text-[11px] font-medium text-slate-500">
+                          {isRtl ? 'ثانية' : 'sec'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[5, 10, 15, 30, 60].map((preset) => {
+                          const isSelected =
+                            (form.customerDisplayScreenSaverTimeoutSec ?? 15) === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() =>
+                                setForm((current) => ({
+                                  ...current,
+                                  customerDisplayScreenSaverTimeoutSec: preset,
+                                }))
+                              }
+                              className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              {preset}s
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="screen-saver-slide-duration-sec"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5 text-indigo-600" />
+                      {isRtl
+                        ? 'مدة عرض كل صورة عند تعدد الصور (بالثواني)'
+                        : 'Slide Display Duration (sec per image)'}
+                    </label>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                      <div className="relative flex items-center">
+                        <input
+                          id="screen-saver-slide-duration-sec"
+                          type="number"
+                          min={2}
+                          max={300}
+                          step={1}
+                          value={form.customerDisplayScreenSaverSlideDurationSec ?? 6}
+                          onChange={(e) => {
+                            const raw = Number(e.target.value);
+                            setForm((current) => ({
+                              ...current,
+                              customerDisplayScreenSaverSlideDurationSec:
+                                Number.isFinite(raw) && raw >= 2
+                                  ? Math.min(300, Math.round(raw))
+                                  : 2,
+                            }));
+                          }}
+                          className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                        />
+                        <span className="mx-1.5 text-[11px] font-medium text-slate-500">
+                          {isRtl ? 'ثانية' : 'sec'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {[4, 6, 8, 12].map((preset) => {
+                          const isSelected =
+                            (form.customerDisplayScreenSaverSlideDurationSec ?? 6) === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() =>
+                                setForm((current) => ({
+                                  ...current,
+                                  customerDisplayScreenSaverSlideDurationSec: preset,
+                                }))
+                              }
+                              className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              {preset}s
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Choose Multiple Images & Per-Image Transition Effects */}
+                <div className="mt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-800">
+                        {isRtl ? 'صور شاشة التوقف وتأثيرات الانتقال' : 'Screen Saver Images & Transitions'}
+                      </span>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                        {(form.customerDisplayScreenSaverImages || []).length}{' '}
+                        {isRtl
+                          ? 'صورة'
+                          : (form.customerDisplayScreenSaverImages || []).length === 1
+                            ? 'image'
+                            : 'images'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={screenSaverInputRef}
+                        type="file"
+                        multiple
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={(event) => void handleAddScreenSaverImages(event)}
+                        disabled={screenSaverImageBusy}
+                        className="hidden"
+                        aria-label={
+                          isRtl ? 'اختيار صور شاشة التوقف' : 'Choose screen saver images'
+                        }
+                      />
+
+                      {(form.customerDisplayScreenSaverImages || []).length > 1 && (
+                        <select
+                          defaultValue=""
+                          aria-label={
+                            isRtl
+                              ? 'تطبيق تأثير انتقال على جميع الصور'
+                              : 'Apply transition effect to all images'
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value as ScreenSaverTransitionEffect | '';
+                            if (val) {
+                              handleApplyTransitionToAllSlides(val);
+                              e.target.value = '';
+                            }
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:border-slate-300 focus:border-indigo-600 focus:outline-none"
+                        >
+                          <option value="" disabled>
+                            {isRtl ? 'تطبيق انتقال على الكل...' : 'Set transition for all...'}
+                          </option>
+                          {SCREEN_SAVER_TRANSITION_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {isRtl ? opt.labelAr : opt.labelEn}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => screenSaverInputRef.current?.click()}
+                        disabled={screenSaverImageBusy}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-600 bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-2xs hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        {screenSaverImageBusy
+                          ? isRtl
+                            ? 'جارٍ التحميل...'
+                            : 'Loading...'
+                          : (form.customerDisplayScreenSaverImages || []).length > 0
+                            ? isRtl
+                              ? 'إضافة المزيد من الصور'
+                              : 'Choose / Add Images'
+                            : isRtl
+                              ? 'اختيار صور (متعددة)'
+                              : 'Choose Images'}
+                      </button>
+
+                      {(form.customerDisplayScreenSaverImages || []).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearScreenSaverSlides}
+                          disabled={screenSaverImageBusy}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-red-50 hover:text-red-700 hover:border-red-200 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {isRtl ? 'مسح الكل' : 'Clear All'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {screenSaverError && (
+                    <p
+                      role="alert"
+                      className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+                    >
+                      {screenSaverError}
+                    </p>
+                  )}
+
+                  {(form.customerDisplayScreenSaverImages || []).length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => screenSaverInputRef.current?.click()}
+                      disabled={screenSaverImageBusy}
+                      className="mt-3 flex w-full flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 px-4 py-6 text-center transition-colors hover:border-indigo-300 hover:bg-indigo-50/30 cursor-pointer"
+                    >
+                      <ImageIcon className="h-7 w-7 text-slate-400" />
+                      <span className="mt-1.5 text-xs font-semibold text-slate-700">
+                        {isRtl
+                          ? 'اضغط لاختيار صورة واحدة أو عدة صور لشاشة التوقف'
+                          : 'Click to choose one or multiple screen saver images'}
+                      </span>
+                      <span className="mt-0.5 text-[11px] text-slate-500">
+                        {isRtl
+                          ? 'يدعم PNG و JPEG و WebP و GIF — مع إمكانية تحديد تأثير انتقال خاص لكل صورة'
+                          : 'Supports PNG, JPEG, WebP, and GIF — customize the transition effect for each image'}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {(form.customerDisplayScreenSaverImages || []).map((slide, index, allSlides) => (
+                        <div
+                          key={slide.id}
+                          className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs transition-colors hover:border-indigo-200"
+                        >
+                          <div className="relative h-16 w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-900">
+                            <img
+                              src={slide.imageDataUrl}
+                              alt={slide.name || `Slide ${index + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                            <span className="absolute top-1 left-1 rounded bg-slate-950/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                              #{index + 1}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <p
+                                className="truncate text-xs font-semibold text-slate-800"
+                                title={slide.name || `Slide ${index + 1}`}
+                              >
+                                {slide.name || `Image ${index + 1}`}
+                              </p>
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                {allSlides.length > 1 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveScreenSaverSlide(index, -1)}
+                                      disabled={index === 0}
+                                      title={isRtl ? 'تحريك لأعلى' : 'Move earlier'}
+                                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
+                                    >
+                                      <ArrowUp className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveScreenSaverSlide(index, 1)}
+                                      disabled={index === allSlides.length - 1}
+                                      title={isRtl ? 'تحريك لأسفل' : 'Move later'}
+                                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
+                                    >
+                                      <ArrowDown className="h-3.5 w-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveScreenSaverSlide(slide.id)}
+                                  title={isRtl ? 'حذف الصورة' : 'Remove image'}
+                                  className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="shrink-0 text-[11px] font-medium text-slate-500">
+                                {isRtl ? 'الانتقال:' : 'Transition:'}
+                              </span>
+                              <select
+                                value={slide.transition || 'fade'}
+                                aria-label={
+                                  isRtl
+                                    ? `تأثير الانتقال للصورة ${index + 1}`
+                                    : `Transition effect for image ${index + 1}`
+                                }
+                                onChange={(e) =>
+                                  handleUpdateScreenSaverSlideTransition(
+                                    slide.id,
+                                    e.target.value as ScreenSaverTransitionEffect
+                                  )
+                                }
+                                className="min-w-0 flex-1 rounded-md border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-800 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-200"
+                              >
+                                {SCREEN_SAVER_TRANSITION_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {isRtl ? opt.labelAr : opt.labelEn}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {form.customerDisplayScreenSaverEnabled &&
+                    (form.customerDisplayScreenSaverImages || []).length === 0 && (
+                      <p className="mt-2 text-[11px] font-medium text-amber-700">
+                        {isRtl
+                          ? 'ملاحظة: شاشة التوقف مفعّلة — يرجى اختيار صورة واحدة على الأقل ثم حفظ الإعدادات.'
+                          : 'Note: Screen Saver is enabled — choose at least one image and click Save All Settings.'}
+                      </p>
+                    )}
+                </div>
+              </div>
+
+              {customerDisplayError && (
+                <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 flex items-center gap-2">
+                  <span>{customerDisplayError}</span>
+                </div>
+              )}
             </section>
           )}
 
@@ -2249,7 +2989,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </div>
                   )}
-                  {activeSettingsSection === 'billing' && (
+                  {activeSettingsSection === 'billing' && appScreenMode !== 'rpos' && (
                   <div className="settings-item-row settings-input-row">
                     <label htmlFor="pos-default-search-field" className="settings-item-copy">
                       <span className="block text-sm font-semibold text-slate-700">
@@ -2286,6 +3026,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </option>
                     </select>
                   </div>
+                  )}
+                  {activeSettingsSection === 'billing' && (appScreenMode === 'rpos' || appScreenMode === 'pos') && (
+                  <div className="settings-item-row settings-input-row">
+                    <label htmlFor="rpos-default-search-field" className="settings-item-copy">
+                      <span className="block text-sm font-semibold text-slate-700">
+                        {isRtl ? 'حقل البحث الافتراضي (وضع RPOS)' : 'Default Search Field (RPOS Mode)'}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-slate-500">
+                        {isRtl
+                          ? 'اختر وضع حقل البحث في شاشة RPOS (الباركود أو جميع التفاصيل) مع إبقاء المؤشر نشطاً دائماً في الحقل.'
+                          : 'Set the default search field in RPOS mode (Barcode or All Details). The cursor stays focused in the field automatically.'}
+                      </span>
+                    </label>
+                    <select
+                      id="rpos-default-search-field"
+                      value={form.rposDefaultSearchField || 'barcode'}
+                      onChange={(e) =>
+                        setForm((current) => ({
+                          ...current,
+                          rposDefaultSearchField: e.target.value === 'all' ? 'all' : 'barcode',
+                        }))
+                      }
+                      className="settings-item-control rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      <option value="barcode">
+                        {isRtl ? 'الباركود (Barcode)' : 'Barcode'}
+                      </option>
+                      <option value="all">
+                        {isRtl ? 'جميع التفاصيل (All Details)' : 'All Details'}
+                      </option>
+                    </select>
+                  </div>
+                  )}
+                  {activeSettingsSection === 'billing' && (
+                  <label className="settings-item-row cursor-pointer">
+                    <span className="settings-item-copy">
+                      <span className="block text-sm font-semibold text-slate-700">
+                        {isRtl
+                          ? 'تفعيل اختيار النكهة عند مسح الباركود'
+                          : 'Enable Product Flavor on Barcode Scanning'}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-slate-500">
+                        {isRtl
+                          ? 'عند التعطيل، لن تظهر نافذة اختيار النكهة عند إضافة المنتج عن طريق مسح الباركود.'
+                          : 'When disabled, scanning a product barcode adds the item directly without opening the flavor picker.'}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={
+                        isRtl
+                          ? 'تفعيل اختيار النكهة عند مسح الباركود'
+                          : 'Enable Product Flavor on Barcode Scanning'
+                      }
+                      checked={form.enableFlavorOnBarcodeScan === true}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          enableFlavorOnBarcodeScan: event.target.checked,
+                        }))
+                      }
+                      className="peer sr-only"
+                    />
+                    <span className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-blue-600 peer-checked:after:translate-x-4 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-blue-600 rtl:peer-checked:after:-translate-x-4" />
+                  </label>
                   )}
                   {activeSettingsSection === 'billing' && (
                   <>

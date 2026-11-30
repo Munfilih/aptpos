@@ -15,9 +15,12 @@ import {
   Barcode,
   Files,
   QrCode,
+  Plus,
+  X,
 } from 'lucide-react';
 import { APP_COMPONENTS } from '../types/pos';
 import type { AppComponentId, AppScreenMode, SettingsSectionId, UserSession } from '../types/pos';
+import type { ErpTicketTabSummary } from '../utils/erpTickets';
 import { useLanguage } from '../i18n/LanguageContext';
 import { SettingsSectionTabs } from './SettingsView';
 import { LauncherAppArt } from './LauncherAppArt';
@@ -121,6 +124,10 @@ interface TopBarProps {
     currencySymbol: string;
     partialCount: number;
   } | null;
+  erpTickets?: ErpTicketTabSummary[];
+  onSelectErpTicket?: (ticketId: string) => void;
+  onAddErpTicket?: () => void;
+  onCloseErpTicket?: (ticketId: string) => void;
 }
 
 interface TopNavLink {
@@ -200,6 +207,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   billingInvoiceType = 'B2C',
   purchaseVoucherNumber,
   purchaseVendor,
+  erpTickets,
+  onSelectErpTicket,
+  onAddErpTicket,
+  onCloseErpTicket,
 }) => {
   const { t, language, toggleLanguage } = useLanguage();
   const settingsSectionLabel: Record<SettingsSectionId, string> = {
@@ -900,7 +911,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <>
-      <header className={`win11-titlebar no-print relative h-14 min-w-0 overflow-hidden bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-6 shrink-0 ${
+      <header className={`win11-titlebar no-print relative h-14 min-w-0 overflow-hidden bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0 ${
         showLauncher ? 'z-[70]' : 'z-20'
       }`}>
         {/* Zone 1: Brand title & Menu Toggle */}
@@ -943,7 +954,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <span>apt<span className={appName === 'aptERP' ? 'text-violet-700' : appName === 'aptFlyERP' ? 'text-emerald-700' : 'text-blue-700'}>{appName.slice(3)}</span></span>
           </button>
-          {activePageLabel && (
+          {activePageLabel && !(appScreenMode === 'erp' && activeTab === 'sales-entry' && !showLauncher && erpTickets) && (
             <span className="border-l border-slate-200 pl-2 text-xs font-medium text-slate-600 sm:pl-3">
               {activePageLabel}
             </span>
@@ -1002,9 +1013,113 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
+        {/* Zone 2: ERP Multi-Ticket Tabs */}
+        {appScreenMode === 'erp' && activeTab === 'sales-entry' && !showLauncher && erpTickets && hasTabPermission('sales-entry') && (
+          <div
+            role="tablist"
+            aria-label={language === 'ar' ? 'فواتير البيع المفتوحة' : 'Open sales tickets'}
+            className="flex min-w-0 flex-1 items-end gap-1 self-end overflow-x-auto border-s border-slate-200/80 ps-2 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {erpTickets.map((ticket) => {
+              const isSelectedOnScreen =
+                ticket.isActive && activeTab === 'sales-entry' && !showLauncher;
+              const showHoldDot = ticket.isHeld || (!ticket.isActive && ticket.itemCount > 0);
+              const displayLabel = language === 'ar' ? `فاتورة #${ticket.tabNumber}` : ticket.label;
+              return (
+                <div
+                  key={ticket.id}
+                  className={`group flex shrink-0 items-center rounded-t-lg border border-b-0 text-xs transition-all ${
+                    isSelectedOnScreen
+                      ? 'h-9 border-slate-300 bg-white font-semibold text-slate-900 shadow-[0_-1px_3px_rgba(15,23,42,0.06)]'
+                      : 'h-8 border-slate-200/80 bg-slate-100/85 font-medium text-slate-600 hover:bg-slate-200/75 hover:text-slate-900'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelectedOnScreen}
+                    onClick={() => {
+                      handleSelectNavigationTab('sales-entry');
+                      onSettingsLauncherChange(false);
+                      onSettingsComponentChange(false);
+                      onSelectErpTicket?.(ticket.id);
+                    }}
+                    title={
+                      showHoldDot
+                        ? (language === 'ar' ? `${displayLabel} (معلقة)` : `${displayLabel} (On Hold)`)
+                        : displayLabel
+                    }
+                    className="flex h-full items-center gap-1.5 px-2.5 text-left focus:outline-none"
+                  >
+                    {showHoldDot && (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="whitespace-nowrap">{displayLabel}</span>
+                    {ticket.customerName && (
+                      <span className="max-w-[88px] truncate text-[11px] font-normal text-slate-500">
+                        · {ticket.customerName}
+                      </span>
+                    )}
+                    {ticket.itemCount > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${
+                          isSelectedOnScreen
+                            ? 'bg-violet-600 text-white'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {ticket.itemCount}
+                      </span>
+                    )}
+                  </button>
+                  {erpTickets.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCloseErpTicket?.(ticket.id);
+                      }}
+                      title={language === 'ar' ? 'إغلاق الفاتورة' : 'Close ticket'}
+                      aria-label={language === 'ar' ? 'إغلاق الفاتورة' : 'Close ticket'}
+                      className="me-1 rounded p-0.5 text-slate-400 transition-colors hover:bg-red-100 hover:text-red-700"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                handleSelectNavigationTab('sales-entry');
+                onSettingsLauncherChange(false);
+                onSettingsComponentChange(false);
+                onAddErpTicket?.();
+              }}
+              title={
+                language === 'ar'
+                  ? 'فتح فاتورة جديدة وتعليق الحالية'
+                  : 'Open new ticket (hold current)'
+              }
+              aria-label={
+                language === 'ar'
+                  ? 'فتح فاتورة جديدة وتعليق الحالية'
+                  : 'Open new ticket (hold current)'
+              }
+              className="mb-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-100/90 text-slate-700 transition-colors hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={2.4} />
+            </button>
+          </div>
+        )}
+
         {currentUser && (
           <div
-            className="flex min-w-0 max-w-[70%] items-center gap-1.5"
+            className="flex min-w-0 shrink-0 items-center gap-1.5"
           >
             {currentUser.demoMode && (
               <span

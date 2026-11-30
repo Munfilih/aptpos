@@ -491,14 +491,16 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     isRtl ? 'ar-SA' : 'en-GB',
     { year: 'numeric', month: 'short', day: '2-digit' }
   );
-  const paymentStatusLabel =
-    balanceDue <= 0
+  const paymentStatusLabel = isDraftSale
+    ? text('Sales Draft', 'مسودة مبيعات')
+    : balanceDue <= 0
       ? text('Paid', 'مدفوع')
       : appliedPayment > 0
         ? text('Partially Paid', 'مدفوع جزئياً')
         : text('Unpaid', 'غير مدفوع');
-  const paymentStatusClass =
-    balanceDue <= 0
+  const paymentStatusClass = isDraftSale
+    ? 'border-amber-200 bg-amber-50 text-amber-800'
+    : balanceDue <= 0
       ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
       : appliedPayment > 0
         ? 'border-sky-200 bg-sky-50 text-sky-800'
@@ -532,9 +534,13 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 id="flyerp-sale-completion-title" className="truncate text-base font-bold text-slate-900">
-                  {isReprint
-                    ? text('Invoice Summary & Reprint', 'ملخص الفاتورة وإعادة الطباعة')
-                    : text('Invoice Summary', 'ملخص الفاتورة')}
+                  {isDraftSale
+                    ? isReprint
+                      ? text('Sales Draft & Print', 'مسودة المبيعات والطباعة')
+                      : text('Sales Draft Saved', 'تم حفظ مسودة المبيعات')
+                    : isReprint
+                      ? text('Invoice Summary & Reprint', 'ملخص الفاتورة وإعادة الطباعة')
+                      : text('Invoice Summary', 'ملخص الفاتورة')}
                 </h2>
                 <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${paymentStatusClass}`}>
                   {paymentStatusLabel}
@@ -618,20 +624,31 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-slate-200 bg-slate-50/50 px-4 py-2 text-[11px] text-slate-500">
+                  {sale.discountAmount > 0 && (
+                    <>
+                      <span>
+                        {text('Before Discount', 'قبل الخصم')}:{' '}
+                        <strong className="font-mono font-semibold text-slate-800">
+                          {currency}{' '}
+                          {sale.items
+                            .reduce((sum, item) => sum + item.lineTotal, 0)
+                            .toFixed(decimals)}
+                        </strong>
+                      </span>
+                      <span>
+                        {text('Discount', 'الخصم')}:{' '}
+                        <strong className="font-mono font-semibold text-red-700">
+                          −{currency} {sale.discountAmount.toFixed(decimals)}
+                        </strong>
+                      </span>
+                    </>
+                  )}
                   <span>
                     {text('Subtotal', 'الإجمالي الفرعي')}:{' '}
                     <strong className="font-mono font-semibold text-slate-700">
                       {currency} {sale.subtotal.toFixed(decimals)}
                     </strong>
                   </span>
-                  {sale.discountAmount > 0 && (
-                    <span>
-                      {text('Discount', 'الخصم')}:{' '}
-                      <strong className="font-mono font-semibold text-slate-700">
-                        −{currency} {sale.discountAmount.toFixed(decimals)}
-                      </strong>
-                    </span>
-                  )}
                   <span>
                     {text('VAT', 'الضريبة')}:{' '}
                     <strong className="font-mono font-semibold text-slate-700">
@@ -792,7 +809,12 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
           settings={settings}
           defaultFormatFallback={defaultFormatFallback}
           documents={[
-            { id: 'sales-invoice', label: text('Sales Invoice', 'فاتورة المبيعات') },
+            {
+              id: 'sales-invoice',
+              label: isDraftSale
+                ? text('Sales Draft', 'مسودة مبيعات')
+                : text('Sales Invoice', 'فاتورة المبيعات'),
+            },
             ...(canPrintCashReceipt
               ? [{ id: 'cash-receipt' as const, label: text('Cash Receipt', 'إيصال نقدي') }]
               : []),

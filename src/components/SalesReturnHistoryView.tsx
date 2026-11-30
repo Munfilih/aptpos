@@ -17,6 +17,7 @@ import type { PaperWidth, SalesReturnVoucher, StoreSettings } from '../types/pos
 import { useLanguage } from '../i18n/LanguageContext';
 import { AppDateInput } from './AppDateInput';
 import { matchesDateBounds, resolveDateBounds, type DateFilter } from '../utils/dateFilters';
+import { matchesSearchTerms } from '../utils/searchTerms';
 import { resolveInvoiceMarginsMm } from '../utils/thermalPrinting';
 import { getPrintDocumentFormat, resolvePrintTemplate } from '../printTemplates/catalog';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
@@ -194,15 +195,17 @@ export const SalesReturnHistoryView: React.FC<SalesReturnHistoryViewProps> = ({
     [dateFilter, dateFrom, dateTo]
   );
   const filteredVouchers = useMemo(() => {
-    const query = search.trim().toLowerCase();
+    const query = search.trim();
     return vouchers.filter(
       (voucher) =>
         matchesDateBounds(voucher.createdAt, dateBounds) &&
         (!query ||
-          voucher.voucherNumber.toLowerCase().includes(query) ||
-          voucher.cashierName.toLowerCase().includes(query) ||
-          voucher.sourceInvoices.some((invoice) => invoice.toLowerCase().includes(query)) ||
-          voucher.items.some((item) => item.productName.toLowerCase().includes(query)))
+          matchesSearchTerms(query, [
+            voucher.voucherNumber,
+            voucher.cashierName,
+            ...voucher.sourceInvoices,
+            ...voucher.items.map((item) => item.productName),
+          ]))
     );
   }, [vouchers, search, dateBounds]);
 

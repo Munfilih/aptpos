@@ -20,6 +20,7 @@ import type {
 import { useLanguage } from '../i18n/LanguageContext';
 import { AppDateInput } from './AppDateInput';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
+import { matchesSearchTerms } from '../utils/searchTerms';
 
 interface PurchaseReturnRegisterViewProps {
   purchases: PurchaseEntry[];
@@ -472,12 +473,13 @@ export const PurchaseReturnHistoryView: React.FC<PurchaseReturnHistoryViewProps>
   const [printingId, setPrintingId] = useState<number | null>(null);
   const currency = isRtl ? 'ر.س ' : settings.currencySymbol || 'SAR ';
   const filteredVouchers = vouchers.filter((voucher) => {
-    const query = search.trim().toLowerCase();
-    return !query ||
-      voucher.voucherNumber.toLowerCase().includes(query) ||
-      voucher.invoiceNumber.toLowerCase().includes(query) ||
-      voucher.vendorName.toLowerCase().includes(query) ||
-      voucher.items.some((item) => item.productName.toLowerCase().includes(query));
+    const query = search.trim();
+    return !query || matchesSearchTerms(query, [
+      voucher.voucherNumber,
+      voucher.invoiceNumber,
+      voucher.vendorName,
+      ...voucher.items.map((item) => item.productName),
+    ]);
   });
 
   const handleDelete = async (voucher: PurchaseReturnVoucher) => {

@@ -26,6 +26,7 @@ import type {
   PrintJob,
   Product,
   ProductCategory,
+  ProductFlavor,
   ProductMultiUnit,
   RegistrationRequest,
   RegistrationDetails,
@@ -40,6 +41,8 @@ import type {
   SaleItem,
   SalesReturnVoucher,
   CreateSalesReturnVoucherInput,
+  ScreenSaverImageItem,
+  ScreenSaverTransitionEffect,
   StoreSettings,
   UserAccount,
   UserSession,
@@ -1169,18 +1172,37 @@ function attachProductAdditionalBarcodes(database: Database, products: Product[]
   }));
 }
 
-function normalizeProductFlavors(value: unknown): string[] {
+function normalizeProductFlavors(value: unknown): ProductFlavor[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
-  const result: string[] = [];
+  const result: ProductFlavor[] = [];
   for (const entry of value) {
-    if (typeof entry !== 'string') continue;
-    const trimmed = entry.trim();
+    let rawName = '';
+    let rawPrice: unknown = null;
+    if (typeof entry === 'string') {
+      rawName = entry;
+    } else if (typeof entry === 'object' && entry !== null && 'name' in entry) {
+      rawName = typeof entry.name === 'string' ? entry.name : '';
+      rawPrice = 'price' in entry ? entry.price : null;
+    } else {
+      continue;
+    }
+    const trimmed = rawName.trim();
     if (!trimmed) continue;
     const key = trimmed.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push(trimmed);
+    let parsedPrice: number | null = null;
+    if (rawPrice !== undefined && rawPrice !== null && rawPrice !== '') {
+      const num = Number(rawPrice);
+      if (Number.isFinite(num) && num >= 0) {
+        parsedPrice = Number(num.toFixed(2));
+      }
+    }
+    result.push({
+      name: trimmed,
+      price: parsedPrice,
+    });
   }
   return result;
 }
@@ -1189,7 +1211,7 @@ function mapProductRow(row: unknown[]): Product {
   const multiUnits = normalizeProductMultiUnits(
     JSON.parse(String(row[16] || '[]')) as unknown
   );
-  let flavors: string[] = [];
+  let flavors: ProductFlavor[] = [];
   try {
     flavors = normalizeProductFlavors(JSON.parse(String(row[19] || '[]')) as unknown);
   } catch {
@@ -1852,6 +1874,54 @@ export async function getSettings(): Promise<StoreSettings> {
     printerOnline: map.printerOnline !== 'false',
     cashierName: map.cashierName || 'Cashier / الكاشير',
     posScreenLayout: map.posScreenLayout === 'rpos' ? 'rpos' : 'pos',
+    customerDisplayShowProductImages: map.customerDisplayShowProductImages !== 'false',
+    customerDisplayScreenSaverEnabled: map.customerDisplayScreenSaverEnabled === 'true',
+    customerDisplayScreenSaverTimeoutSec: (() => {
+      const val = Number(map.customerDisplayScreenSaverTimeoutSec);
+      return Number.isFinite(val) && val >= 1 ? Math.min(3600, Math.round(val)) : 15;
+    })(),
+    customerDisplayScreenSaverSlideDurationSec: (() => {
+      const val = Number(map.customerDisplayScreenSaverSlideDurationSec);
+      return Number.isFinite(val) && val >= 2 ? Math.min(300, Math.round(val)) : 6;
+    })(),
+    customerDisplayScreenSaverImages: (() => {
+      if (!map.customerDisplayScreenSaverImages) return [];
+      try {
+        const parsed = JSON.parse(map.customerDisplayScreenSaverImages);
+        if (!Array.isArray(parsed)) return [];
+        const validTransitions = new Set<ScreenSaverTransitionEffect>([
+          'fade',
+          'zoom-in',
+          'zoom-out',
+          'slide-left',
+          'slide-right',
+          'slide-up',
+          'blur',
+          'flip',
+        ]);
+        return parsed
+          .filter(
+            (item): item is Record<string, unknown> =>
+              typeof item === 'object' &&
+              item !== null &&
+              typeof item.imageDataUrl === 'string' &&
+              item.imageDataUrl.startsWith('data:image/')
+          )
+          .slice(0, 24)
+          .map(
+            (item, idx): ScreenSaverImageItem => ({
+              id: typeof item.id === 'string' && item.id ? item.id : `ss-${idx + 1}`,
+              imageDataUrl: item.imageDataUrl as string,
+              name: typeof item.name === 'string' ? item.name.slice(0, 120) : undefined,
+              transition: validTransitions.has(item.transition as ScreenSaverTransitionEffect)
+                ? (item.transition as ScreenSaverTransitionEffect)
+                : 'fade',
+            })
+          );
+      } catch {
+        return [];
+      }
+    })(),
     allowInvoiceDateEdit: map.allowInvoiceDateEdit === 'true',
     productCardWidthIn: positiveDimension('productCardWidthIn', 2),
     productCardHeightIn: positiveDimension('productCardHeightIn', 3),
@@ -1877,6 +1947,10 @@ export async function getSettings(): Promise<StoreSettings> {
         ? map.posDefaultSearchField
         : 'barcode'
     ) as 'barcode' | 'name' | 'sku' | 'all',
+    rposDefaultSearchField: (
+      map.rposDefaultSearchField === 'all' ? 'all' : 'barcode'
+    ) as 'barcode' | 'all',
+    enableFlavorOnBarcodeScan: map.enableFlavorOnBarcodeScan === 'true',
     enableCounterShift: map.enableCounterShift === 'true',
     enableDailyCounterShift: map.enableDailyCounterShift === 'true',
     dailyShiftOpenTime: /^\d{2}:\d{2}$/.test(String(map.dailyShiftOpenTime || ''))
@@ -1959,6 +2033,26 @@ export async function updateSettings(
           !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(background)))
     ) {
       throw new Error('Launcher background must be a PNG, JPEG, or WebP image no larger than 5 MB.');
+    }
+  }
+  if (partial.customerDisplayScreenSaverImages !== undefined) {
+    if (!Array.isArray(partial.customerDisplayScreenSaverImages)) {
+      throw new Error('Screen saver images must be a list.');
+    }
+    if (partial.customerDisplayScreenSaverImages.length > 24) {
+      throw new Error('You can configure up to 24 screen saver images.');
+    }
+    for (const slide of partial.customerDisplayScreenSaverImages) {
+      if (
+        !slide ||
+        typeof slide.imageDataUrl !== 'string' ||
+        slide.imageDataUrl.length > 7_000_000 ||
+        !/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(slide.imageDataUrl)
+      ) {
+        throw new Error(
+          'Each screen saver image must be a valid PNG, JPEG, WebP, or GIF image (max 5 MB per image).'
+        );
+      }
     }
   }
 
@@ -5289,8 +5383,8 @@ export async function updateSaleInvoice(
     if (item.description !== undefined && typeof item.description !== 'string') {
       throw new Error('Product description must be text.');
     }
-    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
-      throw new Error('Invoice item quantities must be positive whole numbers.');
+    if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
+      throw new Error('Invoice item quantities must be positive numbers.');
     }
 
     const productResult = database.exec(
@@ -5311,6 +5405,9 @@ export async function updateSaleInvoice(
       : undefined;
     if (item.unitId && !multiUnit) {
       throw new Error(`The selected unit is not configured for ${product.name}.`);
+    }
+    if (multiUnit && !Number.isInteger(item.quantity)) {
+      throw new Error(`Quantity for ${multiUnit.name} must be a whole number.`);
     }
     const unitsPerBase = multiUnit?.unitsPerBase ?? 1;
     const defaultUnitPrice = multiUnit

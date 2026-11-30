@@ -225,6 +225,11 @@ export interface Vendor {
   purchasesCount: number;
 }
 
+export interface ProductFlavor {
+  name: string;
+  price?: number | null;
+}
+
 export interface Product {
   id: number;
   sku: string;
@@ -240,7 +245,7 @@ export interface Product {
   imagePath?: string;
   requiresItinerary?: boolean;
   enableFlavors?: boolean;
-  flavors?: string[];
+  flavors?: ProductFlavor[];
   stock: number;
   reorderLevel: number;
   unit: string;
@@ -573,6 +578,23 @@ export interface RegistrationDetails {
   amcNotes?: string;
 }
 
+export type ScreenSaverTransitionEffect =
+  | 'fade'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'slide-left'
+  | 'slide-right'
+  | 'slide-up'
+  | 'blur'
+  | 'flip';
+
+export interface ScreenSaverImageItem {
+  id: string;
+  imageDataUrl: string;
+  name?: string;
+  transition: ScreenSaverTransitionEffect;
+}
+
 export interface StoreSettings {
   storeName: string;
   storeNameAr?: string; // اسم المتجر / الشركة بالعربية
@@ -599,6 +621,11 @@ export interface StoreSettings {
 
   // POS Screen & Layout Models
   posScreenLayout: PosScreenLayout;
+  customerDisplayShowProductImages?: boolean;
+  customerDisplayScreenSaverEnabled?: boolean;
+  customerDisplayScreenSaverTimeoutSec?: number;
+  customerDisplayScreenSaverSlideDurationSec?: number;
+  customerDisplayScreenSaverImages?: ScreenSaverImageItem[];
   productCardWidthIn?: number;
   productCardHeightIn?: number;
   categoryCardWidthIn?: number;
@@ -620,6 +647,8 @@ export interface StoreSettings {
   enableKot?: boolean;
   enableCashReceipt?: boolean;
   posDefaultSearchField?: 'barcode' | 'name' | 'sku' | 'all';
+  rposDefaultSearchField?: 'barcode' | 'all';
+  enableFlavorOnBarcodeScan?: boolean;
   enableCounterShift?: boolean;
   enableDailyCounterShift?: boolean;
   dailyShiftOpenTime?: string;

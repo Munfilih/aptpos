@@ -19,6 +19,7 @@ import type { Product, ProductMultiUnit, StoreSettings } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { printTemplateJob } from '../printTemplates/render';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
+import { matchesSearchTerms } from '../utils/searchTerms';
 
 interface BarcodePrintViewProps {
   products: Product[];
@@ -435,16 +436,17 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
   const isA4Sheet = Boolean(activePreset.isA4Sheet);
 
   const searchResults = useMemo(() => {
-    const q = searchInput.trim().toLowerCase();
+    const q = searchInput.trim();
     if (!q) return [];
     return products
-      .filter(
-        (p) =>
-          p.barcode?.toLowerCase().includes(q) ||
-          p.sku?.toLowerCase().includes(q) ||
-          p.name.toLowerCase().includes(q) ||
-          (p.nameAr && p.nameAr.toLowerCase().includes(q)) ||
-          p.additionalBarcodes?.some((b) => b.barcode.toLowerCase().includes(q))
+      .filter((p) =>
+        matchesSearchTerms(q, [
+          p.barcode,
+          p.sku,
+          p.name,
+          p.nameAr,
+          ...(p.additionalBarcodes || []).map((barcode) => barcode.barcode),
+        ])
       )
       .slice(0, 10);
   }, [products, searchInput]);

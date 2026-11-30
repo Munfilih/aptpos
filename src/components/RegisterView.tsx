@@ -21,6 +21,7 @@ import {
   Banknote,
   Eye,
   Printer,
+  Barcode,
   History as HistoryIcon,
 } from 'lucide-react';
 import type {
@@ -46,8 +47,10 @@ import type { PrintDocumentData } from '../printTemplates/types';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import {
   CUSTOMER_DISPLAY_CHANNEL,
+  getScreenSaverConfigFromSettings,
   type CustomerDisplayMessage,
 } from '../utils/customerDisplay';
+import { matchesSearchTerms, tokenizeSearchTerms } from '../utils/searchTerms';
 
 export interface InvoiceTab {
   id: string;
@@ -127,14 +130,6 @@ function getDefaultProductUnitPrice(product: Product, unitId?: string): number |
   if (!unitId) return product.retailPrice;
   const unit = product.multiUnits?.find((entry) => entry.id === unitId);
   return unit ? unit.price ?? product.retailPrice * unit.unitsPerBase : undefined;
-}
-
-function normalizeCatalogSearch(value: string): string {
-  return value
-    .normalize('NFKD')
-    .toLocaleLowerCase()
-    .replace(/\p{M}/gu, '')
-    .trim();
 }
 
 function resolveCardDimension(value: number | undefined, fallback: number): number {
@@ -799,11 +794,28 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   };
 
   const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const rposSearchInputRef = useRef<HTMLInputElement>(null);
   const catalogSearchInputRef = useRef<HTMLInputElement>(null);
   const cashTenderedInputRef = useRef<HTMLInputElement>(null);
   const dismissButtonRef = useRef<HTMLButtonElement>(null);
   const ticketEditPriceInputRef = useRef<HTMLInputElement>(null);
   const c = isRtl ? 'ر.س' : (settings.currencySymbol || 'SAR');
+
+  const isAnyRegisterModalOpen = Boolean(
+    wrongBarcodeModal ||
+      editingTicketItemId !== null ||
+      flavorPickerRequest ||
+      isTenderModalOpen ||
+      isSaleConfirmationOpen ||
+      isCancelConfirmationOpen ||
+      isKotPreviewOpen ||
+      isCatalogOpen ||
+      receiptModalOpen ||
+      productEditorOpen ||
+      productCreateModalOpen
+  );
+  const isAnyRegisterModalOpenRef = useRef(isAnyRegisterModalOpen);
+  isAnyRegisterModalOpenRef.current = isAnyRegisterModalOpen;
 
   useEffect(() => {
     if (
@@ -824,17 +836,55 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     return () => cancelAnimationFrame(focusFrame);
   }, [editingTicketItemId, pendingPriceItem]);
 
-  // Robust auto-focus barcode input across all render states and device widths
+  // Robust auto-focus barcode / RPOS search input across all render states and device widths
   const focusBarcodeInput = useCallback(() => {
-    if (
-      wrongBarcodeModal ||
-      editingTicketItemId !== null ||
-      productEditorOpen ||
-      productCreateModalOpen
-    ) {
+    if (isAnyRegisterModalOpenRef.current) {
       return;
     }
     setMobileTab('table');
+
+    if (isRpos) {
+      const focusRposTarget = () => {
+        if (
+          isAnyRegisterModalOpenRef.current ||
+          ticketEditPriceInputRef.current ||
+          document.querySelector('[role="dialog"], .app-launcher-backdrop')
+        ) {
+          return;
+        }
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (
+          activeEl &&
+          activeEl !== rposSearchInputRef.current &&
+          (activeEl.tagName === 'SELECT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            (activeEl.tagName === 'INPUT' && activeEl.id !== 'rpos-search-scanner-input'))
+        ) {
+          return;
+        }
+        const el =
+          rposSearchInputRef.current ||
+          (document.getElementById('rpos-search-scanner-input') as HTMLInputElement | null);
+        if (el && !el.disabled) {
+          if (document.activeElement !== el) {
+            el.focus({ preventScroll: true });
+          }
+          const len = el.value.length;
+          try {
+            el.setSelectionRange(len, len);
+          } catch {
+            // Ignore selection range errors
+          }
+        }
+      };
+
+      focusRposTarget();
+      requestAnimationFrame(focusRposTarget);
+      setTimeout(focusRposTarget, 25);
+      setTimeout(focusRposTarget, 90);
+      return;
+    }
+
     if (!shouldAutoFocusForDesktop()) return;
 
     const focusTarget = (initial = false) => {
@@ -863,13 +913,43 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setTimeout(() => focusTarget(), 30);
     setTimeout(() => focusTarget(), 100);
     setTimeout(() => focusTarget(), 250);
-  }, [editingTicketItemId, productCreateModalOpen, productEditorOpen, wrongBarcodeModal]);
+  }, [isRpos, productCreateModalOpen, productEditorOpen]);
 
   useEffect(() => {
-    if (!isCatalogOpen && !wrongBarcodeModal && !receiptModalOpen) {
+    if (!isAnyRegisterModalOpen) {
       focusBarcodeInput();
     }
-  }, [activeTabId, isCatalogOpen, wrongBarcodeModal, receiptModalOpen, focusBarcodeInput]);
+  }, [activeTabId, isAnyRegisterModalOpen, settings.rposDefaultSearchField, focusBarcodeInput]);
+
+  // In RPOS mode, keep cursor focused on the search/barcode input whenever no modal is open
+  useEffect(() => {
+    if (!isRpos) return;
+    const restoreFocusIfIdle = () => {
+      if (
+        isAnyRegisterModalOpenRef.current ||
+        document.querySelector('[role="dialog"], .app-launcher-backdrop')
+      ) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl === rposSearchInputRef.current ||
+          activeEl.tagName === 'SELECT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'INPUT')
+      ) {
+        return;
+      }
+      focusBarcodeInput();
+    };
+    const handlePointerUp = () => {
+      requestAnimationFrame(restoreFocusIfIdle);
+      setTimeout(restoreFocusIfIdle, 30);
+    };
+    window.addEventListener('pointerup', handlePointerUp, true);
+    return () => window.removeEventListener('pointerup', handlePointerUp, true);
+  }, [isRpos, focusBarcodeInput]);
 
   // Whenever the receipt preview modal closes, automatically re-focus the barcode scanner
   const prevReceiptOpenRef = useRef(receiptModalOpen);
@@ -1214,6 +1294,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const dismissWrongBarcode = () => {
     setWrongBarcodeModal(null);
     setBarcodeInput('');
+    if (isRpos) setCatalogSearch('');
     setTimeout(() => {
       focusBarcodeInput();
     }, 50);
@@ -1224,6 +1305,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     const barcode = wrongBarcodeModal.barcode;
     setWrongBarcodeModal(null);
     setBarcodeInput('');
+    if (isRpos) setCatalogSearch('');
     onAddProduct(barcode);
   };
 
@@ -1277,7 +1359,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   // Add a product in its scanned or selected unit while reserving base-unit stock.
   const addToCart = (product: Product, unitId?: string, scannedBarcode?: string, chosenFlavor?: string) => {
     setFeedback(null);
-    if (!chosenFlavor && product.enableFlavors && product.flavors && product.flavors.length > 0) {
+    const isBarcodeScan = Boolean(scannedBarcode);
+    const shouldPromptFlavor =
+      !chosenFlavor &&
+      product.enableFlavors &&
+      product.flavors &&
+      product.flavors.length > 0 &&
+      (!isBarcodeScan || settings.enableFlavorOnBarcodeScan === true);
+    if (shouldPromptFlavor) {
       setFlavorPickerRequest({ product, unitId, scannedBarcode });
       return;
     }
@@ -1286,7 +1375,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       setFeedback({ type: 'error', text: `The selected unit is not available for ${product.name}.` });
       return;
     }
-    const isZeroPriced = unit.unitPrice <= 0;
+    const matchedFlavor = chosenFlavor
+      ? product.flavors?.find((entry) => entry.name === chosenFlavor)
+      : undefined;
+    const customFlavorPrice =
+      matchedFlavor?.price !== null &&
+      matchedFlavor?.price !== undefined &&
+      Number.isFinite(matchedFlavor.price)
+        ? matchedFlavor.price
+        : undefined;
+    const effectiveUnitPrice =
+      customFlavorPrice !== undefined
+        ? unit.unitId
+          ? Number((customFlavorPrice * unit.unitsPerBase).toFixed(2))
+          : customFlavorPrice
+        : unit.unitPrice;
+    const isZeroPriced = effectiveUnitPrice <= 0;
     const flavorSuffix = chosenFlavor ? `:flavor:${chosenFlavor}` : '';
     const unitLinePrefix = `${product.id}:${unit.unitId || 'base'}${flavorSuffix}`;
     const lineId = isZeroPriced ? `${unitLinePrefix}:${crypto.randomUUID()}` : unitLinePrefix;
@@ -1304,14 +1408,20 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         type: 'error',
         text: `${product.name} does not have enough base units in stock for one ${unit.unitName}.`,
       });
+      if (isRpos) focusBarcodeInput();
       return;
     }
 
     const originalItem = activeTab.editingOriginalItems?.find(
       (item) => item.productId === product.id && (item.unitId || '') === (unit.unitId || '')
     );
-    const itemUnitPrice = existing?.product.retailPrice ??
-      (isZeroPriced ? unit.unitPrice : originalItem?.unitPrice ?? unit.unitPrice);
+    const itemUnitPrice =
+      existing?.product.retailPrice ??
+      (isZeroPriced
+        ? effectiveUnitPrice
+        : customFlavorPrice !== undefined
+          ? effectiveUnitPrice
+          : originalItem?.unitPrice ?? effectiveUnitPrice);
     const productForCart: Product = {
       ...product,
       name: chosenFlavor ? `${product.name} (${chosenFlavor})` : product.name,
@@ -1358,6 +1468,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       }
       return [nextItem, ...prev];
     });
+    if (isRpos) {
+      focusBarcodeInput();
+    }
   };
 
   const openTicketItemEditor = (item: CartItem) => {
@@ -1639,17 +1752,16 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   }, [products]);
 
   const posSearchMode = settings.posDefaultSearchField || 'barcode';
+  const rposSearchMode = settings.rposDefaultSearchField || 'barcode';
 
   const posSearchMatches = useMemo(() => {
     const raw = posProductSearch.trim();
     if (!raw) return [];
-    const tokens = normalizeCatalogSearch(raw).split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) return [];
 
     return products
       .filter((product) => {
         const taxRate = product.taxRate ?? settings.taxRate ?? 0;
-        const haystack = normalizeCatalogSearch([
+        return matchesSearchTerms(raw, [
           product.name,
           product.nameAr || '',
           product.sku,
@@ -1663,15 +1775,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           String(product.stock),
           String(taxRate),
           `${taxRate}%`,
-          ...(product.flavors || []),
+          ...(product.flavors || []).map((f) => `${f.name} ${f.price ?? ''}`),
           ...(product.multiUnits || []).flatMap((unit) => [
             unit.name,
             unit.barcode,
             String(unit.price ?? ''),
           ]),
           ...(product.additionalBarcodes || []).map((entry) => entry.barcode),
-        ].join(' '));
-        return tokens.every((token) => haystack.includes(token));
+        ]);
       })
       .slice(0, 12);
   }, [posProductSearch, products, settings.decimalPoints, settings.taxRate]);
@@ -1755,21 +1866,41 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
   // Catalog filtered products
   const catalogFilteredProducts = useMemo(() => {
-    const searchTokens = normalizeCatalogSearch(catalogSearch)
-      .split(/\s+/)
-      .filter(Boolean);
+    const hasSearchTerms = tokenizeSearchTerms(catalogSearch).length > 0;
     const filtered = products.filter((p) => {
       if (catalogCategory !== 'All' && p.category !== catalogCategory) return false;
-      if (searchTokens.length > 0) {
-        const searchableText = normalizeCatalogSearch([
-          p.name,
-          p.nameAr || '',
-          p.sku,
-          p.barcode,
-          ...(p.multiUnits || []).flatMap((unit) => [unit.name, unit.barcode]),
-          ...(p.additionalBarcodes || []).map((entry) => entry.barcode),
-        ].join(' '));
-        return searchTokens.every((token) => searchableText.includes(token));
+      if (hasSearchTerms) {
+        const taxRate = p.taxRate ?? settings.taxRate ?? 0;
+        const searchableValues =
+          isRpos && rposSearchMode === 'barcode'
+            ? [
+                p.barcode,
+                ...(p.multiUnits || []).map((unit) => unit.barcode),
+                ...(p.additionalBarcodes || []).map((entry) => entry.barcode),
+              ]
+            : [
+                p.name,
+                p.nameAr || '',
+                p.sku,
+                p.barcode,
+                p.category,
+                p.brand || '',
+                p.unit || '',
+                p.retailPrice,
+                p.retailPrice.toFixed(settings.decimalPoints ?? 2),
+                p.costPrice,
+                p.stock,
+                taxRate,
+                `${taxRate}%`,
+                ...(p.flavors || []).flatMap((f) => [f.name, f.price ?? '']),
+                ...(p.multiUnits || []).flatMap((unit) => [
+                  unit.name,
+                  unit.barcode,
+                  unit.price ?? '',
+                ]),
+                ...(p.additionalBarcodes || []).map((entry) => entry.barcode),
+              ];
+        return matchesSearchTerms(catalogSearch, searchableValues);
       }
       return true;
     });
@@ -1790,7 +1921,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       return filtered.sort((a, b) => b.retailPrice - a.retailPrice || a.name.localeCompare(b.name));
     }
     return filtered;
-  }, [products, catalogCategory, catalogSearch, catalogSort, productUsageFrequency]);
+  }, [
+    products,
+    catalogCategory,
+    catalogSearch,
+    catalogSort,
+    productUsageFrequency,
+    isRpos,
+    rposSearchMode,
+    settings.decimalPoints,
+    settings.taxRate,
+  ]);
 
   const totalCatalogPages = Math.max(1, Math.ceil(catalogFilteredProducts.length / CATALOG_PAGE_SIZE));
 
@@ -1898,55 +2039,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     return calculatedTotal;
   }, [calculatedTotal, settings.roundTotalToFiveCents]);
 
-  useEffect(() => {
-    if (!window.electronAPI) return;
-    const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
-    const snapshot = {
-      storeName: settings.storeName,
-      storeNameAr: settings.storeNameAr,
-      storeLogoDataUrl: settings.storeLogoDataUrl,
-      currencySymbol: settings.currencySymbol || 'SAR',
-      lines: cart.map((item, index) => ({
-        id: item.lineId || `${item.product.id}:${index}`,
-        name: item.product.name,
-        nameAr: item.product.nameAr,
-        quantity: item.quantity,
-        unitName: item.unitName || item.product.unit,
-        lineTotal: Number((item.product.retailPrice * item.quantity).toFixed(2)),
-      })),
-      subtotal,
-      discountAmount,
-      taxAmount,
-      total,
-    };
-    const publishSnapshot = () => {
-      channel.postMessage({
-        type: 'snapshot',
-        snapshot,
-      } satisfies CustomerDisplayMessage);
-    };
-    const handleMessage = (event: MessageEvent<CustomerDisplayMessage>) => {
-      if (event.data.type === 'request') publishSnapshot();
-    };
-
-    channel.addEventListener('message', handleMessage);
-    publishSnapshot();
-    return () => {
-      channel.removeEventListener('message', handleMessage);
-      channel.close();
-    };
-  }, [
-    cart,
-    discountAmount,
-    settings.currencySymbol,
-    settings.storeLogoDataUrl,
-    settings.storeName,
-    settings.storeNameAr,
-    subtotal,
-    taxAmount,
-    total,
-  ]);
-
   const cashTenderedNum = Math.max(0, Number(cashTendered) || 0);
   const cardTenderedNum = Math.max(0, Number(cardTendered) || 0);
   const tenderedNum =
@@ -1960,6 +2052,153 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const changeDue =
     paymentMethod === 'Cash' ? Number(Math.max(0, tenderedNum - total).toFixed(2)) : 0;
   const splitAmountsMatchTotal = Math.abs(tenderedNum - total) < 0.005;
+
+  const customerDisplayImageCacheRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    let active = true;
+    const channel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+    const isCompleting = isTenderModalOpen || isSaleConfirmationOpen;
+    const showProductImages = Boolean(isRpos && (settings.customerDisplayShowProductImages ?? true));
+    const displayStatus = isSubmitting
+      ? ('saving' as const)
+      : isCompleting && cart.length > 0
+        ? ('completing' as const)
+        : cart.length > 0
+          ? ('active' as const)
+          : ('idle' as const);
+
+    const resolveLineImage = (imageData?: string, imagePath?: string): string | undefined => {
+      if (!showProductImages) return undefined;
+      if (imageData) return imageData;
+      if (!imagePath) return undefined;
+      const cached = customerDisplayImageCacheRef.current.get(imagePath);
+      if (cached) return cached;
+      if (/^(https?:\/\/|\/)/i.test(imagePath)) return imagePath;
+      return undefined;
+    };
+
+    const buildSnapshot = () => ({
+      storeName: settings.storeName,
+      storeNameAr: settings.storeNameAr,
+      storeLogoDataUrl: settings.storeLogoDataUrl,
+      storeAddress: settings.address || settings.city,
+      storePhone: settings.phone,
+      receiptFooter: settings.receiptFooter,
+      receiptFooterAr: settings.receiptFooterAr,
+      taxRate: settings.taxRate,
+      currencySymbol: settings.currencySymbol || 'SAR',
+      customerName: customerName.trim() || undefined,
+      showProductImages,
+      lines: cart.map((item, index) => ({
+        id: item.lineId || `${item.product.id}:${index}`,
+        name: item.product.name,
+        nameAr: item.product.nameAr,
+        category: item.product.category,
+        flavor: item.flavor,
+        description: item.description,
+        imageData: resolveLineImage(item.product.imageData, item.product.imagePath),
+        quantity: item.quantity,
+        unitName: item.unitName || item.product.unit,
+        unitPrice: item.product.retailPrice,
+        lineTotal: Number((item.product.retailPrice * item.quantity).toFixed(2)),
+        barcode: item.product.barcode || item.product.sku,
+      })),
+      grossTotal,
+      subtotal,
+      discountAmount,
+      taxAmount,
+      total,
+      itemCount: cart.length,
+      totalUnits: cart.reduce((acc, it) => acc + (it.quantity || 1), 0),
+      paymentMethod,
+      tenderedAmount: (isCompleting || isSubmitting) && tenderedNum > 0 ? tenderedNum : undefined,
+      changeAmount: isCompleting || isSubmitting ? changeDue : undefined,
+      status: displayStatus,
+      screenSaver: getScreenSaverConfigFromSettings(settings),
+    });
+
+    const publishSnapshot = () => {
+      if (!active) return;
+      channel.postMessage({
+        type: 'snapshot',
+        snapshot: buildSnapshot(),
+      } satisfies CustomerDisplayMessage);
+    };
+    const handleMessage = (event: MessageEvent<CustomerDisplayMessage>) => {
+      if (event.data.type === 'request') publishSnapshot();
+    };
+
+    channel.addEventListener('message', handleMessage);
+    publishSnapshot();
+
+    // Resolve any local Electron product image paths for RPOS mode
+    if (showProductImages && window.electronAPI?.readProductImage) {
+      const missingPaths = Array.from(
+        new Set(
+          cart
+            .map((item) => (!item.product.imageData ? item.product.imagePath : undefined))
+            .filter(
+              (p): p is string =>
+                typeof p === 'string' &&
+                p.length > 0 &&
+                !/^(https?:\/\/|\/)/i.test(p) &&
+                !customerDisplayImageCacheRef.current.has(p)
+            )
+        )
+      );
+      if (missingPaths.length > 0) {
+        void Promise.all(
+          missingPaths.map(async (imagePath) => {
+            try {
+              const dataUrl = await window.electronAPI!.readProductImage(imagePath);
+              if (dataUrl) customerDisplayImageCacheRef.current.set(imagePath, dataUrl);
+            } catch {
+              // ignore unreadable image path
+            }
+          })
+        ).then(() => {
+          publishSnapshot();
+        });
+      }
+    }
+
+    return () => {
+      active = false;
+      channel.removeEventListener('message', handleMessage);
+      channel.close();
+    };
+  }, [
+    cart,
+    changeDue,
+    customerName,
+    discountAmount,
+    grossTotal,
+    isRpos,
+    isSaleConfirmationOpen,
+    isSubmitting,
+    isTenderModalOpen,
+    paymentMethod,
+    settings.address,
+    settings.city,
+    settings.currencySymbol,
+    settings.customerDisplayShowProductImages,
+    settings.customerDisplayScreenSaverEnabled,
+    settings.customerDisplayScreenSaverTimeoutSec,
+    settings.customerDisplayScreenSaverSlideDurationSec,
+    settings.customerDisplayScreenSaverImages,
+    settings.phone,
+    settings.receiptFooter,
+    settings.receiptFooterAr,
+    settings.storeLogoDataUrl,
+    settings.storeName,
+    settings.storeNameAr,
+    settings.taxRate,
+    subtotal,
+    taxAmount,
+    tenderedNum,
+    total,
+  ]);
   const canCompleteSale =
     cart.length > 0 &&
     !isSubmitting &&
@@ -2154,6 +2393,25 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       }
       if (!data?.sale) throw new Error('Server returned an empty response while saving the sale.');
 
+      try {
+        const completedChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+        completedChannel.postMessage({
+          type: 'sale-completed',
+          notice: {
+            invoiceNumber: data.sale.receiptNumber,
+            total: data.sale.total,
+            currencySymbol: settings.currencySymbol || 'SAR',
+            change: data.sale.changeDue ?? changeDue,
+            tendered: data.sale.amountTendered ?? tenderedNum,
+            paymentMethod: data.sale.paymentMethod || paymentMethod,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        } satisfies CustomerDisplayMessage);
+        completedChannel.close();
+      } catch {
+        // BroadcastChannel optional failure safety
+      }
+
       if (tabs.length > 1) {
         const remaining = tabs.filter((t) => t.id !== activeTabId);
         const nextNum = remaining.length + 1;
@@ -2195,21 +2453,61 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     [cart]
   );
 
+  const handleRposSearchSubmit = () => {
+    if (wrongBarcodeModal) return;
+    const raw = catalogSearch.trim();
+    if (!raw) {
+      focusBarcodeInput();
+      return;
+    }
+
+    const exactMatch = barcodeMap.get(raw.toLowerCase());
+    if (exactMatch) {
+      addToCart(exactMatch.product, exactMatch.unitId, raw);
+      setCatalogSearch('');
+      focusBarcodeInput();
+      return;
+    }
+
+    if (rposSearchMode === 'all') {
+      const selected = paginatedCatalogProducts[0] || catalogFilteredProducts[0];
+      if (selected) {
+        addToCart(selected);
+        setCatalogSearch('');
+        focusBarcodeInput();
+        return;
+      }
+      setFeedback({
+        type: 'error',
+        text: isRtl
+          ? `لم يتم العثور على منتج مطابق لـ "${raw}"`
+          : `No matching product found for "${raw}"`,
+      });
+      focusBarcodeInput();
+      return;
+    }
+
+    playErrorBeep();
+    setCatalogSearch('');
+    setWrongBarcodeModal({
+      isOpen: true,
+      barcode: raw,
+    });
+  };
+
   const handleContainerClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
     if (!target.closest('[data-ticket-item]') && !target.closest('[role="dialog"]')) {
       setSelectedTicketItemId(null);
     }
     if (
-      target.closest('button') ||
+      (!isRpos && target.closest('button')) ||
       target.closest('input') ||
       target.closest('select') ||
       target.closest('textarea') ||
       target.closest('a') ||
       target.closest('[role="dialog"]') ||
-      wrongBarcodeModal ||
-      isCatalogOpen ||
-      receiptModalOpen
+      isAnyRegisterModalOpen
     ) {
       return;
     }
@@ -2448,27 +2746,71 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 </button>
                 <div className="flex min-w-0 flex-1 items-stretch gap-1.5 min-[900px]:gap-2">
                   <div className="relative min-w-0 flex-1">
-                    <Search className={`pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-sky-600 ${isRtl ? 'right-3' : 'left-3'}`} />
+                    {rposSearchMode === 'barcode' ? (
+                      <Barcode className={`pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-sky-600 ${isRtl ? 'right-3' : 'left-3'}`} />
+                    ) : (
+                      <Search className={`pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-sky-600 ${isRtl ? 'right-3' : 'left-3'}`} />
+                    )}
                     <input
+                      ref={rposSearchInputRef}
+                      id="rpos-search-scanner-input"
                       type="text"
+                      disabled={Boolean(wrongBarcodeModal)}
                       value={catalogSearch}
                       onChange={(event) => {
                         setCatalogSearch(event.target.value);
                         setIsBrowsingCategories(false);
                       }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape' && catalogSearch) {
+                          event.preventDefault();
+                          setCatalogSearch('');
+                          focusBarcodeInput();
+                          return;
+                        }
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          handleRposSearchSubmit();
+                        }
+                      }}
+                      onBlur={() => {
+                        requestAnimationFrame(() => {
+                          if (
+                            isAnyRegisterModalOpenRef.current ||
+                            document.querySelector('[role="dialog"], .app-launcher-backdrop')
+                          ) {
+                            return;
+                          }
+                          const activeEl = document.activeElement as HTMLElement | null;
+                          if (
+                            activeEl &&
+                            (activeEl.tagName === 'SELECT' ||
+                              activeEl.tagName === 'TEXTAREA' ||
+                              activeEl.tagName === 'INPUT')
+                          ) {
+                            return;
+                          }
+                          focusBarcodeInput();
+                        });
+                      }}
                       placeholder={
-                        catalogCategory === 'All'
-                          ? (isRtl ? 'بحث في جميع المنتجات...' : 'Search all products...')
-                          : isRtl
-                            ? `بحث في ${getGroupDisplayName(catalogCategory)}...`
-                            : `Search ${getGroupDisplayName(catalogCategory)}...`
+                        rposSearchMode === 'barcode'
+                          ? (isRtl ? 'امسح أو أدخل الباركود...' : 'Scan or enter barcode...')
+                          : catalogCategory === 'All'
+                            ? (isRtl ? 'ابحث بجميع التفاصيل أو امسح الباركود...' : 'Search all details or scan barcode...')
+                            : isRtl
+                              ? `بحث في ${getGroupDisplayName(catalogCategory)}...`
+                              : `Search ${getGroupDisplayName(catalogCategory)}...`
                       }
-                      className={`h-full w-full rounded-[5px] border border-sky-200 bg-sky-50 py-2.5 text-xs font-medium text-slate-900 shadow-xs placeholder:text-sky-700/60 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-200 ${isRtl ? 'pr-9 pl-9' : 'pl-9 pr-9'}`}
+                      className={`h-full w-full rounded-[5px] border border-sky-200 bg-sky-50 py-2.5 text-xs font-medium text-slate-900 shadow-xs placeholder:text-sky-700/60 focus:bg-white focus:outline-none ${rposSearchMode === 'barcode' ? 'font-mono' : ''} ${isRtl ? 'pr-9 pl-9' : 'pl-9 pr-9'}`}
                     />
                     {catalogSearch && (
                       <button
                         type="button"
-                        onClick={() => setCatalogSearch('')}
+                        onClick={() => {
+                          setCatalogSearch('');
+                          focusBarcodeInput();
+                        }}
                         className={`absolute top-1/2 -translate-y-1/2 rounded-lg p-1 text-sky-600 hover:bg-sky-200/70 hover:text-sky-900 ${isRtl ? 'left-2' : 'right-2'}`}
                         aria-label={isRtl ? 'مسح البحث' : 'Clear search'}
                       >
@@ -2491,7 +2833,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 <select
                   aria-label={isRtl ? 'ترتيب المنتجات' : 'Sort products'}
                   value={catalogSort}
-                  onChange={(event) => setCatalogSort(event.target.value as typeof catalogSort)}
+                  onChange={(event) => {
+                    setCatalogSort(event.target.value as typeof catalogSort);
+                    requestAnimationFrame(() => focusBarcodeInput());
+                  }}
                   className="h-10 w-28 min-w-0 shrink-0 rounded-[5px] border border-violet-200 bg-violet-50 px-1.5 text-[10px] font-bold text-violet-900 shadow-xs transition-colors hover:bg-violet-100 focus:border-violet-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-200 min-[900px]:h-auto min-[900px]:w-44 min-[900px]:px-3 min-[900px]:py-2.5 min-[900px]:text-xs"
                 >
                   <option value="frequent">{isRtl ? 'الأكثر استخداماً' : 'Frequently Used'}</option>
@@ -2617,6 +2962,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         key={prod.id}
                         type="button"
                         disabled={isOut}
+                        onMouseDown={(event) => {
+                          if (event.button === 0) event.preventDefault();
+                        }}
                         onClick={() => addToCart(prod)}
                         className={`rpos-product-card group relative flex w-full select-none flex-col overflow-hidden rounded-2xl border bg-white p-1.5 text-start shadow-sm transition-all active:scale-[0.99] ${
                           isOut
@@ -2630,7 +2978,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                           height: `${productCardHeightIn}in`,
                         }}
                       >
-                        <div className="product-image-surface relative mb-1.5 flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border border-slate-100 bg-white">
+                        <div className="product-image-surface relative mb-1.5 flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl bg-white">
                           {!prod.imagePath && !prod.imageData && (
                             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300">
                               <PackageCheck className="h-10 w-10" />
@@ -2660,45 +3008,37 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                           )}
                         </div>
 
-                        <div className="mt-0.5 flex w-full flex-col gap-1.5 pt-0.5">
-                          <div className={`flex min-w-0 items-center gap-1 text-start ${isRtl ? 'flex-row-reverse' : ''}`}>
+                        <div className="mt-0 flex w-full flex-col gap-0.5 pt-0">
+                          <div className="flex w-full min-w-0 flex-col items-center text-center">
                             <div
-                              dir={isRtl ? 'rtl' : 'ltr'}
-                              title={isRtl && prod.nameAr ? prod.nameAr : prod.name}
-                              className="min-w-0 flex-1 truncate whitespace-nowrap text-[11px] font-medium leading-snug text-slate-900"
+                              dir="ltr"
+                              title={prod.name}
+                              className="w-full truncate whitespace-nowrap text-[11px] font-medium leading-snug text-slate-900"
                             >
-                              {isRtl && prod.nameAr ? prod.nameAr : prod.name}
+                              {prod.name}
                             </div>
-                            {prod.nameAr && prod.name && (
+                            {prod.nameAr && (
                               <div
-                                dir={isRtl ? 'ltr' : 'rtl'}
-                                title={isRtl ? prod.name : prod.nameAr}
-                                className="max-w-[42%] shrink-0 truncate whitespace-nowrap text-[10px] font-medium text-slate-500"
+                                dir="rtl"
+                                title={prod.nameAr}
+                                className="w-full truncate whitespace-nowrap text-[10px] font-medium leading-snug text-slate-500"
                               >
-                                {isRtl ? prod.name : prod.nameAr}
+                                {prod.nameAr}
                               </div>
                             )}
                           </div>
 
-                          <div className="flex w-full flex-col items-start gap-1">
-                            <div className="min-w-0 max-w-full">
+                          <div className="flex w-full flex-col items-center gap-1">
+                            <div className="min-w-0 max-w-full text-center">
                               <span className="font-mono text-[10px] font-black tabular-nums text-slate-900">
                                 {c} {prod.retailPrice.toFixed(2)}
                               </span>
                             </div>
-                            <span className={`max-w-full truncate rounded-lg px-1.5 py-1 text-[9px] font-bold ${
-                              isOut
-                                ? 'bg-slate-100 text-slate-500'
-                                : inCartCount > 0
-                                  ? 'bg-blue-100 text-blue-800'
-                                  : 'bg-emerald-50 text-emerald-700'
-                            }`}>
-                              {isOut
-                                ? (isRtl ? 'نفذ' : 'Unavailable')
-                                : inCartCount > 0
-                                  ? (isRtl ? 'مضاف' : 'Added')
-                                  : (isRtl ? '+ إضافة' : '+ Add')}
-                            </span>
+                            {isOut && (
+                              <span className="max-w-full truncate rounded-lg bg-slate-100 px-1.5 py-1 text-[9px] font-bold text-slate-500">
+                                {isRtl ? 'نفذ' : 'Unavailable'}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </button>
@@ -2784,7 +3124,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                     }}
                     onChange={(e) => setBarcodeInput(e.target.value)}
                     placeholder={isRtl ? 'امسح الباركود...' : 'Scan barcode...'}
-                    className="w-full rounded border border-blue-300 bg-white px-3 py-1.5 font-mono text-xs font-semibold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 transition-colors focus:border-blue-600 focus:outline-none disabled:bg-slate-100 disabled:opacity-50 sm:text-sm"
+                    className="w-full rounded border border-blue-300 bg-white px-3 py-1.5 font-mono text-xs font-semibold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 transition-colors focus:outline-none disabled:bg-slate-100 disabled:opacity-50 sm:text-sm"
                   />
                 </div>
 
@@ -3528,16 +3868,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           {!isRpos && (
             <footer className="shrink-0 border-t border-slate-200 bg-white p-4">
               <section className="mb-3 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                {discountAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-slate-700 font-medium">
+                      <span>{isRtl ? 'الإجمالي قبل الخصم' : 'Before Discount'}</span>
+                      <span className="font-mono">{c} {grossTotal.toFixed(settings.decimalPoints ?? 2)}</span>
+                    </div>
+                    <div className="flex justify-between text-red-700">
+                      <span>{isRtl ? 'الخصم' : 'Discount'}</span>
+                      <span className="font-mono">−{c} {discountAmount.toFixed(2)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between text-slate-600">
                   <span>{isRtl ? 'المجموع الفرعي' : 'Subtotal'}</span>
                   <span className="font-mono">{c} {subtotal.toFixed(settings.decimalPoints ?? 2)}</span>
                 </div>
-                {discountAmount > 0 && (
-                  <div className="flex justify-between text-red-700">
-                    <span>{isRtl ? 'الخصم' : 'Discount'}</span>
-                    <span className="font-mono">−{c} {discountAmount.toFixed(2)}</span>
-                  </div>
-                )}
                 <div className="flex justify-between text-slate-600">
                   <span>{isRtl ? 'ضريبة القيمة المضافة' : 'VAT'}</span>
                   <span className="font-mono">{c} {taxAmount.toFixed(2)}</span>
@@ -3575,16 +3921,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           {isRpos && (
             <div className="shrink-0 border-t border-slate-200 bg-white px-3 pt-1 pb-3">
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                {discountAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-slate-700">
+                      <span>{isRtl ? 'الإجمالي قبل الخصم' : 'Before Discount'}</span>
+                      <span className="font-mono font-semibold">{c} {grossTotal.toFixed(settings.decimalPoints ?? 2)}</span>
+                    </div>
+                    <div className="flex justify-between text-red-700">
+                      <span>{isRtl ? 'الخصم' : 'Discount'}</span>
+                      <span className="font-mono font-semibold">−{c} {discountAmount.toFixed(2)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between text-slate-600">
                   <span>{isRtl ? 'المجموع الفرعي' : 'Subtotal'}</span>
                   <span className="font-mono font-semibold">{c} {subtotal.toFixed(settings.decimalPoints ?? 2)}</span>
                 </div>
-                {discountAmount > 0 && (
-                  <div className="flex justify-between text-red-700">
-                    <span>{isRtl ? 'الخصم' : 'Discount'}</span>
-                    <span className="font-mono font-semibold">−{c} {discountAmount.toFixed(2)}</span>
-                  </div>
-                )}
                 <div className="flex justify-between text-slate-600">
                   <span>{isRtl ? 'ضريبة القيمة المضافة' : 'VAT'}</span>
                   <span className="font-mono font-semibold">{c} {taxAmount.toFixed(2)}</span>
@@ -3979,66 +4331,77 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
       {isTenderModalOpen && isRpos && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby="tender-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !isSubmitting) {
+              setIsTenderModalOpen(false);
+            }
+          }}
         >
           <div
-            className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            className="flex max-h-[88dvh] w-full max-w-[420px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
             onClick={(event) => {
               if (!(event.target instanceof Element) || !event.target.closest('[data-customer-picker]')) {
                 setIsCustomerPickerOpen(false);
               }
             }}
           >
-            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-3 py-2 sm:px-4">
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2">
               <div className="flex min-w-0 items-center gap-2">
-                <h2 id="tender-modal-title" className="shrink-0 text-sm font-bold text-slate-900">
+                <h2 id="tender-modal-title" className="shrink-0 text-xs font-bold uppercase tracking-wide text-slate-900">
                   {isRtl ? 'تسوية الدفع' : 'Settle Tender'}
                 </h2>
-                <p className="min-w-0 truncate text-xs text-slate-500">
+                <span className="min-w-0 truncate rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
                   {activeTab.label} · {cart.length} {isRtl ? 'أصناف' : 'lines'}
-                </p>
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setIsTenderModalOpen(false)}
-                className="shrink-0 rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-900"
+                className="shrink-0 rounded-md p-1 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-900"
                 aria-label={isRtl ? 'إغلاق نافذة الدفع' : 'Close tender window'}
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             </header>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-3.5">
               {feedback?.type === 'error' && (
-                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-800">
+                <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-800">
                   {feedback.text}
                 </div>
               )}
 
-              {/* Amount Due Summary Hero */}
-              <div className="rounded-xl border border-blue-200/80 bg-gradient-to-br from-blue-50 to-slate-50 p-3.5">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+              {/* Compact Amount Due Bar */}
+              <div className="rounded-lg border border-blue-200/80 bg-gradient-to-br from-blue-50/90 to-slate-50 px-3 py-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
                     {isRtl ? 'الإجمالي المستحق' : 'Amount Due'}
                   </span>
-                  <strong className="font-mono text-2xl font-extrabold tabular-nums text-blue-800">
+                  <strong className="font-mono text-lg font-extrabold tabular-nums text-blue-800">
                     {c} {total.toFixed(2)}
                   </strong>
                 </div>
-                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-blue-200/60 pt-2 text-[11px] text-slate-600">
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-blue-200/50 pt-1 text-[10px] text-slate-600">
+                  {discountAmount > 0 && (
+                    <>
+                      <span>
+                        {isRtl ? 'قبل الخصم' : 'Before Disc'}:{' '}
+                        <strong className="font-mono text-slate-800">{c} {grossTotal.toFixed(settings.decimalPoints ?? 2)}</strong>
+                      </span>
+                      <span className="text-red-700">
+                        {isRtl ? 'الخصم' : 'Disc'}:{' '}
+                        <strong className="font-mono">−{c} {discountAmount.toFixed(2)}</strong>
+                      </span>
+                    </>
+                  )}
                   <span>
-                    {isRtl ? 'المجموع الفرعي' : 'Subtotal'}:{' '}
+                    {isRtl ? 'الفرعي' : 'Subtotal'}:{' '}
                     <strong className="font-mono text-slate-800">{c} {subtotal.toFixed(settings.decimalPoints ?? 2)}</strong>
                   </span>
-                  {discountAmount > 0 && (
-                    <span className="text-red-700">
-                      {isRtl ? 'الخصم' : 'Discount'}:{' '}
-                      <strong className="font-mono">−{c} {discountAmount.toFixed(2)}</strong>
-                    </span>
-                  )}
                   <span>
                     {isRtl ? 'الضريبة' : 'VAT'}:{' '}
                     <strong className="font-mono text-slate-800">{c} {taxAmount.toFixed(2)}</strong>
@@ -4046,9 +4409,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* Customer & Discount */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1.3fr_0.9fr]">
                 <div className="min-w-0">
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
                     {isRtl ? 'العميل' : 'Customer'}
                   </label>
                   <div className="relative" data-customer-picker>
@@ -4074,13 +4438,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         setIsCustomerPickerOpen(true);
                       }}
                       placeholder={isRtl ? 'بحث عن عميل' : 'Search customers'}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                      className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-200"
                     />
                     {isCustomerPickerOpen && (
                       <div
                         id="customer-options"
                         role="listbox"
-                        className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl"
+                        className="absolute z-30 mt-1 max-h-48 w-full overflow-y-auto rounded-md border border-slate-200 bg-white p-1 shadow-xl"
                       >
                         {showDefaultCustomerOption && (
                           <button
@@ -4093,7 +4457,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                               setCustomerSearch('');
                               setIsCustomerPickerOpen(false);
                             }}
-                            className="w-full rounded-md px-3 py-2 text-left text-sm text-slate-800 hover:bg-blue-50"
+                            className="w-full rounded px-2.5 py-1.5 text-left text-xs text-slate-800 hover:bg-blue-50"
                           >
                             {defaultCustomerName}
                           </button>
@@ -4110,18 +4474,18 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                               setCustomerSearch('');
                               setIsCustomerPickerOpen(false);
                             }}
-                            className="flex w-full flex-col items-start rounded-md px-3 py-2 text-left text-sm text-slate-800 hover:bg-blue-50"
+                            className="flex w-full flex-col items-start rounded px-2.5 py-1.5 text-left text-xs text-slate-800 hover:bg-blue-50"
                           >
-                            <span>{cust.name}</span>
+                            <span className="font-medium">{cust.name}</span>
                             {(cust.nameAr || cust.phone) && (
-                              <span className="text-xs text-slate-500">
+                              <span className="text-[10px] text-slate-500">
                                 {[cust.nameAr, cust.phone].filter(Boolean).join(' · ')}
                               </span>
                             )}
                           </button>
                         ))}
                         {matchingCustomers.length === 0 && !showDefaultCustomerOption && (
-                          <p className="px-3 py-2 text-sm text-slate-500">
+                          <p className="px-2.5 py-1.5 text-xs text-slate-500">
                             {isRtl ? 'لا يوجد عملاء مطابقون' : 'No matching customers'}
                           </p>
                         )}
@@ -4131,10 +4495,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 </div>
 
                 <div className="min-w-0">
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    {isRtl ? 'خصم الفاتورة' : 'Invoice Discount'}
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    {isRtl ? 'الخصم' : 'Discount'}
                   </label>
-                  <div className="flex">
+                  <div className="flex h-8">
                     <input
                       type="number"
                       min={0}
@@ -4144,12 +4508,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       onClick={(event) => event.currentTarget.select()}
                       onChange={(e) => setDiscountValue(e.target.value)}
                       placeholder="0.00"
-                      className={`w-full min-w-0 border border-slate-300 bg-white px-2 py-2.5 text-xs font-mono text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none ${isRtl ? 'rounded-r-lg border-l-0' : 'rounded-l-lg border-r-0'}`}
+                      className={`h-full w-full min-w-0 border border-slate-300 bg-white px-2 text-right text-xs font-mono text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none ${isRtl ? 'rounded-r-md border-l-0' : 'rounded-l-md border-r-0'}`}
                     />
                     <button
                       type="button"
                       onClick={() => setDiscountType((prev) => (prev === 'fixed' ? 'percent' : 'fixed'))}
-                      className={`shrink-0 border border-slate-300 bg-slate-100 px-3 py-2.5 text-xs font-mono font-bold text-slate-700 hover:bg-slate-200 ${isRtl ? 'rounded-l-lg border-r-0' : 'rounded-r-lg border-l-0'}`}
+                      className={`h-full shrink-0 border border-slate-300 bg-slate-100 px-2.5 text-xs font-mono font-bold text-slate-700 hover:bg-slate-200 ${isRtl ? 'rounded-l-md border-r-0' : 'rounded-r-md border-l-0'}`}
                       title="Toggle currency or percentage discount"
                     >
                       {discountType === 'fixed' ? c : '%'}
@@ -4158,11 +4522,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 </div>
               </div>
 
+              {/* Payment Method */}
               <div>
-                <label className="mb-2 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-[11px] font-semibold text-slate-700">
                   {isRtl ? 'طريقة الدفع' : 'Payment Method'}
                 </label>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-3 gap-1.5">
                   {paymentMethods.map((method) => {
                     const selected = paymentMethod === method;
                     return (
@@ -4170,14 +4535,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         key={method}
                         type="button"
                         onClick={() => handlePaymentMethodSelection(method)}
-                        className={`flex items-center justify-center gap-2 rounded-lg border px-2 py-3 text-sm font-bold transition-colors ${
+                        className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-xs font-bold transition-colors ${
                           selected
-                            ? 'border-blue-700 bg-blue-700 text-white'
+                            ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
                             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
-                        {method === 'Cash' ? <Banknote className="h-4 w-4" /> : <CreditCard className="h-4 w-4" />}
-                        {paymentMethodLabel(method)}
+                        {method === 'Cash' ? <Banknote className="h-3.5 w-3.5 shrink-0" /> : <CreditCard className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="truncate">{paymentMethodLabel(method)}</span>
                       </button>
                     );
                   })}
@@ -4185,24 +4550,44 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               </div>
 
               {paymentMethod === 'Cash' && (
-                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">
-                      {isRtl ? 'المبلغ النقدي المستلم' : 'Cash Received'}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={cashTendered}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onClick={(event) => event.currentTarget.select()}
-                      onChange={(e) => setCashTendered(e.target.value, true)}
-                      placeholder={total.toFixed(2)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-right text-base font-mono font-bold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none"
-                    />
+                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        {isRtl ? 'المبلغ المستلم' : 'Cash Received'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={cashTendered}
+                        onFocus={(event) => event.currentTarget.select()}
+                        onClick={(event) => event.currentTarget.select()}
+                        onChange={(e) => setCashTendered(e.target.value, true)}
+                        placeholder={total.toFixed(2)}
+                        className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-right font-mono text-sm font-bold tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="mb-1 block text-[11px] font-semibold text-slate-700">
+                        {cashTendered !== '' && tenderedNum < total
+                          ? (isRtl ? 'المبلغ الناقص' : 'Amount Short')
+                          : (isRtl ? 'الباقي للعميل' : 'Change Due')}
+                      </span>
+                      <div
+                        className={`flex h-8 items-center justify-end rounded-md border px-2.5 font-mono text-sm font-bold tabular-nums ${
+                          cashTendered !== '' && tenderedNum < total
+                            ? 'border-red-200 bg-red-50 text-red-600'
+                            : 'border-emerald-200 bg-emerald-50/70 text-emerald-700'
+                        }`}
+                      >
+                        {cashTendered !== '' && tenderedNum < total
+                          ? `${c} ${(total - tenderedNum).toFixed(2)}`
+                          : `${c} ${changeDue.toFixed(2)}`}
+                      </div>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-5 gap-1.5">
+                  <div className="grid grid-cols-5 gap-1">
                     {[
                       { label: isRtl ? 'بالضبط' : 'Exact', value: total },
                       { label: '10', value: 10 },
@@ -4214,25 +4599,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         key={preset.label}
                         type="button"
                         onClick={() => setCashTendered(preset.value.toFixed(2))}
-                        className="rounded border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 hover:border-blue-500 hover:text-blue-700"
+                        className="rounded border border-slate-200 bg-white py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700"
                       >
                         {preset.label === (isRtl ? 'بالضبط' : 'Exact') ? preset.label : `${c}${preset.label}`}
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-sm">
-                    <span className="font-medium text-slate-600">{isRtl ? 'الباقي' : 'Change Due'}</span>
-                    <strong className={`font-mono ${cashTendered !== '' && tenderedNum < total ? 'text-red-600' : 'text-emerald-700'}`}>
-                      {cashTendered !== '' && tenderedNum < total
-                        ? `${isRtl ? 'ناقص' : 'Short'} ${c} ${(total - tenderedNum).toFixed(2)}`
-                        : `${c} ${changeDue.toFixed(2)}`}
-                    </strong>
-                  </div>
                 </div>
               )}
 
               {paymentMethod === 'Split' && (
-                <section className="space-y-2">
+                <section className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5">
                   <div className="grid grid-cols-2 gap-2">
                     <label className="text-[11px] font-semibold text-slate-700">
                       {isRtl ? 'المبلغ النقدي' : 'Cash Amount'}
@@ -4245,7 +4622,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         onClick={(event) => event.currentTarget.select()}
                         onChange={(event) => setCashTendered(event.target.value, true)}
                         placeholder="0.00"
-                        className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-right text-sm font-mono font-bold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none"
+                        className="mt-1 h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-right font-mono text-xs font-bold tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
                       />
                     </label>
                     <label className="text-[11px] font-semibold text-slate-700">
@@ -4259,11 +4636,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         onClick={(event) => event.currentTarget.select()}
                         onChange={(event) => setCardTendered(event.target.value)}
                         placeholder="0.00"
-                        className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-right text-sm font-mono font-bold text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none"
+                        className="mt-1 h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-right font-mono text-xs font-bold tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
                       />
                     </label>
                   </div>
-                  <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-xs">
+                  <div className="flex items-center justify-between border-t border-slate-200 pt-1.5 text-[11px]">
                     <span className="font-medium text-slate-600">
                       {isRtl ? 'المتبقي' : 'Remaining'}
                     </span>
@@ -4277,12 +4654,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               )}
             </div>
 
-            <footer className="grid shrink-0 grid-cols-3 gap-2.5 border-t border-slate-200 bg-slate-50/70 p-4">
+            <footer className="grid shrink-0 grid-cols-3 gap-2 border-t border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
               <button
                 type="button"
                 onClick={() => setIsTenderModalOpen(false)}
                 disabled={isSubmitting}
-                className="col-span-1 rounded-lg border border-slate-300 bg-white px-3 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="col-span-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 {isRtl ? 'رجوع' : 'Back'}
               </button>
@@ -4290,9 +4667,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 type="button"
                 onClick={() => void handleCompleteSale(true)}
                 disabled={!canCompleteSale || isPrintingKot || isPreparingKotPreview || isKotPreviewOpen}
-                className="col-span-2 inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-700 px-3 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                <CheckCircle2 className="h-5 w-5" />
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
                 {isSubmitting
                   ? (isRtl ? 'جارٍ إتمام البيع...' : 'Completing Sale...')
                   : activeTab.editingSaleId
@@ -4346,10 +4723,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             if (event.key === 'Enter') {
               event.preventDefault();
               event.stopPropagation();
-              const chosenFlavor = flavors[Math.min(flavorPickerIndex, flavors.length - 1)] || flavors[0];
+              const chosen = flavors[Math.min(flavorPickerIndex, flavors.length - 1)] || flavors[0];
               const req = flavorPickerRequest;
               setFlavorPickerRequest(null);
-              addToCart(req.product, req.unitId, req.scannedBarcode, chosenFlavor);
+              addToCart(req.product, req.unitId, req.scannedBarcode, chosen.name);
               window.requestAnimationFrame(() => focusBarcodeInput());
             }
           }}
@@ -4384,9 +4761,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <div className="grid max-h-[60vh] grid-cols-2 gap-2.5 overflow-y-auto p-4 sm:grid-cols-3">
               {(flavorPickerRequest.product.flavors || []).map((flavor, idx) => {
                 const isSelected = idx === flavorPickerIndex;
+                const hasCustomPrice =
+                  flavor.price !== null &&
+                  flavor.price !== undefined &&
+                  Number.isFinite(flavor.price);
                 return (
                   <button
-                    key={flavor}
+                    key={flavor.name}
                     ref={(el) => {
                       flavorButtonRefs.current[idx] = el;
                     }}
@@ -4396,16 +4777,25 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                     onClick={() => {
                       const req = flavorPickerRequest;
                       setFlavorPickerRequest(null);
-                      addToCart(req.product, req.unitId, req.scannedBarcode, flavor);
+                      addToCart(req.product, req.unitId, req.scannedBarcode, flavor.name);
                       window.requestAnimationFrame(() => focusBarcodeInput());
                     }}
-                    className={`flex min-h-[52px] items-center justify-center rounded-lg border px-3 py-2.5 text-center text-xs font-bold transition-colors focus:outline-none ${
+                    className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 rounded-lg border px-3 py-2 text-center text-xs font-bold transition-colors focus:outline-none ${
                       isSelected
                         ? 'border-emerald-700 bg-emerald-700 text-white shadow-md ring-2 ring-emerald-300'
                         : 'border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:border-emerald-500 hover:bg-emerald-600 hover:text-white'
                     }`}
                   >
-                    {flavor}
+                    <span>{flavor.name}</span>
+                    {hasCustomPrice && (
+                      <span
+                        className={`font-mono text-[11px] font-semibold tabular-nums ${
+                          isSelected ? 'text-emerald-100' : 'opacity-85'
+                        }`}
+                      >
+                        {c} {(flavor.price as number).toFixed(settings.decimalPoints ?? 2)}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -4839,9 +5229,23 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               </div>
             </div>
             <div className="px-5 py-4">
-              <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
-                <span className="font-medium text-slate-600">{isRtl ? 'الإجمالي' : 'Total'}</span>
-                <strong className="font-mono text-sm text-slate-900">{c} {total.toFixed(2)}</strong>
+              <div className="space-y-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                {discountAmount > 0 && (
+                  <>
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>{isRtl ? 'الإجمالي قبل الخصم' : 'Before Discount'}</span>
+                      <span className="font-mono font-semibold text-slate-800">{c} {grossTotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-red-700">
+                      <span>{isRtl ? 'الخصم' : 'Discount'}</span>
+                      <span className="font-mono font-semibold">−{c} {discountAmount.toFixed(2)}</span>
+                    </div>
+                  </>
+                )}
+                <div className={`flex items-center justify-between ${discountAmount > 0 ? 'border-t border-slate-200 pt-1.5' : ''}`}>
+                  <span className="font-medium text-slate-600">{isRtl ? 'الإجمالي' : 'Total'}</span>
+                  <strong className="font-mono text-sm text-slate-900">{c} {total.toFixed(2)}</strong>
+                </div>
               </div>
               <p className="mt-3 text-center text-[11px] text-slate-500">
                 {isRtl ? 'اضغط Enter للتأكيد أو Esc للإلغاء.' : 'Press Enter to confirm or Esc to cancel.'}

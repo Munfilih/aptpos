@@ -28,6 +28,7 @@ import type { PrintDocumentData, PrintTemplateJob } from '../printTemplates/type
 import { useLanguage } from '../i18n/LanguageContext';
 import { AppDateInput } from './AppDateInput';
 import { resolveDateBounds, toLocalDateKey, type DateFilter } from '../utils/dateFilters';
+import { matchesSearchTerms, tokenizeSearchTerms as tokenizeProductSearch } from '../utils/searchTerms';
 import { VendorsView } from './VendorsView';
 
 interface PurchasesViewProps {
@@ -190,13 +191,6 @@ const findProductBarcodeMatch = (
   }
   return undefined;
 };
-
-const tokenizeProductSearch = (value: string): string[] =>
-  value
-    .normalize('NFKD')
-    .toLowerCase()
-    .replace(/\p{M}/gu, '')
-    .match(/[\p{L}\p{N}]+/gu) ?? [];
 
 const getPurchaseUnit = (product: Product | undefined, unitId: string) => {
   const selectedUnit = product?.multiUnits?.find((unit) => unit.id === unitId);
@@ -1010,9 +1004,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           ...tokenizeProductSearch(product.sku),
           ...tokenizeProductSearch(product.barcode),
         ];
-        if (!queryTokens.every((queryToken) =>
-          searchableTokens.some((token) => token.includes(queryToken))
-        )) {
+        if (!matchesSearchTerms(row.productSearch, searchableTokens)) {
           return null;
         }
 

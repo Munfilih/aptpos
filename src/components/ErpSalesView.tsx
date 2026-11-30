@@ -1,51 +1,42 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { AlertCircle, FileText, Loader2, Plus, Printer, Save, Search, Trash2, X } from 'lucide-react';
 import type { Customer, Product, Sale, StoreSettings } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { calculateSalesTax } from '../utils/salesTax';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
+import { matchesSearchTerms } from '../utils/searchTerms';
+import { getPrintDocumentFormat } from '../printTemplates/catalog';
+import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
 import { AppDateInput } from './AppDateInput';
+import { CustomerFormModal } from './CustomerFormModal';
+import {
+  createEmptyErpRow,
+  type ErpSaleRow,
+  type ErpTicketTab,
+} from '../utils/erpTickets';
+import {
+  CUSTOMER_DISPLAY_CHANNEL,
+  type CustomerDisplayMessage,
+} from '../utils/customerDisplay';
 
 interface ErpSalesViewProps {
   products: Product[];
   customers: Customer[];
+  sales: Sale[];
   settings: StoreSettings;
+  ticket: ErpTicketTab;
+  onUpdateTicket: (updater: (current: ErpTicketTab) => ErpTicketTab) => void;
+  onClearTicket: () => void;
+  onCompleteTicket: () => void;
+  onLoadDraft?: (draft: Sale) => void;
+  onDeleteDraft?: (saleId: number) => Promise<void>;
   onSaleCompleted: (sale: Sale, queuedOffline: boolean) => void;
   onInvoiceTypeChange?: (type: 'B2B' | 'B2C') => void;
-}
-
-interface ErpSaleRow {
-  id: number;
-  productId: number | null;
-  barcode: string;
-  productSearch: string;
-  unitId: string;
-  quantity: string;
-  unitPrice: string;
-  remark: string;
+  onCustomerCreated?: (customer: Customer) => void;
 }
 
 type GridField = 'barcode' | 'productSearch' | 'quantity' | 'unitPrice';
-
-const getTodayDate = () => {
-  const date = new Date();
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0'),
-  ].join('-');
-};
-
-const createEmptyRow = (id: number): ErpSaleRow => ({
-  id,
-  productId: null,
-  barcode: '',
-  productSearch: '',
-  unitId: '',
-  quantity: '1',
-  unitPrice: '',
-  remark: '',
-});
 
 const getProductForBarcode = (products: Product[], barcode: string) => {
   const query = barcode.trim().toLocaleLowerCase();
@@ -75,30 +66,94 @@ const getProductForBarcode = (products: Product[], barcode: string) => {
 export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   products,
   customers,
+  sales,
   settings,
+  ticket,
+  onUpdateTicket,
+  onClearTicket,
+  onCompleteTicket,
+  onLoadDraft,
+  onDeleteDraft,
   onSaleCompleted,
   onInvoiceTypeChange,
+  onCustomerCreated,
 }) => {
   const { isRtl } = useLanguage();
   const currency = settings.currencySymbol || 'SAR';
   const decimalPlaces = settings.decimalPoints ?? 2;
-  const [customerId, setCustomerId] = useState<number | null>(null);
+
+  const {
+    customerId,
+    invoiceDate,
+    paymentMethod,
+    discountType,
+    discountValue,
+    cashTendered,
+    notes,
+    rows,
+    nextRowId,
+  } = ticket;
+
+  const setCustomerId = (nextCustomerId: number | null) => {
+    onUpdateTicket((current) => ({ ...current, customerId: nextCustomerId }));
+  };
+  const setInvoiceDate = (nextDate: string) => {
+    onUpdateTicket((current) => ({ ...current, invoiceDate: nextDate }));
+  };
+  const setPaymentMethod = (nextMethod: 'Cash' | 'Card' | 'Credit') => {
+    onUpdateTicket((current) => ({ ...current, paymentMethod: nextMethod }));
+  };
+  const setDiscountType = (nextType: 'fixed' | 'percent') => {
+    onUpdateTicket((current) => ({ ...current, discountType: nextType }));
+  };
+  const setDiscountValue = (nextValue: string) => {
+    onUpdateTicket((current) => ({ ...current, discountValue: nextValue }));
+  };
+  const setCashTendered = (nextCash: string) => {
+    onUpdateTicket((current) => ({ ...current, cashTendered: nextCash }));
+  };
+  const setNotes = (nextNotes: string) => {
+    onUpdateTicket((current) => ({ ...current, notes: nextNotes }));
+  };
+  const setRows = (updater: (currentRows: ErpSaleRow[]) => ErpSaleRow[]) => {
+    onUpdateTicket((current) => ({ ...current, rows: updater(current.rows) }));
+  };
+
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerSearchOpen, setCustomerSearchOpen] = useState(false);
-  const [invoiceDate, setInvoiceDate] = useState(getTodayDate);
-  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Card' | 'Credit'>('Cash');
-  const [discountType, setDiscountType] = useState<'fixed' | 'percent'>('fixed');
-  const [discountValue, setDiscountValue] = useState('0');
-  const [cashTendered, setCashTendered] = useState('');
-  const [notes, setNotes] = useState('');
-  const [rows, setRows] = useState<ErpSaleRow[]>([createEmptyRow(1)]);
-  const [nextRowId, setNextRowId] = useState(2);
+  const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [productSearchOpenRowId, setProductSearchOpenRowId] = useState<number | null>(null);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingAsDraft, setSavingAsDraft] = useState(false);
+  const [draftsModalOpen, setDraftsModalOpen] = useState(false);
+  const [draftsSearch, setDraftsSearch] = useState('');
+  const [printingDraftId, setPrintingDraftId] = useState<number | null>(null);
+  const [deletingDraftId, setDeletingDraftId] = useState<number | null>(null);
+
+  const draftSales = useMemo(
+    () =>
+      sales
+        .filter((sale) => sale.status === 'DRAFT' && sale.appScreenMode !== 'flyerp')
+        .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
+    [sales]
+  );
+
+  const filteredDraftSales = useMemo(() => {
+    const query = draftsSearch.trim();
+    if (!query) return draftSales;
+    return draftSales.filter((draft) =>
+      matchesSearchTerms(query, [
+        draft.receiptNumber,
+        draft.customerName,
+        ...draft.items.flatMap((item) => [item.productName, item.nameAr, item.description]),
+      ])
+    );
+  }, [draftSales, draftsSearch]);
 
   const formRef = useRef<HTMLFormElement | null>(null);
+  const submitInvoiceRef = useRef<((asDraft: boolean) => Promise<void>) | null>(null);
   const cellRefs = useRef(new Map<number, Partial<Record<GridField, HTMLInputElement>>>());
 
   const setCellRef = (rowId: number, field: GridField, el: HTMLInputElement | null) => {
@@ -119,19 +174,31 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   };
 
   useEffect(() => {
-    if (shouldAutoFocusForDesktop()) focusCell(1, 'productSearch', false);
-  }, []);
+    setCustomerSearch('');
+    setCustomerSearchOpen(false);
+    setProductSearchOpenRowId(null);
+    setError(null);
+    if (!shouldAutoFocusForDesktop()) return;
+    const targetRow = rows.find((row) => row.productId === null) || rows[rows.length - 1];
+    if (targetRow) focusCell(targetRow.id, 'productSearch', false);
+  }, [ticket.id]);
 
   useEffect(() => {
+    if (customerModalOpen || draftsModalOpen) return;
     const handleSaveShortcut = (event: KeyboardEvent) => {
-      if (event.altKey && event.key.toLowerCase() === 's') {
+      if (!event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 's') {
         event.preventDefault();
-        formRef.current?.requestSubmit();
+        void submitInvoiceRef.current?.(false);
+      } else if (key === 'd') {
+        event.preventDefault();
+        void submitInvoiceRef.current?.(true);
       }
     };
     window.addEventListener('keydown', handleSaveShortcut);
     return () => window.removeEventListener('keydown', handleSaveShortcut);
-  }, []);
+  }, [customerModalOpen, draftsModalOpen]);
 
   const customer = customers.find((entry) => entry.id === customerId);
   useEffect(() => {
@@ -140,6 +207,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   }, [customer, onInvoiceTypeChange]);
 
   useEffect(() => {
+    if (customerModalOpen || draftsModalOpen) return;
     const handleGlobalType = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key.length !== 1 || event.key === ' ') return;
@@ -176,7 +244,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     };
     window.addEventListener('keydown', handleGlobalType);
     return () => window.removeEventListener('keydown', handleGlobalType);
-  }, [rows]);
+  }, [customerModalOpen, draftsModalOpen, rows]);
   const filteredCustomers = useMemo(() => {
     const query = customerSearch.trim().toLocaleLowerCase();
     if (!query) return customers.slice(0, 30);
@@ -265,6 +333,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       return sum + (Number.isFinite(qty) && qty > 0 ? qty : 0);
     }, 0);
     return {
+      grossTotal: Number(grossTotal.toFixed(2)),
       subtotal: tax.subtotal,
       discountAmount,
       tax: tax.taxAmount,
@@ -283,8 +352,11 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
 
   const addRow = (focusField: GridField = 'productSearch') => {
     const newId = nextRowId;
-    setRows((current) => [...current, createEmptyRow(newId)]);
-    setNextRowId((current) => current + 1);
+    onUpdateTicket((current) => ({
+      ...current,
+      rows: [...current.rows, createEmptyErpRow(current.nextRowId)],
+      nextRowId: current.nextRowId + 1,
+    }));
     focusCell(newId, focusField, false);
   };
 
@@ -310,62 +382,80 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   };
 
   const clearDraft = () => {
-    const newId = nextRowId;
-    setCustomerId(null);
     setCustomerSearch('');
     setCustomerSearchOpen(false);
-    setInvoiceDate(getTodayDate());
-    setPaymentMethod('Cash');
-    setDiscountType('fixed');
-    setDiscountValue('0');
-    setCashTendered('');
-    setNotes('');
-    setRows([createEmptyRow(newId)]);
-    setNextRowId((current) => current + 1);
+    setProductSearchOpenRowId(null);
     setError(null);
-    focusCell(newId, 'productSearch', false);
+    onClearTicket();
+    focusCell(1, 'productSearch', false);
   };
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submitInvoice = async (asDraft: boolean) => {
+    if (saving) return;
     setError(null);
-    if (!rows.length || rows.some((row) => !row.productId)) {
-      setError(isRtl ? 'اختر صنفاً لكل سطر أو احذف السطر الفارغ.' : 'Select a product for every line or remove the empty line.');
+    const hasIncompleteRow = rows.some(
+      (row) => row.productId === null && (row.barcode.trim() !== '' || row.productSearch.trim() !== '')
+    );
+    if (hasIncompleteRow) {
+      setError(
+        isRtl
+          ? 'اختر صنفاً لكل سطر أو احذف السطر غير المكتمل.'
+          : 'Select a product for every line or remove the incomplete line.'
+      );
+      return;
+    }
+    const billableRows = rows.filter((row) => row.productId !== null);
+    if (billableRows.length === 0) {
+      setError(
+        isRtl
+          ? 'أضف صنفاً واحداً على الأقل للفاتورة.'
+          : 'Add at least one product line to the invoice.'
+      );
       return;
     }
     if (paymentMethod === 'Credit' && !customer) {
       setError(isRtl ? 'اختر عميلاً للفاتورة الآجلة.' : 'Select a customer for a credit invoice.');
       return;
     }
-    if (rows.some((row) =>
-      !Number.isFinite(Number(row.quantity)) ||
-      Number(row.quantity) <= 0 ||
-      !Number.isFinite(Number(row.unitPrice)) ||
-      Number(row.unitPrice) < 0
-    )) {
+    if (
+      billableRows.some(
+        (row) =>
+          !Number.isFinite(Number(row.quantity)) ||
+          Number(row.quantity) <= 0 ||
+          !Number.isFinite(Number(row.unitPrice)) ||
+          Number(row.unitPrice) < 0
+      )
+    ) {
       setError(isRtl ? 'تحقق من الكمية والسعر لكل صنف.' : 'Check the quantity and rate for each product.');
       return;
     }
 
     setSaving(true);
+    setSavingAsDraft(asDraft);
     try {
-      const response = await fetch('/api/sales', {
-        method: 'POST',
+      const endpoint = ticket.editingSaleId
+        ? `/api/sales/${ticket.editingSaleId}/invoice`
+        : '/api/sales';
+      const method = ticket.editingSaleId ? 'PUT' : 'POST';
+      const response = await fetch(endpoint, {
+        method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           appScreenMode: 'erp',
+          status: asDraft ? 'DRAFT' : 'COMPLETED',
           customerId: customer ? customer.id : null,
           customerName: customer?.name || settings.defaultCustomer,
           ...(settings.allowInvoiceDateEdit ? { invoiceDate } : {}),
           discountType,
           discountValue: Math.max(0, Number(discountValue) || 0),
           paymentMethod,
-          amountTendered: paymentMethod === 'Credit'
-            ? 0
-            : paymentMethod === 'Cash'
-              ? Math.max(totals.total, Number(cashTendered || totals.total))
-              : totals.total,
-          items: rows.map((row) => ({
+          amountTendered:
+            paymentMethod === 'Credit'
+              ? 0
+              : paymentMethod === 'Cash'
+                ? Math.max(totals.total, Number(cashTendered || totals.total))
+                : totals.total,
+          items: billableRows.map((row) => ({
             productId: row.productId,
             quantity: Number(row.quantity),
             ...(row.unitId ? { unitId: row.unitId } : {}),
@@ -395,8 +485,32 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
         throw new Error('The sales service returned an invalid invoice.');
       }
       const result = payload as { sale: Sale; queuedOfflinePrint?: boolean };
+      if (result.sale.status !== 'DRAFT') {
+        try {
+          const completedChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+          completedChannel.postMessage({
+            type: 'sale-completed',
+            notice: {
+              invoiceNumber: result.sale.receiptNumber,
+              total: result.sale.total,
+              currencySymbol: settings.currencySymbol || 'SAR',
+              change: result.sale.changeDue ?? 0,
+              tendered: result.sale.amountTendered ?? result.sale.total,
+              paymentMethod: result.sale.paymentMethod || paymentMethod,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            },
+          } satisfies CustomerDisplayMessage);
+          completedChannel.close();
+        } catch {
+          // BroadcastChannel optional failure safety
+        }
+      }
       onSaleCompleted(result.sale, result.queuedOfflinePrint === true);
-      clearDraft();
+      onCompleteTicket();
+      setCustomerSearch('');
+      setCustomerSearchOpen(false);
+      setProductSearchOpenRowId(null);
+      setError(null);
     } catch (submitError) {
       setError(
         submitError instanceof Error
@@ -405,6 +519,47 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       );
     } finally {
       setSaving(false);
+      setSavingAsDraft(false);
+    }
+  };
+  submitInvoiceRef.current = submitInvoice;
+
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitInvoice(false);
+  };
+
+  const handlePrintDraft = async (draft: Sale) => {
+    setPrintingDraftId(draft.id);
+    setError(null);
+    try {
+      const salesFormat = getPrintDocumentFormat(
+        settings,
+        'sales-invoice',
+        settings.paperWidth || '80mm'
+      );
+      const salesTemplateId =
+        settings.printDocumentProfiles?.['sales-invoice']?.[salesFormat]?.templateId;
+      const job = await createVoucherTemplateJob(
+        'sales-invoice',
+        draft.id,
+        settings,
+        salesFormat,
+        isRtl,
+        undefined,
+        salesTemplateId
+      );
+      await printTemplateJob({ ...job, silent: false });
+    } catch (printErr) {
+      setError(
+        printErr instanceof Error
+          ? printErr.message
+          : isRtl
+            ? 'تعذرت طباعة مسودة المبيعات.'
+            : 'Could not print sales draft.'
+      );
+    } finally {
+      setPrintingDraftId(null);
     }
   };
 
@@ -414,11 +569,23 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5">
           <div className="flex items-center gap-3">
             <div>
-              <h1 className="text-base font-bold text-slate-900">
-                {isRtl ? 'فاتورة مبيعات' : 'Sales Invoice Entry'}
-              </h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-base font-bold text-slate-900">
+                  {isRtl ? 'فاتورة مبيعات' : 'Sales Invoice Entry'}
+                </h1>
+                <span className="inline-flex items-center rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
+                  {isRtl ? `فاتورة #${ticket.tabNumber}` : ticket.label}
+                </span>
+                {ticket.editingReceiptNumber && (
+                  <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
+                    {isRtl ? `مسودة ${ticket.editingReceiptNumber}` : `Draft ${ticket.editingReceiptNumber}`}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500">
-                {isRtl ? 'aptERP · المبيعات · اختصار الحفظ Alt+S' : 'aptERP · Sales · Press Alt+S to save'}
+                {isRtl
+                  ? 'aptERP · المبيعات · حفظ Alt+S · مسودة Alt+D'
+                  : 'aptERP · Sales · Save Alt+S · Draft Alt+D'}
               </p>
             </div>
             <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 sm:inline-flex">
@@ -426,6 +593,19 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDraftsModalOpen(true)}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>{isRtl ? 'المسودات' : 'Drafts'}</span>
+              {draftSales.length > 0 && (
+                <span className="rounded-full bg-amber-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-amber-950">
+                  {draftSales.length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => addRow('productSearch')}
@@ -452,88 +632,102 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
               <label htmlFor="erp-sale-customer" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
                 {isRtl ? 'العميل' : 'Customer'}
               </label>
-              <div className="relative">
-                <Search className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 ${isRtl ? 'right-2.5' : 'left-2.5'}`} />
-                <input
-                  id="erp-sale-customer"
-                  type="text"
-                  autoComplete="off"
-                  value={
-                    customerSearchOpen
-                      ? customerSearch
-                      : customer
-                        ? (isRtl ? customer.nameAr || customer.name : customer.name)
-                        : ''
-                  }
-                  onFocus={() => {
-                    setCustomerSearch('');
-                    setCustomerSearchOpen(true);
-                  }}
-                  onBlur={() => window.setTimeout(() => setCustomerSearchOpen(false), 120)}
-                  onChange={(event) => {
-                    setCustomerId(null);
-                    setCustomerSearch(event.target.value);
-                    setCustomerSearchOpen(true);
-                  }}
-                  placeholder={isRtl ? 'عميل نقدي أو ابحث بالاسم / الهاتف...' : 'Walk-in customer or search name / phone...'}
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-expanded={customerSearchOpen}
-                  className={`w-full rounded border border-slate-200 bg-white py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none ${isRtl ? 'pr-8 pl-7' : 'pl-8 pr-7'}`}
-                />
-                {customerId !== null && (
-                  <button
-                    type="button"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => {
-                      setCustomerId(null);
+              <div className="flex items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <Search className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 ${isRtl ? 'right-2.5' : 'left-2.5'}`} />
+                  <input
+                    id="erp-sale-customer"
+                    type="text"
+                    autoComplete="off"
+                    value={
+                      customerSearchOpen
+                        ? customerSearch
+                        : customer
+                          ? (isRtl ? customer.nameAr || customer.name : customer.name)
+                          : ''
+                    }
+                    onFocus={() => {
                       setCustomerSearch('');
+                      setCustomerSearchOpen(true);
                     }}
-                    aria-label={isRtl ? 'مسح العميل' : 'Clear customer'}
-                    className={`absolute top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 ${isRtl ? 'left-2' : 'right-2'}`}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-              {customerSearchOpen && (
-                <div className="absolute inset-x-0 top-full z-30 mt-0.5 max-h-56 overflow-y-auto rounded border border-slate-200 bg-white shadow-lg">
-                  <button
-                    type="button"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => {
+                    onBlur={() => window.setTimeout(() => setCustomerSearchOpen(false), 120)}
+                    onChange={(event) => {
                       setCustomerId(null);
-                      setCustomerSearch('');
-                      setCustomerSearchOpen(false);
+                      setCustomerSearch(event.target.value);
+                      setCustomerSearchOpen(true);
                     }}
-                    className="block w-full border-b border-slate-100 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50"
-                  >
-                    {isRtl ? 'عميل نقدي (بدون حساب)' : 'Walk-in Customer (no account)'}
-                  </button>
-                  {filteredCustomers.length ? filteredCustomers.map((entry) => (
+                    placeholder={isRtl ? 'عميل نقدي أو ابحث بالاسم / الهاتف...' : 'Walk-in customer or search name / phone...'}
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded={customerSearchOpen}
+                    className={`w-full rounded border border-slate-200 bg-white py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none ${isRtl ? 'pr-8 pl-7' : 'pl-8 pr-7'}`}
+                  />
+                  {customerId !== null && (
                     <button
-                      key={entry.id}
                       type="button"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => {
-                        setCustomerId(entry.id);
+                        setCustomerId(null);
                         setCustomerSearch('');
-                        setCustomerSearchOpen(false);
                       }}
-                      className="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-left text-xs last:border-0 hover:bg-blue-50"
+                      aria-label={isRtl ? 'مسح العميل' : 'Clear customer'}
+                      className={`absolute top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 ${isRtl ? 'left-2' : 'right-2'}`}
                     >
-                      <span className="truncate font-medium text-slate-900">
-                        {isRtl ? entry.nameAr || entry.name : entry.name}
-                      </span>
-                      {entry.phone && <span className="shrink-0 font-mono text-[10px] text-slate-500">{entry.phone}</span>}
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  )) : (
-                    <div className="px-3 py-2 text-xs text-slate-500">
-                      {isRtl ? 'لا يوجد عميل مطابق' : 'No matching customers'}
+                  )}
+                  {customerSearchOpen && (
+                    <div className="absolute inset-x-0 top-full z-30 mt-0.5 max-h-56 overflow-y-auto rounded border border-slate-200 bg-white shadow-lg">
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setCustomerId(null);
+                          setCustomerSearch('');
+                          setCustomerSearchOpen(false);
+                        }}
+                        className="block w-full border-b border-slate-100 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50"
+                      >
+                        {isRtl ? 'عميل نقدي (بدون حساب)' : 'Walk-in Customer (no account)'}
+                      </button>
+                      {filteredCustomers.length ? filteredCustomers.map((entry) => (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            setCustomerId(entry.id);
+                            setCustomerSearch('');
+                            setCustomerSearchOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-left text-xs last:border-0 hover:bg-blue-50"
+                        >
+                          <span className="truncate font-medium text-slate-900">
+                            {isRtl ? entry.nameAr || entry.name : entry.name}
+                          </span>
+                          {entry.phone && <span className="shrink-0 font-mono text-[10px] text-slate-500">{entry.phone}</span>}
+                        </button>
+                      )) : (
+                        <div className="px-3 py-2 text-xs text-slate-500">
+                          {isRtl ? 'لا يوجد عميل مطابق' : 'No matching customers'}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerSearchOpen(false);
+                    setCustomerModalOpen(true);
+                  }}
+                  title={isRtl ? 'إضافة عميل جديد' : 'Add new customer'}
+                  aria-label={isRtl ? 'إضافة عميل جديد' : 'Add new customer'}
+                  className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded border border-slate-200 bg-white text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             <div>
@@ -596,15 +790,17 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                   const detail = rowDetails[index];
                   const product = detail.product;
                   const selectedUnit = product?.multiUnits?.find((unit) => unit.id === row.unitId);
-                  const query = row.productSearch.trim().toLocaleLowerCase();
+                  const query = row.productSearch.trim();
                   const matchingProducts = query
                     ? products.filter((entry) =>
-                      entry.name.toLocaleLowerCase().includes(query) ||
-                      (entry.nameAr?.toLocaleLowerCase().includes(query) ?? false) ||
-                      entry.sku.toLocaleLowerCase().includes(query) ||
-                      entry.barcode.toLocaleLowerCase().includes(query) ||
-                      entry.category.toLocaleLowerCase().includes(query) ||
-                      (entry.brand?.toLocaleLowerCase().includes(query) ?? false)
+                      matchesSearchTerms(query, [
+                        entry.name,
+                        entry.nameAr,
+                        entry.sku,
+                        entry.barcode,
+                        entry.category,
+                        entry.brand,
+                      ])
                     ).slice(0, 15)
                     : [];
                   const barcodeMatch = getProductForBarcode(products, row.barcode);
@@ -909,6 +1105,26 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             <div className="flex flex-col justify-between gap-2 border-t border-slate-200 pt-2 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
               <table className="w-full border-collapse text-xs">
                 <tbody>
+                  {totals.discountAmount > 0 && (
+                    <>
+                      <tr>
+                        <th scope="row" className={`py-0.5 font-medium text-slate-600 ${isRtl ? 'text-right' : 'text-left'}`}>
+                          {isRtl ? 'الإجمالي قبل الخصم:' : 'Before Discount:'}
+                        </th>
+                        <td className="py-0.5 text-right font-mono font-semibold tabular-nums text-slate-800">
+                          {currency} {totals.grossTotal.toFixed(decimalPlaces)}
+                        </td>
+                      </tr>
+                      <tr>
+                        <th scope="row" className={`py-0.5 font-medium text-slate-500 ${isRtl ? 'text-right' : 'text-left'}`}>
+                          {isRtl ? 'الخصم:' : 'Discount:'}
+                        </th>
+                        <td className="py-0.5 text-right font-mono tabular-nums text-amber-700">
+                          −{currency} {totals.discountAmount.toFixed(decimalPlaces)}
+                        </td>
+                      </tr>
+                    </>
+                  )}
                   <tr>
                     <th scope="row" className={`py-0.5 font-medium text-slate-500 ${isRtl ? 'text-right' : 'text-left'}`}>
                       {isRtl ? 'المجموع الفرعي:' : 'Subtotal:'}
@@ -917,16 +1133,6 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                       {currency} {totals.subtotal.toFixed(decimalPlaces)}
                     </td>
                   </tr>
-                  {totals.discountAmount > 0 && (
-                    <tr>
-                      <th scope="row" className={`py-0.5 font-medium text-slate-500 ${isRtl ? 'text-right' : 'text-left'}`}>
-                        {isRtl ? 'الخصم:' : 'Discount:'}
-                      </th>
-                      <td className="py-0.5 text-right font-mono tabular-nums text-amber-700">
-                        −{currency} {totals.discountAmount.toFixed(decimalPlaces)}
-                      </td>
-                    </tr>
-                  )}
                   <tr>
                     <th scope="row" className={`py-0.5 font-medium text-slate-500 ${isRtl ? 'text-right' : 'text-left'}`}>
                       {isRtl ? 'الضريبة:' : 'Tax:'}
@@ -956,19 +1162,243 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 </tbody>
               </table>
 
-              <button
-                type="submit"
-                disabled={saving || products.length === 0}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Save className="h-4 w-4" />
-                {saving
-                  ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
-                  : (isRtl ? 'حفظ الفاتورة (Alt+S)' : 'Save Invoice (Alt+S)')}
-              </button>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[auto_1fr]">
+                <button
+                  type="button"
+                  disabled={saving || products.length === 0}
+                  onClick={() => void submitInvoice(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 shadow-xs hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-200 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0" />
+                  {saving && savingAsDraft
+                    ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
+                    : ticket.editingSaleId
+                      ? (isRtl ? 'تحديث المسودة' : 'Update Draft')
+                      : (isRtl ? 'حفظ كمسودة' : 'Save as Draft')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || products.length === 0}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4 shrink-0" />
+                  {saving && !savingAsDraft
+                    ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
+                    : ticket.editingSaleId
+                      ? (isRtl ? 'إتمام وحفظ الفاتورة (Alt+S)' : 'Complete Invoice (Alt+S)')
+                      : (isRtl ? 'حفظ الفاتورة (Alt+S)' : 'Save Invoice (Alt+S)')}
+                </button>
+              </div>
             </div>
           </footer>
         </form>
+        {customerModalOpen && (
+          <CustomerFormModal
+            customer={null}
+            onClose={() => setCustomerModalOpen(false)}
+            onSaved={(createdCustomer) => {
+              onCustomerCreated?.(createdCustomer);
+              setCustomerId(createdCustomer.id);
+              setCustomerSearch('');
+              setError(null);
+            }}
+          />
+        )}
+        {draftsModalOpen &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3 sm:p-5"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="erp-drafts-modal-title"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) setDraftsModalOpen(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setDraftsModalOpen(false);
+                }
+              }}
+            >
+              <div
+                dir={isRtl ? 'rtl' : 'ltr'}
+                className="flex max-h-[min(80dvh,620px)] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+              >
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+                  <div>
+                    <h2 id="erp-drafts-modal-title" className="text-sm font-bold text-slate-900">
+                      {isRtl ? 'مسودات المبيعات المحفوظة' : 'Saved Sales Drafts'}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {isRtl
+                        ? 'اطبع المسودة بتصميم الفاتورة أو حمّلها لإتمام البيع.'
+                        : 'Print a Sales Draft in your invoice layout or load it to edit & complete.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDraftsModalOpen(false)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    aria-label={isRtl ? 'إغلاق المسودات' : 'Close drafts'}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+                  <div className="relative">
+                    <Search
+                      className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 ${isRtl ? 'right-2.5' : 'left-2.5'}`}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={draftsSearch}
+                      onChange={(event) => setDraftsSearch(event.target.value)}
+                      placeholder={
+                        isRtl
+                          ? 'ابحث برقم المسودة أو اسم العميل أو الصنف…'
+                          : 'Search by draft number, customer, or item…'
+                      }
+                      className={`w-full rounded-lg border border-slate-200 bg-white py-1.5 text-xs text-slate-900 outline-none focus:border-blue-600 ${isRtl ? 'pr-8 pl-3' : 'pl-8 pr-3'}`}
+                    />
+                  </div>
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-y-auto p-3">
+                  {filteredDraftSales.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center px-4 py-12 text-center">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-700">
+                        <FileText className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <p className="mt-3 text-sm font-semibold text-slate-800">
+                        {draftSales.length === 0
+                          ? (isRtl ? 'لا توجد مسودات محفوظة بعد' : 'No saved drafts yet')
+                          : (isRtl ? 'لم يتم العثور على مسودات مطابقة' : 'No matching drafts found')}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {draftSales.length === 0
+                          ? (isRtl
+                              ? 'استخدم زر "حفظ كمسودة" لحفظ الفاتورة وطباعتها كمسودة مبيعات.'
+                              : 'Use "Save as Draft" to save an invoice and print it with the Sales Draft header.')
+                          : (isRtl ? 'جرّب كلمة بحث أخرى.' : 'Try a different search term.')}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredDraftSales.map((draft) => {
+                        const isLoaded = ticket.editingSaleId === draft.id;
+                        const itemsPreview = draft.items
+                          .map((item) => (isRtl ? item.nameAr || item.productName : item.productName))
+                          .join(', ');
+                        return (
+                          <div
+                            key={draft.id}
+                            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 transition-colors ${
+                              isLoaded
+                                ? 'border-blue-300 bg-blue-50/50'
+                                : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50/70'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-xs font-bold text-slate-900">
+                                  {draft.receiptNumber}
+                                </span>
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  {isRtl ? 'مسودة مبيعات' : 'Sales Draft'}
+                                </span>
+                                {isLoaded && (
+                                  <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                                    {isRtl ? 'محمّلة' : 'Loaded'}
+                                  </span>
+                                )}
+                                <span className="text-[11px] text-slate-500">
+                                  {(draft.invoiceDate || draft.createdAt.slice(0, 10))
+                                    .split('-')
+                                    .reverse()
+                                    .join('/')}
+                                </span>
+                              </div>
+                              <div className="mt-1 truncate text-xs font-semibold text-slate-800">
+                                {draft.customerName}
+                              </div>
+                              <div className="mt-0.5 truncate text-[11px] text-slate-500" title={itemsPreview}>
+                                {draft.items.length}{' '}
+                                {isRtl ? 'أصناف' : draft.items.length === 1 ? 'item' : 'items'}
+                                {itemsPreview ? ` · ${itemsPreview}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span className="font-mono text-xs font-bold tabular-nums text-blue-800">
+                                {currency} {draft.total.toFixed(decimalPlaces)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={printingDraftId === draft.id}
+                                onClick={() => void handlePrintDraft(draft)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800 disabled:opacity-40"
+                                title={isRtl ? 'طباعة مسودة المبيعات' : 'Print Sales Draft'}
+                              >
+                                {printingDraftId === draft.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Printer className="h-3.5 w-3.5" />
+                                )}
+                                <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                              </button>
+                              {onLoadDraft && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onLoadDraft(draft);
+                                    setDraftsModalOpen(false);
+                                  }}
+                                  className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+                                >
+                                  {isRtl ? 'تحميل' : 'Load'}
+                                </button>
+                              )}
+                              {onDeleteDraft && (
+                                <button
+                                  type="button"
+                                  disabled={deletingDraftId === draft.id}
+                                  onClick={async () => {
+                                    setDeletingDraftId(draft.id);
+                                    try {
+                                      await onDeleteDraft(draft.id);
+                                    } catch (deleteErr) {
+                                      setError(
+                                        deleteErr instanceof Error
+                                          ? deleteErr.message
+                                          : isRtl
+                                            ? 'تعذر حذف المسودة.'
+                                            : 'Could not delete draft.'
+                                      );
+                                    } finally {
+                                      setDeletingDraftId(null);
+                                    }
+                                  }}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                                  title={isRtl ? 'حذف المسودة' : 'Delete draft'}
+                                  aria-label={isRtl ? 'حذف المسودة' : 'Delete draft'}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
       </div>
     </section>
   );

@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setDefaultScreenMode: (mode: 'pos' | 'rpos' | 'erp') =>
     ipcRenderer.invoke('pos:app:set-default-screen-mode', mode),
   getCustomerDisplayStatus: () => ipcRenderer.invoke('pos:customer-display:get-status'),
+  getCustomerDisplayInfo: () => ipcRenderer.invoke('pos:customer-display:get-info'),
   setCustomerDisplayOpen: (open: boolean) =>
     ipcRenderer.invoke('pos:customer-display:set-open', open),
   onCustomerDisplayStatus: (listener: (open: boolean) => void) => {

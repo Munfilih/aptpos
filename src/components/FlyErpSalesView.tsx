@@ -10,6 +10,7 @@ import type {
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { calculateSalesTax } from '../utils/salesTax';
+import { matchesSearchTerms } from '../utils/searchTerms';
 import {
   isFlyErpServiceCategory,
   parseFlyErpServiceDetails,
@@ -19,6 +20,10 @@ import { CustomerFormModal } from './CustomerFormModal';
 import { ProductImage } from './ProductImage';
 import { getPrintDocumentFormat } from '../printTemplates/catalog';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
+import {
+  CUSTOMER_DISPLAY_CHANNEL,
+  type CustomerDisplayMessage,
+} from '../utils/customerDisplay';
 
 const getTodayDate = () => {
   const date = new Date();
@@ -223,16 +228,14 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
     [sales]
   );
   const filteredDraftSales = useMemo(() => {
-    const query = draftsSearch.trim().toLowerCase();
+    const query = draftsSearch.trim();
     if (!query) return draftSales;
     return draftSales.filter((draft) =>
-      draft.receiptNumber.toLowerCase().includes(query) ||
-      draft.customerName.toLowerCase().includes(query) ||
-      draft.items.some(
-        (item) =>
-          item.productName.toLowerCase().includes(query) ||
-          (item.description || '').toLowerCase().includes(query)
-      )
+      matchesSearchTerms(query, [
+        draft.receiptNumber,
+        draft.customerName,
+        ...draft.items.flatMap((item) => [item.productName, item.description]),
+      ])
     );
   }, [draftSales, draftsSearch]);
   const frequentServices = useMemo(() => {
@@ -330,18 +333,17 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   }, [customerSearch, customers]);
 
   const getServiceSuggestions = (query: string) => {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
+    const normalizedQuery = query.trim();
     if (!normalizedQuery) return travelServices.slice(0, 20);
     return travelServices.filter((service) => {
-      const searchableText = [
+      return matchesSearchTerms(normalizedQuery, [
         service.name,
         service.nameAr,
         service.sku,
         service.barcode,
         service.category,
         service.unit,
-      ].filter(Boolean).join(' ').toLocaleLowerCase();
-      return searchableText.includes(normalizedQuery);
+      ]);
     });
   };
   const getServiceDropdownPosition = (input: HTMLInputElement) => {
@@ -397,6 +399,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
       ? Number((Math.round(tax.total * 20) / 20).toFixed(2))
       : tax.total;
     return {
+      grossTotal: Number(gross.toFixed(2)),
       subtotal: tax.subtotal,
       taxAmount: tax.taxAmount,
       discountAmount,
@@ -821,6 +824,26 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
         throw new Error(text('The server returned an invalid invoice response.', 'أعاد الخادم استجابة فاتورة غير صالحة.'));
       }
       const result = payload as { sale: Sale; queuedOfflinePrint?: boolean };
+      if (result.sale.status !== 'DRAFT') {
+        try {
+          const completedChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
+          completedChannel.postMessage({
+            type: 'sale-completed',
+            notice: {
+              invoiceNumber: result.sale.receiptNumber,
+              total: result.sale.total,
+              currencySymbol: settings.currencySymbol || 'SAR',
+              change: result.sale.changeDue ?? 0,
+              tendered: result.sale.amountTendered ?? result.sale.total,
+              paymentMethod: result.sale.paymentMethod || paymentMethod,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            },
+          } satisfies CustomerDisplayMessage);
+          completedChannel.close();
+        } catch {
+          // BroadcastChannel optional failure safety
+        }
+      }
       setSaveConfirmationOpen(false);
       onSaleCompleted(result.sale, result.queuedOfflinePrint === true);
       clearDraft();
@@ -1782,6 +1805,12 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                       : text('VAT added to price', 'تضاف الضريبة إلى السعر')}
                   </dd>
                 </div>
+                {totals.discountAmount > 0 && (
+                  <div className="col-span-2 flex justify-between gap-2 py-1 text-slate-700">
+                    <dt>{text('Before discount', 'الإجمالي قبل الخصم')}</dt>
+                    <dd className="font-mono font-semibold tabular-nums text-slate-900">{formatMoney(totals.grossTotal)}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2 py-1 text-slate-600">
                   <dt>{text('Subtotal', 'الإجمالي الفرعي')}</dt><dd className="font-mono font-semibold tabular-nums text-slate-900">{formatMoney(totals.subtotal)}</dd>
                 </div>
@@ -1938,16 +1967,22 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                     : text('This invoice is tax excluded', 'هذه الفاتورة غير شاملة للضريبة')}
                 </dd>
               </div>
-              <div className="flex justify-between gap-3 border-t border-slate-200 pt-2 text-xs">
+              {totals.discountAmount > 0 && (
+                <>
+                  <div className="flex justify-between gap-3 border-t border-slate-200 pt-2 text-xs">
+                    <dt className="text-slate-600 font-medium">{text('Before discount', 'الإجمالي قبل الخصم')}</dt>
+                    <dd className="font-mono font-semibold tabular-nums text-slate-800">{formatMoney(totals.grossTotal)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3 text-xs">
+                    <dt className="text-slate-500">{text('Discount', 'الخصم')}</dt>
+                    <dd className="font-mono tabular-nums text-slate-700">−{formatMoney(totals.discountAmount)}</dd>
+                  </div>
+                </>
+              )}
+              <div className={`flex justify-between gap-3 text-xs ${totals.discountAmount > 0 ? '' : 'border-t border-slate-200 pt-2'}`}>
                 <dt className="text-slate-500">{text('Subtotal', 'الإجمالي الفرعي')}</dt>
                 <dd className="font-mono tabular-nums text-slate-700">{formatMoney(totals.subtotal)}</dd>
               </div>
-              {totals.discountAmount > 0 && (
-                <div className="flex justify-between gap-3 text-xs">
-                  <dt className="text-slate-500">{text('Discount', 'الخصم')}</dt>
-                  <dd className="font-mono tabular-nums text-slate-700">−{formatMoney(totals.discountAmount)}</dd>
-                </div>
-              )}
               <div className="flex justify-between gap-3 text-xs">
                 <dt className="text-slate-500">{text('Tax', 'الضريبة')}</dt>
                 <dd className="font-mono tabular-nums text-slate-700">{formatMoney(totals.taxAmount)}</dd>

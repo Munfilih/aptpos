@@ -24,6 +24,7 @@ import type {
   ProductAdditionalBarcode,
   Product,
   ProductCategory,
+  ProductFlavor,
   ProductMultiUnit,
   PurchaseEntry,
   PurchaseReturnVoucher,
@@ -36,6 +37,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 import { ProductImage } from './ProductImage';
 import { isFlyErpServiceCategory } from '../utils/flyErpServices';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
+import { matchesSearchTerms } from '../utils/searchTerms';
 
 const TRAVEL_SERVICES_CATEGORY = 'Travel Services';
 
@@ -135,7 +137,7 @@ const EMPTY_FORM: ProductFormState = {
   unit: 'ea',
 };
 
-type ProductFormTab = 'general' | 'advanced' | 'flavors' | 'history' | 'settings';
+type ProductFormTab = 'general' | 'advanced' | 'flavors' | 'history';
 type ProductHistoryFilter = 'all' | 'purchases' | 'purchaseReturns' | 'sales' | 'salesReturns';
 
 interface ProductHistoryRow {
@@ -387,8 +389,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [deletingProduct, setDeletingProduct] = useState(false);
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
   const [enableFlavors, setEnableFlavors] = useState(false);
-  const [flavorList, setFlavorList] = useState<string[]>([]);
+  const [flavorList, setFlavorList] = useState<ProductFlavor[]>([]);
   const [flavorInput, setFlavorInput] = useState('');
+  const [flavorPriceInput, setFlavorPriceInput] = useState('');
+  const flavorNameInputRef = useRef<HTMLInputElement>(null);
   const [productLookupCode, setProductLookupCode] = useState('');
   const [productLookupMessage, setProductLookupMessage] = useState<{
     type: 'error' | 'status';
@@ -535,21 +539,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     ? productHistoryRows
     : productHistoryRows.filter((row) => row.type === productHistoryFilter);
   const categories = useMemo(
-    () => [...new Set([
-      ...inventoryOptions.filter((option) => option.type === 'category').map((option) => option.value),
-      ...products.map((product) => product.category),
-      TRAVEL_SERVICES_CATEGORY,
-    ])].sort(),
+    () =>
+      [
+        ...new Set([
+          ...inventoryOptions
+            .filter((option) => option.type === 'category')
+            .map((option) => option.value),
+          ...products.map((product) => product.category),
+        ]),
+      ]
+        .filter((cat) => Boolean(cat.trim()) && !isFlyErpServiceCategory(cat))
+        .sort(),
     [inventoryOptions, products]
   );
   const filteredServices = useMemo(() => {
-    const query = servicesSearch.trim().toLocaleLowerCase();
+    const query = servicesSearch.trim();
     return products
       .filter((product) => isFlyErpServiceCategory(product.category))
       .filter((product) => !query ||
-        product.name.toLocaleLowerCase().includes(query) ||
-        (product.nameAr?.toLocaleLowerCase().includes(query) ?? false) ||
-        product.sku.toLocaleLowerCase().includes(query))
+        matchesSearchTerms(query, [product.name, product.nameAr, product.sku]))
       .sort((left, right) =>
         (isRtl ? left.nameAr || left.name : left.name)
           .localeCompare(isRtl ? right.nameAr || right.name : right.name, undefined, {
@@ -646,14 +654,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         return false;
       }
       if (search.trim() !== '') {
-        const q = search.trim().toLowerCase();
-        return (
-          p.name.toLowerCase().includes(q) ||
-          (p.nameAr && p.nameAr.toLowerCase().includes(q)) ||
-          p.sku.toLowerCase().includes(q) ||
-          p.barcode.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
-        );
+        return matchesSearchTerms(search, [
+          p.name,
+          p.nameAr,
+          p.sku,
+          p.barcode,
+          p.category,
+        ]);
       }
       return true;
     });
@@ -907,6 +914,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setEnableFlavors(false);
     setFlavorList([]);
     setFlavorInput('');
+    setFlavorPriceInput('');
     setProductImagePath('');
     setProductImageData('');
     setFormError(null);
@@ -980,8 +988,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setProductImagePath(product.imagePath || '');
     setProductImageData(product.imageData || '');
     setEnableFlavors(product.enableFlavors === true);
-    setFlavorList(product.flavors || []);
+    setFlavorList(
+      (product.flavors || []).map((entry) => ({
+        name: entry.name,
+        price: entry.price ?? null,
+      }))
+    );
     setFlavorInput('');
+    setFlavorPriceInput('');
     setFormError(null);
     setFormSuccess(null);
     setModalOpen(true);
@@ -1036,6 +1050,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setEnableFlavors(false);
     setFlavorList([]);
     setFlavorInput('');
+    setFlavorPriceInput('');
     setForm({
       ...EMPTY_FORM,
       sku: nextSku,
@@ -1261,6 +1276,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         });
         setMultiUnitDrafts([]);
         setAdditionalBarcodeDrafts([]);
+        setEnableFlavors(false);
+        setFlavorList([]);
+        setFlavorInput('');
+        setFlavorPriceInput('');
         setProductImagePath('');
         setProductImageData('');
         setFormSuccess(isServiceInventory
@@ -2692,9 +2711,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     ? [{ id: 'flavors' as const, label: isRtl ? `النكهات (${flavorList.length})` : `Flavors (${flavorList.length})` }]
                     : []),
                   { id: 'history', label: isRtl ? 'السجل' : 'History' },
-                  ...(!isServiceInventory
-                    ? [{ id: 'settings' as const, label: isRtl ? 'الإعدادات' : 'Settings' }]
-                    : []),
                 ] as const).map((tab) => (
                   <button
                     key={tab.id}
@@ -2720,6 +2736,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               id="product-form"
               noValidate
               onSubmit={handleSaveProduct}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  (activeProductTab === 'advanced' || activeProductTab === 'flavors') &&
+                  !(event.target instanceof HTMLButtonElement)
+                ) {
+                  event.preventDefault();
+                }
+              }}
               className="min-h-0 flex-1 overflow-y-auto p-2 sm:p-4 space-y-1.5 sm:space-y-2.5 text-xs"
             >
               {formError && (
@@ -3041,116 +3066,30 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               )}
 
-              {activeProductTab === 'settings' && !isServiceInventory && (
-                <section className="rounded-lg border border-slate-200 bg-white p-3">
-                  <h3 className="font-semibold text-slate-800">
-                    {isRtl ? 'إعدادات المنتج' : 'Product Settings'}
-                  </h3>
-                  <p className="mb-3 mt-0.5 text-[10px] text-slate-500">
-                    {isRtl
-                      ? 'إعدادات الضريبة والوحدة وتنبيه المخزون لهذا المنتج.'
-                      : 'Configure this product’s tax, unit, and low-stock threshold.'}
-                  </p>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block font-medium text-slate-700">
-                        {isRtl ? 'نسبة الضريبة (%)' : 'Tax Rate (%)'}
-                      </label>
-                      <select
-                        data-product-field="taxRate"
-                        onKeyDown={handleProductFieldEnter}
-                        value={form.taxRate}
-                        onChange={(e) => setForm({ ...form, taxRate: e.target.value })}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
-                      >
-                        {taxRates.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <div className="mb-1 flex items-center justify-between">
-                        <label className="block font-medium text-slate-700">{isRtl ? 'وحدة القياس' : 'Unit'}</label>
-                        <button
-                          type="button"
-                          onClick={() => openProductOptionDialog('unit')}
-                          className="rounded p-0.5 text-blue-700 hover:bg-blue-50"
-                          aria-label={isRtl ? 'إضافة وحدة قياس' : 'Add unit'}
-                          title={isRtl ? 'إضافة وحدة قياس' : 'Add unit'}
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                      <select
-                        data-product-field="unit"
-                        onKeyDown={handleProductFieldEnter}
-                        value={form.unit}
-                        onChange={(e) => setForm({ ...form, unit: e.target.value })}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 focus:border-blue-700 focus:outline-none"
-                      >
-                        {units.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
-                      </select>
-                    </div>
-                    {!editingProduct && !isServiceInventory && (
-                      <div>
-                        <label className="mb-1 block font-medium text-slate-700">
-                          {isRtl ? 'المخزون الافتتاحي' : 'Opening Stock'}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          data-product-field="stock"
-                          onFocus={(event) => event.currentTarget.select()}
-                          onClick={(event) => event.currentTarget.select()}
-                          onKeyDown={handleProductFieldEnter}
-                          value={form.stock}
-                          onChange={(e) => setForm({ ...form, stock: e.target.value })}
-                          className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
-                        />
-                      </div>
-                    )}
-                    {!isServiceInventory && (
-                      <div>
-                        <label className="mb-1 block font-medium text-slate-700">
-                          {isRtl ? 'حد إعادة الطلب' : 'Low Stock Reorder Level'}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          data-product-field="reorderLevel"
-                          onFocus={(event) => event.currentTarget.select()}
-                          onClick={(event) => event.currentTarget.select()}
-                          onKeyDown={handleProductFieldEnter}
-                          value={form.reorderLevel}
-                          onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })}
-                          className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
-                        />
-                      </div>
-                    )}
-                  </div>
+              {activeProductTab === 'flavors' && !isServiceInventory && enableFlavors && (() => {
+                const addFlavorEntry = () => {
+                  const trimmed = flavorInput.trim();
+                  if (!trimmed) return;
+                  if (flavorList.some((f) => f.name.toLowerCase() === trimmed.toLowerCase())) {
+                    setFlavorInput('');
+                    setFlavorPriceInput('');
+                    flavorNameInputRef.current?.focus();
+                    return;
+                  }
+                  let parsedPrice: number | null = null;
+                  if (flavorPriceInput.trim() !== '') {
+                    const num = Number(flavorPriceInput);
+                    if (Number.isFinite(num) && num >= 0) {
+                      parsedPrice = Number(num.toFixed(2));
+                    }
+                  }
+                  setFlavorList((prev) => [...prev, { name: trimmed, price: parsedPrice }]);
+                  setFlavorInput('');
+                  setFlavorPriceInput('');
+                  flavorNameInputRef.current?.focus();
+                };
 
-                  <div className="mt-3 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                    <div>
-                      <span className="block text-xs font-semibold text-slate-800">
-                        {isRtl ? 'تفعيل النكهات' : 'Enable Flavors'}
-                      </span>
-                      <span className="mt-0.5 block text-[10px] text-slate-500">
-                        {isRtl
-                          ? 'إظهار تبويب النكهات لإضافة نكهات لهذا المنتج والاختيار منها عند البيع.'
-                          : 'Show a Flavors tab to add flavor choices and prompt for flavor when adding to cart.'}
-                      </span>
-                    </div>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label={isRtl ? 'تفعيل النكهات' : 'Enable Flavors'}
-                      checked={enableFlavors}
-                      onChange={(e) => setEnableFlavors(e.target.checked)}
-                      className="h-4 w-4 accent-emerald-700"
-                    />
-                  </div>
-                </section>
-              )}
-
-              {activeProductTab === 'flavors' && !isServiceInventory && enableFlavors && (
+                return (
                 <section className="rounded-lg border border-slate-200 bg-white p-3 space-y-3">
                   <div>
                     <h3 className="font-semibold text-slate-800">
@@ -3158,38 +3097,44 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     </h3>
                     <p className="mt-0.5 text-[10px] text-slate-500">
                       {isRtl
-                        ? 'أضف النكهات المتاحة لهذا المنتج. سيُطلب اختيار النكهة عند إضافته للفاتورة.'
-                        : 'Add available flavors for this product. Cashiers will be prompted to pick a flavor when adding to cart.'}
+                        ? 'أضف النكهات المتاحة مع سعر اختياري لكل نكهة (اترك السعر فارغاً لاستخدام سعر البيع الأساسي).'
+                        : 'Add available flavors with an optional custom price (leave price blank to use the base selling price).'}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_140px_auto]">
                     <input
+                      ref={flavorNameInputRef}
                       type="text"
                       value={flavorInput}
                       onChange={(e) => setFlavorInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          const trimmed = flavorInput.trim();
-                          if (trimmed && !flavorList.some((f) => f.toLowerCase() === trimmed.toLowerCase())) {
-                            setFlavorList((prev) => [...prev, trimmed]);
-                          }
-                          setFlavorInput('');
+                          addFlavorEntry();
                         }
                       }}
-                      placeholder={isRtl ? 'مثال: شوكولاتة، فانيليا، حار...' : 'e.g., Chocolate, Vanilla, Spicy...'}
-                      className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
+                      placeholder={isRtl ? 'اسم النكهة (مثال: شوكولاتة، حار)...' : 'Flavor name (e.g., Chocolate, Spicy)...'}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={flavorPriceInput}
+                      onChange={(e) => setFlavorPriceInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addFlavorEntry();
+                        }
+                      }}
+                      placeholder={isRtl ? `السعر اختياري (${c})` : `Price optional (${c})`}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
                     />
                     <button
                       type="button"
-                      onClick={() => {
-                        const trimmed = flavorInput.trim();
-                        if (trimmed && !flavorList.some((f) => f.toLowerCase() === trimmed.toLowerCase())) {
-                          setFlavorList((prev) => [...prev, trimmed]);
-                        }
-                        setFlavorInput('');
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                      onClick={addFlavorEntry}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       <span>{isRtl ? 'إضافة' : 'Add'}</span>
@@ -3200,27 +3145,62 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       {isRtl ? 'لم يتم إضافة نكهات بعد.' : 'No flavors added yet.'}
                     </p>
                   ) : (
-                    <div className="flex flex-wrap gap-2">
+                    <div className="space-y-1.5">
                       {flavorList.map((flavor) => (
-                        <span
-                          key={flavor}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900"
+                        <div
+                          key={flavor.name}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/50 px-3 py-1.5"
                         >
-                          <span>{flavor}</span>
-                          <button
-                            type="button"
-                            onClick={() => setFlavorList((prev) => prev.filter((item) => item !== flavor))}
-                            className="rounded p-0.5 text-emerald-700 hover:bg-emerald-200/70"
-                            aria-label={`Remove ${flavor}`}
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
+                          <span className="min-w-0 flex-1 truncate text-xs font-semibold text-emerald-950">
+                            {flavor.name}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <label className="flex items-center gap-1 text-[10px] font-medium text-slate-600">
+                              <span>{c}</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={flavor.price !== null && flavor.price !== undefined ? String(flavor.price) : ''}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  const nextPrice =
+                                    raw.trim() === ''
+                                      ? null
+                                      : Number.isFinite(Number(raw)) && Number(raw) >= 0
+                                        ? Number(raw)
+                                        : flavor.price ?? null;
+                                  setFlavorList((prev) =>
+                                    prev.map((item) =>
+                                      item.name === flavor.name ? { ...item, price: nextPrice } : item
+                                    )
+                                  );
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.preventDefault();
+                                }}
+                                placeholder={form.retailPrice || (isRtl ? 'افتراضي' : 'Default')}
+                                className="w-24 rounded border border-emerald-200 bg-white px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFlavorList((prev) => prev.filter((item) => item.name !== flavor.name))
+                              }
+                              className="rounded p-1 text-emerald-700 hover:bg-red-100 hover:text-red-700"
+                              aria-label={`Remove ${flavor.name}`}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
                       ))}
                     </div>
                   )}
                 </section>
-              )}
+                );
+              })()}
 
               {activeProductTab === 'advanced' && !isServiceInventory && (
               <>
@@ -3273,6 +3253,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <input
                             type="text"
                             value={unit.barcode}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                event.currentTarget.form
+                                  ?.querySelector<HTMLInputElement>(`[data-multi-unit-base="${unit.id}"]`)
+                                  ?.focus();
+                              }
+                            }}
                             onChange={(event) => setMultiUnitDrafts((current) => current.map((entry) =>
                               entry.id === unit.id ? { ...entry, barcode: event.target.value } : entry
                             ))}
@@ -3283,6 +3272,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {isRtl ? 'وحدة أساسية / عبوة' : 'Base units / pack'}
                           <input
                             type="number"
+                            data-multi-unit-base={unit.id}
                             min="0.0001"
                             step="any"
                             value={unit.unitsPerBase}
@@ -3408,7 +3398,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           {isRtl ? 'الباركود الإضافي' : 'Additional barcode'}
                           <input
                             type="text"
+                            data-additional-barcode-row={index}
                             value={entry.barcode}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                const formEl = event.currentTarget.form;
+                                window.requestAnimationFrame(() => {
+                                  const nextInput = formEl?.querySelector<HTMLInputElement>(
+                                    `[data-additional-barcode-row="${index + 1}"]`
+                                  );
+                                  nextInput?.focus();
+                                });
+                              }
+                            }}
                             onChange={(event) => {
                               const barcode = event.target.value;
                               setAdditionalBarcodeDrafts((current) => {
@@ -3501,6 +3505,97 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <option value="">{isRtl ? 'بدون علامة تجارية' : 'No brand'}</option>
                     {brands.map((brand) => <option key={brand} value={brand}>{brand}</option>)}
                   </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    {isRtl ? 'نسبة الضريبة (%)' : 'Tax Rate (%)'}
+                  </label>
+                  <select
+                    data-product-field="taxRate"
+                    onKeyDown={handleProductFieldEnter}
+                    value={form.taxRate}
+                    onChange={(e) => setForm({ ...form, taxRate: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
+                  >
+                    {taxRates.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}
+                  </select>
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="block font-medium text-slate-700">{isRtl ? 'وحدة القياس' : 'Unit'}</label>
+                    <button
+                      type="button"
+                      onClick={() => openProductOptionDialog('unit')}
+                      className="rounded p-0.5 text-blue-700 hover:bg-blue-50"
+                      aria-label={isRtl ? 'إضافة وحدة قياس' : 'Add unit'}
+                      title={isRtl ? 'إضافة وحدة قياس' : 'Add unit'}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <select
+                    data-product-field="unit"
+                    onKeyDown={handleProductFieldEnter}
+                    value={form.unit}
+                    onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-900 focus:border-blue-700 focus:outline-none"
+                  >
+                    {units.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+                  </select>
+                </div>
+                {!editingProduct && (
+                  <div>
+                    <label className="mb-1 block font-medium text-slate-700">
+                      {isRtl ? 'المخزون الافتتاحي' : 'Opening Stock'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      data-product-field="stock"
+                      onFocus={(event) => event.currentTarget.select()}
+                      onClick={(event) => event.currentTarget.select()}
+                      onKeyDown={handleProductFieldEnter}
+                      value={form.stock}
+                      onChange={(e) => setForm({ ...form, stock: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
+                    />
+                  </div>
+                )}
+                <div className={editingProduct ? 'col-span-2 sm:col-span-1' : ''}>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    {isRtl ? 'حد إعادة الطلب' : 'Low Stock Reorder Level'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    data-product-field="reorderLevel"
+                    onFocus={(event) => event.currentTarget.select()}
+                    onClick={(event) => event.currentTarget.select()}
+                    onKeyDown={handleProductFieldEnter}
+                    value={form.reorderLevel}
+                    onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
+                  />
+                </div>
+                <div className="col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                  <div>
+                    <span className="block text-xs font-semibold text-slate-800">
+                      {isRtl ? 'تفعيل النكهات' : 'Enable Flavors'}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] text-slate-500">
+                      {isRtl
+                        ? 'إظهار تبويب النكهات لإضافة نكهات لهذا المنتج والاختيار منها عند البيع.'
+                        : 'Show a Flavors tab to add flavor choices and prompt for flavor when adding to cart.'}
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={isRtl ? 'تفعيل النكهات' : 'Enable Flavors'}
+                    checked={enableFlavors}
+                    onChange={(e) => setEnableFlavors(e.target.checked)}
+                    className="h-4 w-4 shrink-0 accent-emerald-700"
+                  />
                 </div>
               </div>
               )}

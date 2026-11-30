@@ -29,8 +29,23 @@ const THERMAL_PALETTE = {
   borderLight: '#000000',
 };
 
-const MODERN_TEXT_FONT = '"Cairo", "Plus Jakarta Sans", "Segoe UI", Tahoma, Arial, sans-serif';
-const MODERN_DIGIT_FONT = '"JetBrains Mono", "Consolas", "Courier New", monospace';
+const MODERN_TEXT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const MODERN_DIGIT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const RECEIPT_80MM_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+
+function stripItemCurrencyPrefix(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return value;
+  // Strip leading or trailing currency code/symbol (e.g. "SAR 40.00", "ر.س 40.00", "$40.00") while preserving minus signs and numbers
+  const strippedLeading = trimmed.replace(
+    /^([−-]?)\s*(?:[A-Z]{2,4}|ر\.س\.?|رس|د\.إ\.?|د\.ك\.?|ر\.ع\.?|ر\.ق\.?|د\.ب\.?|[$€£¥₹])\s*(?=\d)/i,
+    '$1'
+  );
+  return strippedLeading.replace(
+    /(?<=\d)\s*(?:[A-Z]{2,4}|ر\.س\.?|رس|د\.إ\.?|د\.ك\.?|ر\.ع\.?|ر\.ق\.?|د\.ب\.?|[$€£¥₹])$/i,
+    ''
+  );
+}
 
 const ARABIC_REGEX = /[\u0600-\u06FF]/;
 
@@ -450,6 +465,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
     // Extract totals cleanly
     const findTotal = (pattern: RegExp) =>
       data.totals.find((t) => pattern.test(t.label.trim()));
+    const beforeDiscountTotal = findTotal(/^(before discount|gross total|الإجمالي قبل الخصم|قبل الخصم)(\s*\/|$)/i);
     const subtotalTotal = findTotal(/^(subtotal|المجموع الفرعي|الإجمالي الفرعي)(\s*\/|$)/i);
     const discountTotal = findTotal(/^(discount|الخصم)(\s*\/|$)/i);
     const taxTotal = findTotal(/^(tax|vat|الضريبة|ضريبة القيمة المضافة)(\s*\/|$)/i);
@@ -458,7 +474,16 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
     const changeTotal = findTotal(/^(change due|الباقي)(\s*\/|$)/i);
     const balanceTotal = findTotal(/^(balance due|balance|الرصيد المستحق|الرصيد)(\s*\/|$)/i);
     const usedTotalSet = new Set(
-      [subtotalTotal, discountTotal, taxTotal, grandTotal, paidTotal, changeTotal, balanceTotal].filter(Boolean)
+      [
+        beforeDiscountTotal,
+        subtotalTotal,
+        discountTotal,
+        taxTotal,
+        grandTotal,
+        paidTotal,
+        changeTotal,
+        balanceTotal,
+      ].filter(Boolean)
     );
     const otherTotals = data.totals.filter((t) => !usedTotalSet.has(t));
 
@@ -490,10 +515,13 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           padding: 0,
           paddingBottom: '4mm',
           background: '#ffffff',
-          color: '#111111',
-          fontFamily: MODERN_TEXT_FONT,
-          fontSize: '10.5px',
-          lineHeight: 1.35,
+          color: '#0f172a',
+          fontFamily: RECEIPT_80MM_FONT,
+          fontSize: '11px',
+          lineHeight: 1.4,
+          letterSpacing: '-0.005em',
+          fontFeatureSettings: '"tnum" 1, "cv05" 1',
+          WebkitFontSmoothing: 'antialiased',
           overflowWrap: 'break-word',
         }}
       >
@@ -665,7 +693,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                               fontWeight: pos === detailColIndices.length - 1 ? 700 : 500,
                             }}
                           >
-                            {row.values[colIdx] ?? ''}
+                            {stripItemCurrencyPrefix(row.values[colIdx] ?? '')}
                           </span>
                         ))}
                       </div>
@@ -724,7 +752,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       >
                         {colIdx === 0
                           ? renderResponsiveProductCell(row.values[colIdx] ?? '', true, false, isMulti, isRtlOnly)
-                          : row.values[colIdx] ?? ''}
+                          : data.numericColumns?.includes(colIdx)
+                            ? stripItemCurrencyPrefix(row.values[colIdx] ?? '')
+                            : row.values[colIdx] ?? ''}
                       </td>
                     ))}
                   </tr>
@@ -737,7 +767,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         {/* ── 5. SUM & TOTAL AMOUNT BLOCK ──────────────────────────────────── */}
         {data.totals.length > 0 && (
           <>
-            {grandTotal && (
+            {(beforeDiscountTotal || grandTotal) && (
               <div
                 style={{
                   display: 'flex',
@@ -751,7 +781,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               >
                 <span>{lbl('SUM', 'المجموع')}</span>
                 <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
-                  {grandTotal.value}
+                  {(beforeDiscountTotal || grandTotal)!.value}
                 </span>
               </div>
             )}
@@ -768,26 +798,54 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                     subtotalTotal ? `${subtotalTotal.label} : ${subtotalTotal.value}` : ''
                   )}
                 </span>
-                {discountTotal && (
-                  <span style={{ textAlign: 'end', fontFamily: MODERN_DIGIT_FONT }}>
-                    {lbl('Discount', 'الخصم')} : {discountTotal.value}
-                  </span>
-                )}
               </div>
+              {discountTotal && (
+                <div style={{ marginTop: '3px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  {beforeDiscountTotal && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
+                      <span>{lbl('Before Discount', 'الإجمالي قبل الخصم')}</span>
+                      <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                        {beforeDiscountTotal.value}
+                      </span>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
+                    <span>{lbl('Discount', 'الخصم')}</span>
+                    <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>
+                      {discountTotal.value.startsWith('−') || discountTotal.value.startsWith('-')
+                        ? discountTotal.value
+                        : `−${discountTotal.value}`}
+                    </span>
+                  </div>
+                </div>
+              )}
               {grandTotal && (
                 <div
                   style={{
                     display: 'flex',
-                    justifyContent: 'flex-end',
+                    justifyContent: 'space-between',
                     alignItems: 'baseline',
-                    gap: '4px',
-                    marginTop: '2px',
-                    fontWeight: 800,
-                    fontSize: '1.08em',
+                    gap: '8px',
+                    marginTop: '5px',
+                    paddingTop: '5px',
+                    paddingBottom: '2px',
+                    borderTop: '1.5px solid #111111',
                   }}
                 >
-                  <span>{lbl('Total Amount', 'المبلغ الإجمالي')} :</span>
-                  <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
+                  <span style={{ fontWeight: 800, fontSize: '1.16em', letterSpacing: '0.01em' }}>
+                    {lbl('Total Amount', 'المبلغ الإجمالي')}
+                  </span>
+                  <span
+                    style={{
+                      fontFamily: RECEIPT_80MM_FONT,
+                      fontVariantNumeric: 'tabular-nums',
+                      fontWeight: 900,
+                      fontSize: '1.68em',
+                      lineHeight: 1.15,
+                      letterSpacing: '-0.02em',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
                     {grandTotal.value}
                   </span>
                 </div>
@@ -1427,7 +1485,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                                   isMultiLang,
                                   isRtlOnly
                                 )
-                            : <bdi dir="auto">{rawCell}</bdi>}
+                            : <bdi dir="auto">{isNumeric && format === '80mm' ? stripItemCurrencyPrefix(rawCell) : rawCell}</bdi>}
                         </td>
                       );
                     })}
@@ -1526,7 +1584,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           {data.totals.length > 0 && (
             <section style={{ marginTop: isCompact ? '5px' : '7px', paddingTop: '4px', borderTop: divider }}>
               {data.totals.map((total, index) => {
-                const isGrandTotal = index === data.totals.length - 1;
+                const isGrandTotal = index === grandTotalIndex;
                 return (
                   <div
                     key={`${total.label}-${index}`}
@@ -1539,8 +1597,8 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       marginTop: isGrandTotal ? '3px' : 0,
                       borderTop: isGrandTotal ? '1.5px solid #000000' : undefined,
                       borderBottom: isGrandTotal ? '1.5px solid #000000' : undefined,
-                      fontWeight: isGrandTotal ? 800 : 600,
-                      fontSize: isGrandTotal ? '1.18em' : '0.96em',
+                      fontWeight: isGrandTotal ? 900 : 600,
+                      fontSize: isGrandTotal ? (format === '80mm' ? '1.55em' : '1.25em') : '0.96em',
                     }}
                   >
                     <span><bdi dir="auto">{total.label}</bdi></span>
@@ -1602,7 +1660,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 }}
               >
                 {data.totals.map((total, index) => {
-                  const isGrandTotal = index === data.totals.length - 1;
+                  const isGrandTotal = index === grandTotalIndex;
                   return (
                     <div
                       key={`${total.label}-${index}`}

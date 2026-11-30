@@ -78,6 +78,7 @@ const INVOICE_TAX_STATUS_LABELS: Record<string, readonly [string, string]> = {
 };
 
 const TOTAL_LABELS: Record<string, string> = {
+  beforeDiscount: 'Before Discount',
   subtotal: 'Subtotal',
   discount: 'Discount',
   tax: 'VAT',
@@ -95,6 +96,7 @@ const TOTAL_LABELS: Record<string, string> = {
 };
 
 const TOTAL_LABELS_AR: Record<string, string> = {
+  beforeDiscount: 'الإجمالي قبل الخصم',
   subtotal: 'المجموع الفرعي',
   discount: 'الخصم',
   tax: 'ضريبة القيمة المضافة',
@@ -116,9 +118,9 @@ const ITEM_FIELDS: Record<string, Array<{ key: string; label: string; format?: s
     { key: 'serialNumber', label: '#' },
     { key: 'name', label: 'Item' },
     { key: 'quantity', label: 'Qty', format: 'number:2' },
-    { key: 'unitPrice', label: 'Price', format: 'currency' },
-    { key: 'tax', label: 'Tax', format: 'currency' },
-    { key: 'total', label: 'Total', format: 'currency' },
+    { key: 'unitPrice', label: 'Price', format: 'amount' },
+    { key: 'tax', label: 'Tax', format: 'amount' },
+    { key: 'total', label: 'Total', format: 'amount' },
   ],
   'sales-return': [
     { key: 'serialNumber', label: '#' },
@@ -337,20 +339,27 @@ export function toVoucherDocumentData(
     };
   });
   const totals = Object.entries(context.totals)
-    .filter(([, value]) => typeof value === 'number' || typeof value === 'string')
+    .filter(
+      ([key, value]) =>
+        (typeof value === 'number' || typeof value === 'string') &&
+        !(key === 'discount' && Number(value) === 0)
+    )
     .map(([key, value]) => {
       const taxIsIncluded = isFlyErpInvoice &&
         key === 'tax' &&
         context.voucher.taxStatus === 'included';
+      const formattedValue = formatPrintField(value, {
+        format: typeof value === 'number' ? 'currency' : undefined,
+        currencySymbol: asText(context.company.currencySymbol) || 'SAR',
+        decimalPlaces: Number(context.company.decimalPoints) || 2,
+      });
       return {
         label: taxIsIncluded
           ? localizeLabel('VAT Included', ITEM_LABELS_AR['VAT Included'], isRtl, multiLanguage)
           : localizeLabel(TOTAL_LABELS[key] || key, TOTAL_LABELS_AR[key], isRtl, multiLanguage),
-        value: formatPrintField(value, {
-          format: typeof value === 'number' ? 'currency' : undefined,
-          currencySymbol: asText(context.company.currencySymbol) || 'SAR',
-          decimalPlaces: Number(context.company.decimalPoints) || 2,
-        }),
+        value: key === 'discount' && typeof value === 'number' && value > 0
+          ? `−${formattedValue}`
+          : formattedValue,
       };
     });
   const formattedPendingBalance = pendingBalance > 0

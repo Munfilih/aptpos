@@ -268,6 +268,20 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             <div className="mt-1 font-mono text-3xl font-bold tabular-nums">
               {c} {sale.total.toFixed(decimals)}
             </div>
+            {sale.discountAmount > 0 && (
+              <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-lg bg-white/10 px-3 py-1 text-xs font-mono tabular-nums text-slate-200">
+                <span>
+                  {isAr ? 'قبل الخصم' : 'Before Discount'}:{' '}
+                  {c}{' '}
+                  {sale.items
+                    .reduce((sum, item) => sum + item.lineTotal, 0)
+                    .toFixed(decimals)}
+                </span>
+                <span className="text-emerald-300">
+                  {isAr ? 'الخصم' : 'Discount'}: −{c} {sale.discountAmount.toFixed(decimals)}
+                </span>
+              </div>
+            )}
             <div className="mt-2 font-mono text-xs text-slate-300">
               {sale.receiptNumber} · {formattedDate}
             </div>

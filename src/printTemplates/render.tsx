@@ -26,7 +26,7 @@ const THERMAL_ROLL_HEIGHT_MICRONS = 3_276_000; // 3276mm max thermal roll height
 const THERMAL_FALLBACK_HEIGHT_MICRONS = 297_000;
 const THERMAL_MIN_HEIGHT_MICRONS = 60_000;
 const SHEET_GOOGLE_FONTS_URL =
-  'https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap';
+  'https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap';
 
 let cachedSheetFontCssPromise: Promise<string> | null = null;
 
@@ -188,7 +188,7 @@ function documentHtml(
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${escapeHtml(documentTitle)}</title>
-    ${sheet ? sheetFontStyleTag : ''}
+    ${sheetFontStyleTag}
     <style>
       @page { size: ${pageSize}; margin: ${pageTopMarginMm}mm ${margins.right}mm ${pageBottomMarginMm}mm ${margins.left}mm; ${pageFooterRules} }
       *, *::before, *::after { box-sizing: border-box; }
@@ -369,7 +369,7 @@ export async function createPrintTemplateJob(
   const sheetDims = sheet
     ? resolveSheetDimensionsMm(template.format, configuredProfile?.customWidthMm, configuredProfile?.customHeightMm)
     : undefined;
-  const sheetFontStyleTag = sheet ? await resolveSheetFontStyleTag() : '';
+  const sheetFontStyleTag = await resolveSheetFontStyleTag();
   const initialPageSize = template.format === 'A4'
     ? A4_PAGE_SIZE
     : template.format === 'A5'
