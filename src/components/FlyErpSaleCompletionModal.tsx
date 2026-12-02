@@ -62,6 +62,7 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
 }) => {
   const { isRtl } = useLanguage();
   const text = (english: string, arabic: string) => isRtl ? arabic : english;
+  const doneButtonRef = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [printingDirectDoc, setPrintingDirectDoc] = useState<SaleDocument | null>(null);
   const [savingPdfDirectDoc, setSavingPdfDirectDoc] = useState<SaleDocument | null>(null);
@@ -71,6 +72,10 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
   const [oneTimeOverrides, setOneTimeOverrides] = useState<
     Partial<Record<SaleDocument, OneTimeDocumentOverride>>
   >({});
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => doneButtonRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [sale.id]);
   const isDraftSale = sale.status === 'DRAFT';
   const isFlyErpSale = sale.appScreenMode === 'flyerp';
   const defaultFormatFallback = isFlyErpSale ? 'A4' : (settings.paperWidth || '80mm');
@@ -327,16 +332,18 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
         : 'Bank Receipt / إيصال بنكي',
       number: sale.receiptNumber,
       date,
-      companyName: settings.storeName || 'aptPOS',
+      companyName: settings.storeName,
       companyNameAr: settings.storeNameAr,
       companyAddress: settings.address,
       companyBuildingNo: settings.buildingNo,
       companyStreetName: settings.streetName,
       companyDistrict: settings.district,
       companyCity: settings.city,
+      companyStateProvince: settings.stateProvince,
       companyPostalCode: settings.postalCode,
       companyCountry: settings.country,
       companyPhone: settings.phone,
+      companyEmail: settings.email,
       companyTaxId: settings.taxId,
       companyCrNumber: settings.crNumber,
       companyLogo: settings.storeLogoDataUrl,
@@ -821,7 +828,7 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
           </div>
           <button
             type="button"
-            autoFocus
+            ref={doneButtonRef}
             disabled={busy}
             onClick={onClose}
             className="rounded-lg bg-emerald-700 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 disabled:opacity-50"

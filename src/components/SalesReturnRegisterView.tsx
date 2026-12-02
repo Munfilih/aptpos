@@ -511,22 +511,24 @@ export const SalesReturnRegisterView: React.FC<SalesReturnRegisterViewProps> = (
                         type="button"
                         onClick={() => setRefundPaymentMethod(method)}
                         aria-pressed={selected}
-                        className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-xs font-bold transition-colors ${
+                        className={`flex h-10 min-w-0 items-center justify-center gap-1 rounded-lg border px-1.5 text-xs font-bold transition-colors ${
                           selected
                             ? 'border-blue-700 bg-blue-700 text-white'
                             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
                         {method === 'Cash'
-                          ? <Banknote className="h-3.5 w-3.5" />
-                          : <CreditCard className="h-3.5 w-3.5" />}
-                        {method === 'Cash'
-                          ? (isRtl ? 'نقداً' : 'Cash')
-                          : method === 'Card'
-                            ? (isRtl ? 'بطاقة' : 'Card')
-                            : method === 'Split'
-                              ? (isRtl ? 'مجزأ' : 'Split')
-                              : method}
+                          ? <Banknote className="h-3.5 w-3.5 shrink-0" />
+                          : <CreditCard className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="truncate">
+                          {method === 'Cash'
+                            ? (isRtl ? 'نقداً' : 'Cash')
+                            : method === 'Card'
+                              ? (isRtl ? 'بطاقة' : 'Card')
+                              : method === 'Split'
+                                ? (isRtl ? 'مجزأ' : 'Split')
+                                : method}
+                        </span>
                       </button>
                     );
                   })}

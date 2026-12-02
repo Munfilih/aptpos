@@ -76,11 +76,14 @@ import {
 } from '../printTemplates/catalog';
 import { resolveInvoiceMarginsMm } from '../utils/thermalPrinting';
 import { translateEnglishToArabic } from '../utils/arabicTranslate';
+import { BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY } from '../utils/customerDisplay';
 import { PrintPreviewFrame } from './PrintPreviewFrame';
 import { createPrintTemplateJob, printTemplateJob } from '../printTemplates/render';
 import type { PrintDocumentData, PrintTemplateJob } from '../printTemplates/types';
 import QRCode from 'qrcode';
 import type { UpdateStatus } from '../../electron/updateStatus';
+
+let browserCustomerDisplayWindow: Window | null = null;
 
 interface SettingsViewProps {
   settings: StoreSettings;
@@ -89,6 +92,8 @@ interface SettingsViewProps {
   activeSection: SettingsSectionId;
   onActiveSectionChange: (section: SettingsSectionId) => void;
   showSectionNavigation?: boolean;
+  printDocumentOnly?: PrintDocumentType;
+  onClose?: () => void;
   isAdmin?: boolean;
   isAppAdmin: boolean;
   canRegisterSystem: boolean;
@@ -96,7 +101,6 @@ interface SettingsViewProps {
   onThemeChange: (theme: ThemeMode) => void;
   iconOnlyLauncher: boolean;
   onIconOnlyLauncherChange: (enabled: boolean) => void;
-  onSaveLauncherBackground: (dataUrl: string) => Promise<void>;
   onSaveSettings: (updated: StoreSettings) => Promise<void>;
   onActivateVersion: (input: {
     appVersion: AppVersion;
@@ -153,7 +157,6 @@ const SCREEN_SAVER_MIME_TYPES = new Set([
   'image/webp',
   'image/gif',
 ]);
-const MAX_LAUNCHER_BACKGROUND_FILE_SIZE = 5_000_000;
 const MAX_SCREEN_SAVER_FILE_SIZE = 10_000_000;
 const MAX_SCREEN_SAVER_IMAGES = 24;
 
@@ -226,7 +229,7 @@ async function buildSamplePrintDocumentData(
           ? 'KOT-1001'
           : 'RCP-2026-1001',
     date: nowStr,
-    companyName: currentForm.storeName || 'aptPOS Retail',
+    companyName: currentForm.storeName,
     companyNameAr: currentForm.storeNameAr,
     companyAddress: currentForm.address,
     companyPhone: currentForm.phone,
@@ -477,6 +480,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   activeSection,
   onActiveSectionChange,
   showSectionNavigation = true,
+  printDocumentOnly,
+  onClose,
   isAdmin = false,
   isAppAdmin,
   canRegisterSystem,
@@ -484,7 +489,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onThemeChange,
   iconOnlyLauncher,
   onIconOnlyLauncherChange,
-  onSaveLauncherBackground,
   onSaveSettings,
   onActivateVersion,
   onActivateRegistrationKey,
@@ -536,7 +540,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [screenModeActionBusy, setScreenModeActionBusy] = useState(false);
   const [screenModeActionError, setScreenModeActionError] = useState<string | null>(null);
   const [screenModeApplied, setScreenModeApplied] = useState(false);
-  const [customerDisplayEnabled, setCustomerDisplayEnabled] = useState(true);
+  const [customerDisplayEnabled, setCustomerDisplayEnabled] = useState(false);
   const [customerDisplayOpen, setCustomerDisplayOpen] = useState(false);
   const [customerDisplayBusy, setCustomerDisplayBusy] = useState(false);
   const [customerDisplayError, setCustomerDisplayError] = useState<string | null>(null);
@@ -546,6 +550,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     hasSecondaryDisplay: boolean;
     secondaryDisplayResolution: string | null;
   } | null>(null);
+  const customerDisplayInfoRequestId = useRef(0);
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [backupDirectory, setBackupDirectory] = useState<string | null>(null);
@@ -570,7 +575,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [voucherPreviewLoading, setVoucherPreviewLoading] = useState<PrintDocumentType | null>(null);
   const [voucherPreviewPrinting, setVoucherPreviewPrinting] = useState(false);
   const [voucherPreviewError, setVoucherPreviewError] = useState<string | null>(null);
-  const [expandedVoucher, setExpandedVoucher] = useState<PrintDocumentType | null>(null);
+  const [expandedVoucher, setExpandedVoucher] = useState<PrintDocumentType | null>(
+    printDocumentOnly ?? null
+  );
   const [marginDrafts, setMarginDrafts] = useState<Record<string, string>>({});
   const [translatingStoreNameAr, setTranslatingStoreNameAr] = useState(false);
   const [livePreviewDocType, setLivePreviewDocType] = useState<PrintDocumentType>('sales-invoice');
@@ -588,10 +595,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     let active = true;
     const refreshInfo = () => {
       if (!api.getCustomerDisplayInfo) return;
+      const requestId = ++customerDisplayInfoRequestId.current;
       void api
         .getCustomerDisplayInfo()
         .then((info) => {
-          if (!active || !info) return;
+          if (!active || requestId !== customerDisplayInfoRequestId.current || !info) return;
           setCustomerDisplayInfo(info);
           if (typeof info.enabled === 'boolean') setCustomerDisplayEnabled(info.enabled);
           if (typeof info.isOpen === 'boolean') setCustomerDisplayOpen(info.isOpen);
@@ -620,6 +628,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       active = false;
       unsubscribe();
     };
+  }, []);
+
+  useEffect(() => {
+    if (window.electronAPI?.getCustomerDisplayStatus) return;
+
+    const syncBrowserDisplayStatus = (enabled: boolean) => {
+      setCustomerDisplayEnabled(enabled);
+      setCustomerDisplayOpen(enabled);
+      if (!enabled) browserCustomerDisplayWindow = null;
+    };
+    const syncFromStorage = () => {
+      try {
+        syncBrowserDisplayStatus(
+          window.localStorage.getItem(BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY) === 'true'
+        );
+      } catch (error) {
+        setCustomerDisplayError(
+          error instanceof Error ? error.message : 'Could not read customer display state.'
+        );
+      }
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY) {
+        syncBrowserDisplayStatus(event.newValue === 'true');
+      }
+    };
+
+    syncFromStorage();
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
   }, []);
 
   const handlePreviewVoucher = async (
@@ -724,7 +762,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     form.storeName,
     form.storeNameAr,
     form.address,
+    form.stateProvince,
     form.phone,
+    form.email,
     form.taxId,
     form.crNumber,
     form.storeLogoDataUrl,
@@ -757,11 +797,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [googleDriveNotice, setGoogleDriveNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const storeLogoInputRef = useRef<HTMLInputElement>(null);
-  const launcherBackgroundInputRef = useRef<HTMLInputElement>(null);
   const screenSaverInputRef = useRef<HTMLInputElement>(null);
   const [storeLogoError, setStoreLogoError] = useState<string | null>(null);
-  const [launcherBackgroundError, setLauncherBackgroundError] = useState<string | null>(null);
-  const [launcherBackgroundSaving, setLauncherBackgroundSaving] = useState(false);
   const [screenSaverImageBusy, setScreenSaverImageBusy] = useState(false);
   const [screenSaverError, setScreenSaverError] = useState<string | null>(null);
 
@@ -923,69 +960,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setForm((current) => ({ ...current, storeLogoDataUrl: dataUrl }));
     } catch (error) {
       setStoreLogoError(error instanceof Error ? error.message : 'The selected logo could not be loaded.');
-    }
-  };
-
-  const handleLauncherBackgroundChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    input.value = '';
-    setLauncherBackgroundError(null);
-    if (!file) return;
-    if (!STORE_LOGO_MIME_TYPES.has(file.type)) {
-      setLauncherBackgroundError(isRtl
-        ? 'اختر صورة بصيغة PNG أو JPEG أو WebP.'
-        : 'Choose a PNG, JPEG, or WebP image.');
-      return;
-    }
-    if (file.size > MAX_LAUNCHER_BACKGROUND_FILE_SIZE) {
-      setLauncherBackgroundError(isRtl
-        ? 'يجب ألا يتجاوز حجم صورة الخلفية 5 ميجابايت.'
-        : 'The background image must be 5 MB or smaller.');
-      return;
-    }
-
-    setLauncherBackgroundSaving(true);
-    try {
-      const dataUrl = await readImageDataUrl(file);
-      const image = new Image();
-      await new Promise<void>((resolve, reject) => {
-        image.onload = () => resolve();
-        image.onerror = () => reject(new Error('The selected file is not a valid image.'));
-        image.src = dataUrl;
-      });
-      if (
-        image.naturalWidth > 8192 ||
-        image.naturalHeight > 8192 ||
-        image.naturalWidth * image.naturalHeight > 40_000_000
-      ) {
-        throw new Error(isRtl
-          ? 'اختر صورة خلفية لا تتجاوز أبعادها 8192 × 8192 بكسل.'
-          : 'Choose a background image no larger than 8192 × 8192 pixels.');
-      }
-      await onSaveLauncherBackground(dataUrl);
-      setForm((current) => ({ ...current, launcherBackgroundDataUrl: dataUrl }));
-    } catch (error) {
-      setLauncherBackgroundError(
-        error instanceof Error ? error.message : 'The selected background image could not be loaded.'
-      );
-    } finally {
-      setLauncherBackgroundSaving(false);
-    }
-  };
-
-  const handleRemoveLauncherBackground = async () => {
-    setLauncherBackgroundError(null);
-    setLauncherBackgroundSaving(true);
-    try {
-      await onSaveLauncherBackground('');
-      setForm((current) => ({ ...current, launcherBackgroundDataUrl: '' }));
-    } catch (error) {
-      setLauncherBackgroundError(
-        error instanceof Error ? error.message : 'The launcher background could not be removed.'
-      );
-    } finally {
-      setLauncherBackgroundSaving(false);
     }
   };
 
@@ -1183,17 +1157,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleToggleCustomerDisplayEnabled = async () => {
     const api = window.electronAPI;
-    if (!api?.setCustomerDisplayOpen) return;
+    customerDisplayInfoRequestId.current += 1;
     const nextEnabled = !customerDisplayEnabled;
     setCustomerDisplayBusy(true);
     setCustomerDisplayError(null);
     try {
-      if (api.setCustomerDisplayEnabled) {
+      if (api?.setCustomerDisplayEnabled) {
         const info = await api.setCustomerDisplayEnabled(nextEnabled);
         setCustomerDisplayEnabled(info.enabled);
         setCustomerDisplayOpen(info.isOpen);
         setCustomerDisplayInfo(info);
-      } else {
+      } else if (api?.setCustomerDisplayOpen) {
         const open = await api.setCustomerDisplayOpen(nextEnabled);
         setCustomerDisplayEnabled(nextEnabled);
         setCustomerDisplayOpen(open);
@@ -1201,6 +1175,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           const info = await api.getCustomerDisplayInfo().catch(() => null);
           if (info) setCustomerDisplayInfo(info);
         }
+      } else if (nextEnabled) {
+        const displayUrl = new URL(window.location.href);
+        displayUrl.searchParams.set('customerDisplay', '1');
+        const currentWindow = browserCustomerDisplayWindow;
+        const displayWindow =
+          currentWindow && !currentWindow.closed
+            ? currentWindow
+            : window.open(displayUrl.toString(), 'aptpos-customer-display');
+        if (!displayWindow) {
+          throw new Error('Allow pop-ups to open the customer display.');
+        }
+        window.localStorage.setItem(BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY, 'true');
+        browserCustomerDisplayWindow = displayWindow;
+        setCustomerDisplayEnabled(true);
+        setCustomerDisplayOpen(true);
+      } else {
+        window.localStorage.setItem(BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY, 'false');
+        const displayWindow =
+          browserCustomerDisplayWindow && !browserCustomerDisplayWindow.closed
+            ? browserCustomerDisplayWindow
+            : window.open('', 'aptpos-customer-display');
+        if (displayWindow && !displayWindow.closed) displayWindow.close();
+        browserCustomerDisplayWindow = null;
+        setCustomerDisplayEnabled(false);
+        setCustomerDisplayOpen(false);
       }
     } catch (error) {
       setCustomerDisplayError(
@@ -1757,7 +1756,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
 
   return (
-    <div ref={settingsViewRef} className="settings-view flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div ref={settingsViewRef} className="settings-view flex min-h-0 flex-1 flex-col overflow-clip">
+      {printDocumentOnly && (
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-2.5">
+          <h2 id="sales-invoice-print-settings-title" className="text-sm font-bold text-slate-900">
+            {isRtl ? 'إعدادات طباعة فاتورة المبيعات' : 'Sales Invoice Print Settings'}
+          </h2>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="submit"
+              form="settings-form"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saving
+                ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
+                : (isRtl ? 'حفظ' : 'Save')}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isRtl ? 'إغلاق' : 'Close'}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              {isRtl ? 'إغلاق' : 'Close'}
+            </button>
+          </div>
+        </header>
+      )}
       {showSectionNavigation && (
         <nav
           className="settings-section-navigation"
@@ -1777,7 +1804,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className={`settings-content-scroll min-w-0 min-h-0 overflow-y-auto ${
         activeSettingsSection === 'updates' && updateSettingsPanel === 'software' ? 'hidden' : 'flex-1'
       }`}>
-        <div className="settings-content-inner p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
+        <div
+          className={`settings-content-inner ${printDocumentOnly ? 'flex min-h-full flex-col p-3 space-y-2' : 'p-4 sm:p-6 space-y-4'} max-w-5xl mx-auto`}
+          style={printDocumentOnly ? { paddingBottom: '0.75rem' } : undefined}
+        >
           {activeSettingsSection === 'updates' && updateSettingsPanel === 'version' && renderUpdatePanelTabs()}
           {activeSettingsSection === 'general' && (
             <section className="settings-item-list settings-item-row settings-input-row">
@@ -1870,6 +1900,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
 
           {activeSettingsSection === 'general' && (
+            <section className="settings-item-list settings-item-row settings-input-row">
+              <div className="settings-item-copy">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Globe className="h-4 w-4" />
+                  {t.languageSelect}
+                </h2>
+              </div>
+              <select
+                aria-label={t.languageSelect}
+                value={language}
+                onChange={(event) => {
+                  const nextLanguage = event.currentTarget.value === 'ar' ? 'ar' : 'en';
+                  setLanguage(nextLanguage);
+                  setForm((current) => ({ ...current, appLanguage: nextLanguage }));
+                }}
+                className="settings-item-control rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              >
+                <option value="en">{t.english}</option>
+                <option value="ar">{t.arabic}</option>
+              </select>
+            </section>
+          )}
+
+          {activeSettingsSection === 'general' && (
             <section
               className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
               aria-label={isRtl ? 'شاشة العميل الثانية' : 'Second customer display'}
@@ -1884,7 +1938,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <h2 className="text-sm font-bold text-slate-900">
                         {isRtl ? 'شاشة العميل الثانية (Second Customer Display)' : 'Second Customer Display'}
                       </h2>
-                      {window.electronAPI?.setCustomerDisplayOpen && (
+                      {customerDisplayEnabled && window.electronAPI?.setCustomerDisplayOpen && (
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                             customerDisplayEnabled && customerDisplayOpen
@@ -1918,13 +1972,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )}
                     </div>
 
-                    <p className="mt-1 text-xs text-slate-500 max-w-lg leading-relaxed">
-                      {isRtl
-                        ? 'تعمل تلقائياً على الشاشة الثانية عند فتح aptPOS وتبقى مفعّلة حتى يتم إيقافها يدوياً.'
-                        : 'Automatically turns on the second display when opening aptPOS and stays turned on until you manually turn it off.'}
-                    </p>
+                    {customerDisplayEnabled && (
+                      <p className="mt-1 text-xs text-slate-500 max-w-lg leading-relaxed">
+                        {isRtl
+                          ? 'تعمل تلقائياً على الشاشة الثانية عند فتح aptPOS وتبقى مفعّلة حتى يتم إيقافها يدوياً.'
+                          : 'Automatically turns on the second display when opening aptPOS and stays turned on until you manually turn it off.'}
+                      </p>
+                    )}
 
-                    {customerDisplayInfo && (
+                    {customerDisplayEnabled && customerDisplayInfo && (
                       <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
                         {customerDisplayInfo.hasSecondaryDisplay ? (
                           <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 border border-emerald-200">
@@ -1946,8 +2002,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                {window.electronAPI?.setCustomerDisplayOpen && (
-                  <div className="flex flex-col sm:items-end gap-2.5 shrink-0">
+                <div className="flex flex-col sm:items-end gap-2.5 shrink-0">
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-bold text-slate-700">
                         {customerDisplayEnabled
@@ -1964,8 +2019,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         disabled={customerDisplayBusy}
                         aria-label={
                           isRtl
-                            ? 'تفعيل شاشة العميل الثانية تلقائياً'
-                            : 'Keep Second Customer Display turned on'
+                            ? 'تفعيل شاشة العميل الثانية'
+                            : 'Enable Second Customer Display'
                         }
                         aria-checked={customerDisplayEnabled}
                         onClick={() => void handleToggleCustomerDisplayEnabled()}
@@ -1987,7 +2042,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </button>
                     </div>
 
-                    {customerDisplayEnabled &&
+                    {window.electronAPI?.setCustomerDisplayOpen &&
+                      customerDisplayEnabled &&
                       (!customerDisplayInfo?.hasSecondaryDisplay || !customerDisplayOpen) && (
                         <button
                           type="button"
@@ -2014,72 +2070,69 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </button>
                       )}
 
-                    <p className="text-[11px] text-slate-500 max-w-[240px] text-center sm:text-right" role="status">
-                      {customerDisplayEnabled
-                        ? customerDisplayOpen
+                    {customerDisplayEnabled && (
+                      <p className="text-[11px] text-slate-500 max-w-[240px] text-center sm:text-right" role="status">
+                        {customerDisplayOpen
                           ? isRtl
                             ? 'الشاشة نشطة وتستقبل الطلبات فوراً.'
                             : 'Display is active and synced with POS.'
                           : isRtl
                             ? 'يبقى الإعداد قيد التشغيل تلقائياً عند فتح التطبيق.'
-                            : 'Stays turned on across restarts until turned off.'
-                        : isRtl
-                          ? 'تم إيقاف شاشة العميل يدوياً ولن تفتح تلقائياً.'
-                          : 'Manually turned off — will not open automatically.'}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Setting: Enable Display Product Image with Items in Second Display (RPOS) */}
-              <div className="mt-4 flex items-center justify-between gap-4 border-t border-slate-100 pt-4">
-                <div>
-                  <p className="text-xs font-semibold text-slate-900">
-                    {isRtl
-                      ? 'عرض صور المنتجات مع الأصناف في شاشة العميل الثانية (RPOS)'
-                      : 'Enable Display Product Image with Items in Second Display (RPOS)'}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-slate-500">
-                    {isRtl
-                      ? 'إظهار صورة المنتج بجانب كل صنف في شاشة العميل الثانية عند استخدام وضع RPOS.'
-                      : 'Show product thumbnails alongside ticket items on the Second Display when running in RPOS mode.'}
-                  </p>
+                            : 'Stays turned on across restarts until turned off.'}
+                      </p>
+                    )}
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-label={
-                    isRtl
-                      ? 'عرض صور المنتجات مع الأصناف في شاشة العميل الثانية'
-                      : 'Enable Display Product Image with Items in Second Display'
-                  }
-                  aria-checked={form.customerDisplayShowProductImages ?? true}
-                  onClick={() =>
-                    setForm((current) => ({
-                      ...current,
-                      customerDisplayShowProductImages: !(current.customerDisplayShowProductImages ?? true),
-                    }))
-                  }
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
-                    (form.customerDisplayShowProductImages ?? true) ? 'bg-blue-600' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                      isRtl ? 'right-0.5' : 'left-0.5'
-                    } ${
-                      (form.customerDisplayShowProductImages ?? true)
-                        ? isRtl
-                          ? '-translate-x-4'
-                          : 'translate-x-4'
-                        : 'translate-x-0'
-                    }`}
-                  />
-                </button>
               </div>
 
               {/* Screen Saver Settings for Second Customer Display */}
-              <div className="mt-4 border-t border-slate-100 pt-4">
+              {customerDisplayEnabled && (
+                <div className="mt-4 border-t border-slate-100 pt-4">
+                <div className="mb-4 flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      {isRtl ? 'معاينة التذكرة' : 'Ticket preview'}
+                    </h3>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                      {isRtl
+                        ? 'عند الإيقاف، تُعرض الصور المحددة فقط على الشاشة الثانية.'
+                        : 'When off, only the selected images appear on the second display.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={
+                      isRtl
+                        ? 'عرض معاينة التذكرة على الشاشة الثانية'
+                        : 'Show ticket preview on second display'
+                    }
+                    aria-checked={form.customerDisplayTicketPreviewEnabled ?? true}
+                    onClick={() =>
+                      setForm((current) => ({
+                        ...current,
+                        customerDisplayTicketPreviewEnabled:
+                          !(current.customerDisplayTicketPreviewEnabled ?? true),
+                      }))
+                    }
+                    className={`relative h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 ${
+                      (form.customerDisplayTicketPreviewEnabled ?? true)
+                        ? 'bg-indigo-600'
+                        : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                        isRtl ? 'right-0.5' : 'left-0.5'
+                      } ${
+                        (form.customerDisplayTicketPreviewEnabled ?? true)
+                          ? isRtl
+                            ? '-translate-x-4'
+                            : 'translate-x-4'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex items-start gap-2.5">
                     <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
@@ -2488,7 +2541,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           </div>
                         </div>
                       ))}
-                    </div>
+                  </div>
                   )}
 
                   {form.customerDisplayScreenSaverEnabled &&
@@ -2500,89 +2553,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </p>
                     )}
                 </div>
-              </div>
+                </div>
+              )}
 
               {customerDisplayError && (
                 <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 flex items-center gap-2">
                   <span>{customerDisplayError}</span>
                 </div>
               )}
-            </section>
-          )}
-
-          {activeSettingsSection === 'general' && (
-            <section
-              className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
-              aria-label={isRtl ? 'خلفية مشغل التطبيقات' : 'Launcher background'}
-            >
-              <h2 className="text-sm font-semibold text-slate-900">
-                {isRtl ? 'خلفية مشغل التطبيقات' : 'Launcher Background'}
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                {isRtl
-                  ? 'اختر صورة لتظهر خلف أيقونات مشغل التطبيقات. PNG أو JPEG أو WebP، بحد أقصى 5 ميجابايت.'
-                  : 'Choose an image to display behind the app launcher. PNG, JPEG, or WebP; maximum 5 MB.'}
-              </p>
-              <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-start">
-                <div className="flex h-32 w-full max-w-sm items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-                  {form.launcherBackgroundDataUrl ? (
-                    <img
-                      src={form.launcherBackgroundDataUrl}
-                      alt={isRtl ? 'معاينة خلفية مشغل التطبيقات' : 'Launcher background preview'}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="text-center text-slate-400">
-                      <Monitor className="mx-auto h-7 w-7" aria-hidden="true" />
-                      <span className="mt-1 block text-xs">
-                        {isRtl ? 'لا توجد صورة محددة' : 'No image selected'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <div className="flex flex-col items-start gap-2">
-                  <input
-                    ref={launcherBackgroundInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={(event) => void handleLauncherBackgroundChange(event)}
-                    disabled={launcherBackgroundSaving}
-                    className="hidden"
-                    aria-label={isRtl ? 'اختيار صورة خلفية المشغل' : 'Choose launcher background image'}
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => launcherBackgroundInputRef.current?.click()}
-                      disabled={launcherBackgroundSaving}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
-                    >
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      {launcherBackgroundSaving
-                        ? isRtl ? 'جارٍ الحفظ...' : 'Saving...'
-                        : form.launcherBackgroundDataUrl
-                          ? isRtl ? 'تغيير الصورة' : 'Choose image'
-                          : isRtl ? 'رفع صورة' : 'Choose image'}
-                    </button>
-                    {form.launcherBackgroundDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRemoveLauncherBackground()}
-                        disabled={launcherBackgroundSaving}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        {isRtl ? 'إزالة الصورة' : 'Remove image'}
-                      </button>
-                    )}
-                  </div>
-                  {launcherBackgroundError && (
-                    <p role="alert" className="text-xs font-medium text-red-700">
-                      {launcherBackgroundError}
-                    </p>
-                  )}
-                </div>
-              </div>
             </section>
           )}
 
@@ -2652,56 +2630,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </section>
           )}
 
-          {activeSettingsSection === 'general' && (
-            <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-              <div className="mb-2 flex items-center gap-3">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
-                  <Globe className="h-4 w-4" />
-                </span>
-                <h2 className="text-sm font-semibold text-slate-900">{t.languageSelect}</h2>
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLanguage('en');
-                    setForm((current) => ({ ...current, appLanguage: 'en' }));
-                  }}
-                  aria-pressed={language === 'en'}
-                  className={`inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 ${
-                    language === 'en'
-                      ? 'border-blue-700 bg-blue-700 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Globe className="h-4 w-4" />
-                  <span>{t.english}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLanguage('ar');
-                    setForm((current) => ({ ...current, appLanguage: 'ar' }));
-                  }}
-                  aria-pressed={language === 'ar'}
-                  className={`inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 ${
-                    language === 'ar'
-                      ? 'border-blue-700 bg-blue-700 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <Globe className="h-4 w-4" />
-                  <span>{t.arabic}</span>
-                </button>
-              </div>
-            </section>
-          )}
-
           {/* Main Settings Form */}
           <form
             id="settings-form"
             onSubmit={handleSubmit}
-            className="space-y-5 text-xs"
+            onKeyDown={(event) => {
+              if (activeSettingsSection !== 'business' || event.key !== 'Enter') return;
+              const target = event.target;
+              if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
+
+              event.preventDefault();
+              const fields = Array.from(
+                event.currentTarget.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+                  'input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]), select'
+                )
+              ).filter((field) => !field.disabled && field.getClientRects().length > 0);
+              const currentIndex = fields.indexOf(target);
+              if (currentIndex >= 0) fields[currentIndex + 1]?.focus();
+            }}
+            className={printDocumentOnly ? 'flex min-h-full flex-1 flex-col space-y-2 text-xs' : 'space-y-5 text-xs'}
           >
             {settingsSaveError && (
               <p className="text-xs text-red-600" role="alert">{settingsSaveError}</p>
@@ -3016,10 +2963,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               activeSettingsSection === 'customers' ||
               activeSettingsSection === 'payment'
             ) && (
-              <div className="space-y-4">
+              <div className={printDocumentOnly ? 'flex flex-1 flex-col' : 'space-y-4'}>
                 {activeSettingsSection !== 'payment' && activeSettingsSection !== 'print' && (
                 <div className="settings-item-list">
-                  {activeSettingsSection === 'general' && (
+                  {activeSettingsSection === 'billing' && (
                   <label className="settings-item-row cursor-pointer">
                     <span className="settings-item-copy">
                       <span className="block text-sm font-semibold text-slate-700">
@@ -3369,7 +3316,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </div>
                   )}
-                  {activeSettingsSection === 'general' && (
+                  {activeSettingsSection === 'billing' && (
                   <div className="settings-item-row settings-input-row">
                     <label className="settings-item-copy text-sm font-semibold text-slate-700">
                       Active Cashier Shift Name
@@ -3503,7 +3450,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </h3>
 
                   <div className="settings-item-list">
-                  {activeSettingsSection === 'general' && (
+                  {activeSettingsSection === 'billing' && (
                   <div className="settings-item-row settings-toggle-row">
                     <div className="settings-item-copy">
                       <span className="font-semibold text-slate-900 block">
@@ -3640,8 +3587,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
 
                 {activeSettingsSection === 'print' && (
-                  <div className="space-y-4">
+                  <div className={printDocumentOnly ? 'flex flex-1 flex-col gap-2' : 'space-y-4'}>
                     {/* Enable KOT & KOT Printer Selection */}
+                    {!printDocumentOnly && (
                     <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
                       <div className="flex items-center justify-between gap-4">
                         <label htmlFor="enable-kot-toggle" className="cursor-pointer">
@@ -3734,28 +3682,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         />
                       </div>
                     </section>
+                    )}
 
                     {/* Voucher-wise Template, Printer & Preview */}
-                    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                        <div className="flex items-center gap-2">
-                          <Printer className="h-4 w-4 text-emerald-700" />
-                          <h3 className="text-sm font-semibold text-slate-900">
-                            {isRtl ? 'قوالب وطابعات السندات' : 'Voucher Templates & Printers'}
-                          </h3>
+                    <section
+                      className={
+                        printDocumentOnly
+                          ? 'flex flex-1 flex-col space-y-2'
+                          : 'rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3'
+                      }
+                    >
+                      {!printDocumentOnly && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                          <div className="flex items-center gap-2">
+                            <Printer className="h-4 w-4 text-emerald-700" />
+                            <h3 className="text-sm font-semibold text-slate-900">
+                              {isRtl ? 'قوالب وطابعات السندات' : 'Voucher Templates & Printers'}
+                            </h3>
+                          </div>
+                          {window.electronAPI?.listPrinters && (
+                            <button
+                              type="button"
+                              onClick={() => void loadPrinters()}
+                              disabled={loadingPrinters}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              <RefreshCw className={`h-3.5 w-3.5 ${loadingPrinters ? 'animate-spin' : ''}`} />
+                              {isRtl ? 'تحديث الطابعات' : 'Refresh Printers'}
+                            </button>
+                          )}
                         </div>
-                        {window.electronAPI?.listPrinters && (
-                          <button
-                            type="button"
-                            onClick={() => void loadPrinters()}
-                            disabled={loadingPrinters}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                          >
-                            <RefreshCw className={`h-3.5 w-3.5 ${loadingPrinters ? 'animate-spin' : ''}`} />
-                            {isRtl ? 'تحديث الطابعات' : 'Refresh Printers'}
-                          </button>
-                        )}
-                      </div>
+                      )}
 
                       {voucherPreviewError && (
                         <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
@@ -3763,11 +3720,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </p>
                       )}
 
-                      <div className="divide-y divide-slate-100">
+                      <div
+                        className={
+                          printDocumentOnly
+                            ? 'flex flex-1 flex-col divide-y divide-slate-100'
+                            : 'divide-y divide-slate-100'
+                        }
+                      >
                         {PRINT_DOCUMENT_OPTIONS.filter(
                           (option) =>
-                            (option.id !== 'kot' || Boolean(form.enableKot)) &&
-                            ((option.id !== 'cash-receipt' && option.id !== 'bank-receipt') || Boolean(form.enableCashReceipt))
+                            printDocumentOnly
+                              ? option.id === printDocumentOnly
+                              : (option.id !== 'kot' || Boolean(form.enableKot)) &&
+                                ((option.id !== 'cash-receipt' && option.id !== 'bank-receipt') || Boolean(form.enableCashReceipt))
                         ).map((option) => {
                           const supportedFormats = getPrintFormats(option.id);
                           const defaultFallbackFormat: PaperWidth =
@@ -3854,8 +3819,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           };
 
                           return (
-                            <div key={option.id} className="py-2.5 first:pt-1 last:pb-1">
-                              <div className="grid grid-cols-1 items-center gap-2.5 lg:grid-cols-[minmax(160px,1.1fr)_minmax(160px,1.2fr)_minmax(160px,1.2fr)_auto]">
+                            <div
+                              key={option.id}
+                              className={
+                                printDocumentOnly
+                                  ? 'flex flex-1 flex-col py-1'
+                                  : 'py-2.5 first:pt-1 last:pb-1'
+                              }
+                            >
+                              <div
+                                className={
+                                  printDocumentOnly
+                                    ? 'grid grid-cols-2 items-center gap-2'
+                                    : 'grid grid-cols-1 items-center gap-2.5 lg:grid-cols-[minmax(160px,1.1fr)_minmax(160px,1.2fr)_minmax(160px,1.2fr)_auto]'
+                                }
+                              >
                                 <button
                                   type="button"
                                   onClick={() => setExpandedVoucher(isExpanded ? null : option.id)}
@@ -3941,10 +3919,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               </div>
 
                               {isExpanded && (
-                                <div className="mt-3 rounded-xl border border-emerald-200/80 bg-emerald-50/30 p-3.5 space-y-4">
+                                <div
+                                  className={
+                                    printDocumentOnly
+                                      ? 'mt-2 flex flex-1 flex-col justify-between gap-3'
+                                      : 'mt-3 rounded-xl border border-emerald-200/80 bg-emerald-50/30 p-3.5 space-y-4'
+                                  }
+                                >
                                   {/* Paper Type & Margins */}
-                                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                                  <div
+                                    className={
+                                      printDocumentOnly
+                                        ? 'grid grid-cols-2 gap-3'
+                                        : 'grid grid-cols-1 gap-4 md:grid-cols-2'
+                                    }
+                                  >
+                                    <div
+                                      className={
+                                        printDocumentOnly
+                                          ? 'space-y-2.5'
+                                          : 'rounded-lg border border-slate-200 bg-white p-3 space-y-2.5'
+                                      }
+                                    >
                                       <label className="block text-xs font-semibold text-slate-900">
                                         {isRtl ? 'نوع الورق' : 'Paper Type'}
                                       </label>
@@ -3999,7 +3995,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       )}
                                     </div>
 
-                                    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                                    <div
+                                      className={
+                                        printDocumentOnly
+                                          ? 'space-y-2.5'
+                                          : 'rounded-lg border border-slate-200 bg-white p-3 space-y-2.5'
+                                      }
+                                    >
                                       <span className="block text-xs font-semibold text-slate-900">
                                         {isRtl ? 'الهوامش (مم)' : 'Margins (mm)'}
                                       </span>
@@ -4063,8 +4065,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   </div>
 
                                   {/* Enable Logo & Choose Logo / Print Languages */}
-                                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                                  <div
+                                    className={
+                                      printDocumentOnly
+                                        ? 'grid grid-cols-2 gap-3'
+                                        : 'grid grid-cols-1 gap-4 md:grid-cols-2'
+                                    }
+                                  >
+                                    <div
+                                      className={
+                                        printDocumentOnly
+                                          ? 'space-y-2.5'
+                                          : 'rounded-lg border border-slate-200 bg-white p-3 space-y-2.5'
+                                      }
+                                    >
                                       <div className="flex items-center justify-between gap-2">
                                         <label
                                           htmlFor={`enable-logo-${option.id}`}
@@ -4110,7 +4124,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       </div>
                                     </div>
 
-                                    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                                    <div
+                                      className={
+                                        printDocumentOnly
+                                          ? 'space-y-2.5'
+                                          : 'rounded-lg border border-slate-200 bg-white p-3 space-y-2.5'
+                                      }
+                                    >
                                       <span className="block text-xs font-semibold text-slate-900">
                                         {isRtl ? 'لغة الطباعة' : 'Print Languages'}
                                       </span>
@@ -4158,11 +4178,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   </div>
 
                                   {/* Invoice Footer */}
-                                  <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                                  <div
+                                    className={
+                                      printDocumentOnly
+                                        ? 'space-y-2.5'
+                                        : 'rounded-lg border border-slate-200 bg-white p-3 space-y-2.5'
+                                    }
+                                  >
                                     <span className="block text-xs font-semibold text-slate-900">
                                       {isRtl ? 'تذييل الفاتورة' : 'Invoice Footer'}
                                     </span>
-                                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                    <div
+                                      className={
+                                        printDocumentOnly
+                                          ? 'grid grid-cols-2 gap-2'
+                                          : 'grid grid-cols-1 gap-2.5 sm:grid-cols-2'
+                                      }
+                                    >
                                       <input
                                         type="text"
                                         value={footerEn}
@@ -4182,6 +4214,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   </div>
 
                                   {/* Save Button */}
+                                  {!printDocumentOnly && (
                                   <div className="flex items-center justify-end gap-2">
                                     {savedNotice && (
                                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
@@ -4200,6 +4233,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                         : (isRtl ? 'حفظ' : 'Save')}
                                     </button>
                                   </div>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -4296,6 +4330,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       { label: isRtl ? 'الرقم الضريبي (VAT)' : 'VAT Number', value: form.taxId, mono: true },
                       { label: isRtl ? 'السجل التجاري (CR)' : 'CR Number', value: form.crNumber, mono: true },
                       { label: isRtl ? 'الهاتف' : 'Phone', value: form.phone, mono: true },
+                      { label: isRtl ? 'البريد الإلكتروني' : 'Email', value: form.email },
                       {
                         label: isRtl ? 'العنوان' : 'Address',
                         value:
@@ -4304,6 +4339,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             form.streetName,
                             form.district,
                             form.city,
+                            form.stateProvince,
                             form.postalCode,
                             form.country,
                           ]
@@ -4621,13 +4657,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">Store Name (English) *</label>
+                    <label className="block font-medium text-slate-700 mb-1">Store Name (English)</label>
                     <input
                       type="text"
-                      required
                       value={form.storeName}
                       onChange={(e) => setForm({ ...form, storeName: e.target.value })}
-                      placeholder="aptPOS Retail"
+                      placeholder="Enter store name"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4635,7 +4670,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div>
                     <div className="mb-1 flex items-center justify-between gap-2">
                       <label className="block font-medium text-slate-700">
-                        Store Name (Arabic) / اسم المتجر بالعربية *
+                        Store Name (Arabic) / اسم المتجر بالعربية
                       </label>
                       <button
                         type="button"
@@ -4662,7 +4697,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       dir="rtl"
                       value={form.storeNameAr || ''}
                       onChange={(e) => setForm({ ...form, storeNameAr: e.target.value })}
-                      placeholder="كاونترلاين للتجزئة"
+                      placeholder="أدخل اسم المتجر"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4676,7 +4711,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       maxLength={10}
                       value={form.crNumber || ''}
                       onChange={(e) => setForm({ ...form, crNumber: e.target.value })}
-                      placeholder="1010123456"
+                      placeholder="Enter CR number"
                       className="w-full px-3 py-2 font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4690,7 +4725,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       maxLength={15}
                       value={form.taxId}
                       onChange={(e) => setForm({ ...form, taxId: e.target.value })}
-                      placeholder="310123456700003"
+                      placeholder="Enter VAT number"
                       className="w-full px-3 py-2 font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4701,7 +4736,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={form.buildingNo || ''}
                       onChange={(e) => setForm({ ...form, buildingNo: e.target.value })}
-                      placeholder="1234"
+                      placeholder="Enter building number"
                       className="w-full px-3 py-2 font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4712,7 +4747,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={form.streetName || ''}
                       onChange={(e) => setForm({ ...form, streetName: e.target.value })}
-                      placeholder="King Fahd Road / طريق الملك فهد"
+                      placeholder="Enter street name"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4723,7 +4758,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={form.district || ''}
                       onChange={(e) => setForm({ ...form, district: e.target.value })}
-                      placeholder="Al Olaya / العليا"
+                      placeholder="Enter district"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4734,7 +4769,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={form.city || ''}
                       onChange={(e) => setForm({ ...form, city: e.target.value })}
-                      placeholder="Riyadh / الرياض"
+                      placeholder="Enter city"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      State / Province / الولاية أو المنطقة
+                    </label>
+                    <input
+                      type="text"
+                      value={form.stateProvince || ''}
+                      onChange={(e) => setForm({ ...form, stateProvince: e.target.value })}
+                      placeholder="Enter state or province"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4746,7 +4794,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       maxLength={5}
                       value={form.postalCode || ''}
                       onChange={(e) => setForm({ ...form, postalCode: e.target.value })}
-                      placeholder="12211"
+                      placeholder="Enter postal code"
                       className="w-full px-3 py-2 font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4755,9 +4803,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <label className="block font-medium text-slate-700 mb-1">Country / الدولة</label>
                     <input
                       type="text"
-                      value={form.country || 'Saudi Arabia'}
+                      value={form.country || ''}
                       onChange={(e) => setForm({ ...form, country: e.target.value })}
-                      placeholder="Saudi Arabia / المملكة العربية السعودية"
+                      placeholder="Enter country"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -4768,20 +4816,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       type="text"
                       value={form.phone}
                       onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                      placeholder="+966 11 234 5678"
+                      placeholder="Enter phone number"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
 
                   <div>
                     <label className="block font-medium text-slate-700 mb-1">
-                      Full Address Line / العنوان بالكامل
+                      Email Address / البريد الإلكتروني
                     </label>
                     <input
-                      type="text"
-                      value={form.address}
-                      onChange={(e) => setForm({ ...form, address: e.target.value })}
-                      placeholder="King Fahd Road, Al Olaya, Riyadh, Saudi Arabia"
+                      type="email"
+                      autoComplete="email"
+                      value={form.email || ''}
+                      onChange={(e) => setForm({ ...form, email: e.target.value })}
+                      placeholder="Enter email address"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -6033,6 +6082,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
         </div>
       )}
+      {!printDocumentOnly && (
       <div className="settings-floating-save">
           {savedNotice && (
             <span className="settings-save-notice" role="status">
@@ -6070,10 +6120,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               disabled={saving}
               className="settings-save-button"
             >
-              {saving ? 'Saving...' : isRtl ? 'حفظ الإعدادات' : 'Save All Settings'}
+              {saving
+                ? 'Saving...'
+                : printDocumentOnly
+                  ? isRtl
+                    ? 'حفظ إعدادات فاتورة المبيعات'
+                    : 'Save Sales Invoice Settings'
+                  : isRtl
+                    ? 'حفظ الإعدادات'
+                    : 'Save All Settings'}
             </button>
           )}
       </div>
+      )}
     </div>
   );
 };

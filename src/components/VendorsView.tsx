@@ -560,7 +560,7 @@ export const VendorsView: React.FC<VendorsViewProps> = ({
                     maxLength={10}
                     value={form.crNumber}
                     onChange={(e) => setForm({ ...form, crNumber: e.target.value })}
-                    placeholder="1010123456"
+                    placeholder="Enter CR number"
                     className="w-full px-3 py-2 font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                   />
                 </div>

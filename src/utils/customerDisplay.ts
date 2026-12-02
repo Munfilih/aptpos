@@ -7,6 +7,8 @@ import type {
 
 export type { ScreenSaverImageItem, ScreenSaverTransitionEffect };
 
+export const BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY = 'aptpos.customer-display.enabled';
+
 export const VALID_SCREEN_SAVER_TRANSITIONS: ScreenSaverTransitionEffect[] = [
   'fade',
   'zoom-in',
@@ -88,6 +90,7 @@ export interface CustomerDisplaySnapshot {
   currencySymbol: string;
   customerName?: string;
   showProductImages?: boolean;
+  ticketPreviewEnabled?: boolean;
   lines: CustomerDisplayLine[];
   grossTotal?: number;
   subtotal: number;
@@ -122,6 +125,7 @@ export type CustomerDisplayMessage =
       storeLogoDataUrl?: string;
       currencySymbol?: string;
       taxRate?: number;
+      ticketPreviewEnabled?: boolean;
       screenSaver: CustomerDisplayScreenSaverConfig;
     };
 

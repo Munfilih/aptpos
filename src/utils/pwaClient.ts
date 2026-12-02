@@ -67,19 +67,23 @@ export function isRemoteLanBrowser(): boolean {
 }
 
 function generatePwaSystemCode(): string {
-  const bytes = new Uint8Array(10);
-  crypto.getRandomValues(bytes);
-  const codeValue = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
-    .toUpperCase();
-  return `APT-${codeValue.match(/.{4}/g)!.join('-')}`;
+  let code = '';
+  while (code.length < 12) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    for (const byte of bytes) {
+      if (byte < 250) code += String(byte % 10);
+      if (code.length === 12) break;
+    }
+  }
+  return code;
 }
 
 export function getOrCreatePwaSystemCode(): string {
   if (cachedPwaSystemCode) return cachedPwaSystemCode;
   try {
     const existing = localStorage.getItem(PWA_SYSTEM_CODE_KEY);
-    if (existing && (/^\d{10}$/.test(existing) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(existing))) {
+    if (existing && /^\d{12}$/.test(existing)) {
       cachedPwaSystemCode = existing;
       return existing;
     }
@@ -90,7 +94,7 @@ export function getOrCreatePwaSystemCode(): string {
   } catch {
     try {
       const existing = sessionStorage.getItem(PWA_SESSION_SYSTEM_CODE_KEY);
-      if (existing && (/^\d{10}$/.test(existing) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(existing))) {
+      if (existing && /^\d{12}$/.test(existing)) {
         cachedPwaSystemCode = existing;
         return existing;
       }

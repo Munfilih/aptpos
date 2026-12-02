@@ -54,6 +54,7 @@ import { calculateSaleReturnRefund } from '../src/utils/saleReturns';
 import { calculateSalesTax } from '../src/utils/salesTax';
 import { isFlyErpServiceCategory } from '../src/utils/flyErpServices';
 import { getKotNumberFromInvoice } from '../src/utils/documentNumbers';
+import { createFallbackSystemCode, readPersistentSystemCode } from './systemIdentity';
 
 const DATA_DIR = process.env.POS_DATA_DIR || path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'pos.sqlite');
@@ -282,6 +283,7 @@ function initSchema(database: Database): void {
       tax_rate REAL,
       tax_amount REAL,
       discount_amount REAL,
+      unit_cost REAL,
       FOREIGN KEY (sale_id) REFERENCES sales(id)
     );
 
@@ -601,6 +603,7 @@ function initSchema(database: Database): void {
     'ALTER TABLE sale_items ADD COLUMN tax_rate REAL',
     'ALTER TABLE sale_items ADD COLUMN tax_amount REAL',
     'ALTER TABLE sale_items ADD COLUMN discount_amount REAL',
+    'ALTER TABLE sale_items ADD COLUMN unit_cost REAL',
     'ALTER TABLE sales ADD COLUMN tax_type TEXT',
     'ALTER TABLE sales ADD COLUMN customer_id INTEGER',
     'ALTER TABLE sales ADD COLUMN invoice_date TEXT',
@@ -882,18 +885,6 @@ function seedInitialData(database: Database): void {
 
   if (settingsCount === 0) {
     const defaultSettings: Record<string, string> = {
-      storeName: 'aptPOS Retail',
-      storeNameAr: 'ابت بوس للتجزئة',
-      crNumber: '1010123456',
-      taxId: '310123456700003',
-      address: 'King Fahd Road, Al Olaya, Riyadh, Saudi Arabia',
-      buildingNo: '1234',
-      streetName: 'King Fahd Rd',
-      district: 'Al Olaya',
-      city: 'Riyadh',
-      postalCode: '12211',
-      country: 'Saudi Arabia',
-      phone: '+966 11 234 5678',
       taxRate: '15.0',
       taxType: 'inclusive',
       currencySymbol: 'SAR',
@@ -910,6 +901,39 @@ function seedInitialData(database: Database): void {
       stmt.run([k, v]);
     }
     stmt.free();
+  }
+
+  const businessDefaultsMigration = database.exec(
+    "SELECT value FROM settings WHERE key = 'businessDetailsDefaultsRemovedV1'"
+  );
+  if (String(businessDefaultsMigration[0]?.values[0]?.[0] ?? '') !== '1') {
+    const legacyBusinessDefaults: Record<string, string> = {
+      storeName: 'aptPOS Retail',
+      storeNameAr: 'ابت بوس للتجزئة',
+      crNumber: '1010123456',
+      taxId: '310123456700003',
+      address: 'King Fahd Road, Al Olaya, Riyadh, Saudi Arabia',
+      buildingNo: '1234',
+      streetName: 'King Fahd Rd',
+      district: 'Al Olaya',
+      city: 'Riyadh',
+      postalCode: '12211',
+      country: 'Saudi Arabia',
+      phone: '+966 11 234 5678',
+    };
+    const clearLegacyBusinessDefaults = database.prepare(
+      'UPDATE settings SET value = ? WHERE key = ? AND value = ?'
+    );
+    try {
+      for (const [key, value] of Object.entries(legacyBusinessDefaults)) {
+        clearLegacyBusinessDefaults.run(['', key, value]);
+      }
+    } finally {
+      clearLegacyBusinessDefaults.free();
+    }
+    database.run(
+      "INSERT OR REPLACE INTO settings (key, value) VALUES ('businessDetailsDefaultsRemovedV1', '1')"
+    );
   }
 
   const usersCountRes = database.exec('SELECT COUNT(*) as cnt FROM users');
@@ -1851,20 +1875,22 @@ export async function getSettings(): Promise<StoreSettings> {
   }
 
   return {
-    storeName: map.storeName || 'aptPOS Retail',
-    storeNameAr: map.storeNameAr || 'ابت بوس للتجزئة',
+    storeName: map.storeName || '',
+    storeNameAr: map.storeNameAr || '',
     storeLogoDataUrl: map.storeLogoDataUrl || undefined,
     launcherBackgroundDataUrl: map.launcherBackgroundDataUrl || undefined,
-    crNumber: map.crNumber || '1010123456',
-    address: map.address || 'King Fahd Road, Al Olaya, Riyadh, Saudi Arabia',
-    buildingNo: map.buildingNo || '1234',
-    streetName: map.streetName || 'King Fahd Rd',
-    district: map.district || 'Al Olaya',
-    city: map.city || 'Riyadh',
-    postalCode: map.postalCode || '12211',
-    country: map.country || 'Saudi Arabia',
-    phone: map.phone || '+966 11 234 5678',
-    taxId: map.taxId || '310123456700003',
+    crNumber: map.crNumber || '',
+    address: map.address || '',
+    buildingNo: map.buildingNo || '',
+    streetName: map.streetName || '',
+    district: map.district || '',
+    city: map.city || '',
+    stateProvince: map.stateProvince || '',
+    postalCode: map.postalCode || '',
+    country: map.country || '',
+    phone: map.phone || '',
+    email: map.email || '',
+    taxId: map.taxId || '',
     taxRate: Number(map.taxRate ?? 15.0),
     taxType: (map.taxType === 'exclusive' ? 'exclusive' : 'inclusive') as 'inclusive' | 'exclusive',
     currencySymbol: map.currencySymbol || 'SAR',
@@ -1875,6 +1901,7 @@ export async function getSettings(): Promise<StoreSettings> {
     cashierName: map.cashierName || 'Cashier / الكاشير',
     posScreenLayout: map.posScreenLayout === 'rpos' ? 'rpos' : 'pos',
     customerDisplayShowProductImages: map.customerDisplayShowProductImages !== 'false',
+    customerDisplayTicketPreviewEnabled: map.customerDisplayTicketPreviewEnabled !== 'false',
     customerDisplayScreenSaverEnabled: map.customerDisplayScreenSaverEnabled === 'true',
     customerDisplayScreenSaverTimeoutSec: (() => {
       const val = Number(map.customerDisplayScreenSaverTimeoutSec);
@@ -2129,7 +2156,7 @@ export async function listSales(): Promise<Sale[]> {
     `SELECT si.id, si.sale_id, si.product_id, si.sku, si.product_name, si.quantity,
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
-            p.tax_rate AS product_tax_rate, si.description
+            p.tax_rate AS product_tax_rate, si.description, si.unit_cost
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      ORDER BY si.id ASC`
@@ -2159,6 +2186,7 @@ export async function listSales(): Promise<Sale[]> {
             : undefined,
         taxAmount: row[13] === null || row[13] === undefined ? undefined : Number(row[13]),
         discountAmount: row[14] === null || row[14] === undefined ? undefined : Number(row[14]),
+        unitCost: row[17] === null || row[17] === undefined ? undefined : Number(row[17]),
       };
       const list = itemsBySale.get(item.saleId) || [];
       list.push(item);
@@ -2267,7 +2295,7 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
     `SELECT si.id, si.sale_id, si.product_id, si.sku, si.product_name, si.quantity,
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
-            p.tax_rate AS product_tax_rate, si.description
+            p.tax_rate AS product_tax_rate, si.description, si.unit_cost
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      WHERE si.sale_id = ?
@@ -2312,6 +2340,7 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
             : undefined,
       taxAmount: iRow[13] === null || iRow[13] === undefined ? undefined : Number(iRow[13]),
       discountAmount: iRow[14] === null || iRow[14] === undefined ? undefined : Number(iRow[14]),
+      unitCost: iRow[17] === null || iRow[17] === undefined ? undefined : Number(iRow[17]),
       returnedQuantity: returnedQuantities.get(itemId) || 0,
     };
   });
@@ -2413,7 +2442,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
   if (input.taxType !== undefined && input.taxType !== 'inclusive' && input.taxType !== 'exclusive') {
     throw new Error('Invoice tax type must be inclusive or exclusive.');
   }
-  const saleTaxType = settings.taxType;
+  const saleTaxType = input.taxType ?? settings.taxType;
 
   if (!input.items || input.items.length === 0) {
     throw new Error('Cart cannot be empty.');
@@ -2426,6 +2455,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
     product: Product;
     quantity: number;
     unitPrice: number;
+    unitCost: number;
     lineTotal: number;
     unitId: string;
     unitName: string;
@@ -2483,6 +2513,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
       product: productForSale,
       quantity: reqItem.quantity,
       unitPrice,
+      unitCost: Number((product.costPrice * unitsPerBase).toFixed(2)),
       lineTotal,
       unitId: multiUnit?.id || '',
       unitName: multiUnit?.name || product.unit,
@@ -2718,8 +2749,8 @@ export async function createSale(input: CreateSaleInput): Promise<{
     database.run(
       `INSERT INTO sale_items (
          sale_id, product_id, sku, product_name, quantity, unit_price, line_total, name_ar, description,
-         unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         saleId,
         item.product.id,
@@ -2736,6 +2767,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
         item.taxRate,
         taxLine.taxAmount,
         taxLine.discountAmount,
+        item.unitCost,
       ]
     );
     const itemIdRes = database.exec('SELECT last_insert_rowid()');
@@ -2750,6 +2782,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
       quantity: item.quantity,
       unitPrice: item.unitPrice,
       lineTotal: item.lineTotal,
+      unitCost: item.unitCost,
       unitId: item.unitId || undefined,
       unitName: item.unitName,
       unitsPerBase: item.unitsPerBase,
@@ -3848,15 +3881,26 @@ function getSystemCode(database: Database): string {
   );
   const current = existing[0]?.values[0];
   const currentSystemCode = String(current?.[0] || '').trim().toUpperCase();
+  const configuredSystemCode = String(process.env.POS_SYSTEM_CODE || '').trim().toUpperCase();
+  const configuredSystemCodeIsValid = /^\d{12}$/.test(configuredSystemCode);
+  const persistentSystemCode = configuredSystemCodeIsValid
+    ? null
+    : readPersistentSystemCode(DATA_DIR);
+  const preferredSystemCode = configuredSystemCodeIsValid
+    ? configuredSystemCode
+    : persistentSystemCode || '';
+  const preferConfiguredSystemCode =
+    (process.env.POS_SYSTEM_CODE_AUTHORITATIVE === 'true' && configuredSystemCodeIsValid) ||
+    (!configuredSystemCodeIsValid && Boolean(persistentSystemCode));
 
   if (
     current &&
-    (/^\d{10}$/.test(currentSystemCode) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(currentSystemCode))
+    /^\d{12}$/.test(currentSystemCode) &&
+    (!preferConfiguredSystemCode || currentSystemCode === preferredSystemCode)
   ) {
     return currentSystemCode;
   }
-  const codeValue = randomBytes(10).toString('hex').toUpperCase();
-  const systemCode = `APT-${codeValue.match(/.{4}/g)!.join('-')}`;
+  const systemCode = preferredSystemCode || createFallbackSystemCode();
   if (current) {
     database.run(
       'UPDATE app_installation SET system_code = ? WHERE id = 1',
@@ -5459,7 +5503,7 @@ export async function updateSaleInvoice(
   if (input.taxType !== undefined && input.taxType !== 'inclusive' && input.taxType !== 'exclusive') {
     throw new Error('Invoice tax type must be inclusive or exclusive.');
   }
-  const saleTaxType = settings.taxType;
+  const saleTaxType = input.taxType ?? settings.taxType;
   let customerName = (input.customerName || '').trim() || target.customerName;
   let customerId =
     input.customerId !== undefined
@@ -5499,6 +5543,7 @@ export async function updateSaleInvoice(
     product: Product;
     quantity: number;
     unitPrice: number;
+    unitCost: number;
     lineTotal: number;
     unitId: string;
     unitName: string;
@@ -5551,6 +5596,7 @@ export async function updateSaleInvoice(
       product,
       quantity: item.quantity,
       unitPrice,
+      unitCost: Number((product.costPrice * unitsPerBase).toFixed(2)),
       lineTotal: Number((unitPrice * item.quantity).toFixed(2)),
       unitId: multiUnit?.id || '',
       unitName: multiUnit?.name || product.unit,
@@ -5653,8 +5699,8 @@ export async function updateSaleInvoice(
       database.run(
         `INSERT INTO sale_items (
            sale_id, product_id, sku, product_name, quantity, unit_price, line_total, name_ar, description,
-           unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           saleId,
           item.product.id,
@@ -5671,6 +5717,7 @@ export async function updateSaleInvoice(
           item.taxRate,
           taxLine.taxAmount,
           taxLine.discountAmount,
+          item.unitCost,
         ]
       );
     }

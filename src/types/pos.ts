@@ -282,6 +282,7 @@ export interface SaleItem {
   unitId?: string;
   unitName?: string;
   unitsPerBase?: number;
+  unitCost?: number;
   returnedQuantity?: number;
   taxRate?: number;
   taxAmount?: number;
@@ -606,9 +607,11 @@ export interface StoreSettings {
   streetName?: string; // اسم الشارع (Street Name)
   district?: string; // الحي (District)
   city?: string; // المدينة (City - Riyadh, Jeddah, etc.)
+  stateProvince?: string; // State or province
   postalCode?: string; // الرمز البريدي (Postal Code)
   country?: string; // الدولة (Country - Saudi Arabia)
   phone: string;
+  email?: string;
   taxId: string; // الرقم الضريبي (Saudi VAT ID - 15 digits)
   taxRate: number; // ضريبة القيمة المضافة (Saudi standard 15%)
   taxType: TaxType; // 'inclusive' (tax included in retail price) or 'exclusive' (tax added on top)
@@ -622,6 +625,7 @@ export interface StoreSettings {
   // POS Screen & Layout Models
   posScreenLayout: PosScreenLayout;
   customerDisplayShowProductImages?: boolean;
+  customerDisplayTicketPreviewEnabled?: boolean;
   customerDisplayScreenSaverEnabled?: boolean;
   customerDisplayScreenSaverTimeoutSec?: number;
   customerDisplayScreenSaverSlideDurationSec?: number;

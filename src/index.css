@@ -111,7 +111,7 @@
   display: grid;
   grid-template-columns: 0.92fr 1.08fr;
   border: 1px solid rgb(255 255 255 / 0.1);
-  border-radius: 28px;
+  border-radius: var(--app-common-radius);
   overflow: hidden;
   background: #140b24;
   box-shadow:
@@ -165,7 +165,7 @@
   align-items: center;
   justify-content: center;
   margin-bottom: 28px;
-  border-radius: 18px;
+  border-radius: var(--app-common-radius);
   border: 1px solid rgb(216 180 254 / 0.28);
   background: linear-gradient(145deg, rgb(126 34 206 / 0.9), rgb(88 28 135 / 0.96));
   box-shadow:
@@ -194,7 +194,7 @@
   gap: 7px;
   padding: 8px 10px;
   border: 1px solid rgb(255 255 255 / 0.08);
-  border-radius: 999px;
+  border-radius: var(--app-common-radius);
   background: rgb(255 255 255 / 0.04);
   color: rgb(226 232 240);
   font-size: 11px;
@@ -211,7 +211,7 @@
   flex-direction: column;
   justify-content: center;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--app-common-radius);
   padding: 42px;
   box-shadow: none;
 }
@@ -225,7 +225,7 @@
 
 .login-submit {
   border: 1px solid rgb(196 181 253 / 0.16);
-  border-radius: 10px;
+  border-radius: var(--app-common-radius);
   background: linear-gradient(120deg, #7c3aed, #a855f7 58%, #c026d3);
   box-shadow: 0 12px 28px rgb(126 34 206 / 0.22);
 }
@@ -310,6 +310,7 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
+  --app-common-radius: 5px;
 
   /* Core surface & ink seeds */
   --theme-bg: #f4f7fb;
@@ -423,12 +424,12 @@
   --color-blue-50: color-mix(in oklch, var(--theme-accent) 12%, var(--theme-surface));
   --color-blue-100: color-mix(in oklch, var(--theme-accent) 20%, var(--theme-surface));
   --color-blue-200: color-mix(in oklch, var(--theme-accent) 32%, var(--theme-border));
-  --color-red-50: color-mix(in oklch, var(--theme-danger) 12%, var(--theme-surface));
-  --color-red-100: color-mix(in oklch, var(--theme-danger) 20%, var(--theme-surface));
-  --color-red-200: color-mix(in oklch, var(--theme-danger) 32%, var(--theme-border));
-  --color-rose-50: color-mix(in oklch, var(--theme-danger) 12%, var(--theme-surface));
-  --color-rose-100: color-mix(in oklch, var(--theme-danger) 20%, var(--theme-surface));
-  --color-rose-200: color-mix(in oklch, var(--theme-danger) 32%, var(--theme-border));
+  --color-red-50: var(--theme-surface-raised);
+  --color-red-100: var(--theme-surface);
+  --color-red-200: var(--theme-border);
+  --color-rose-50: var(--theme-surface-raised);
+  --color-rose-100: var(--theme-surface);
+  --color-rose-200: var(--theme-border);
   --color-emerald-50: color-mix(in oklch, var(--theme-success) 12%, var(--theme-surface));
   --color-emerald-100: color-mix(in oklch, var(--theme-success) 20%, var(--theme-surface));
   --color-emerald-200: color-mix(in oklch, var(--theme-success) 32%, var(--theme-border));
@@ -596,6 +597,29 @@
   background-color: color-mix(in oklch, var(--theme-surface) 95%, transparent);
 }
 
+[data-theme="medium"].pos-app-shell[data-screen-mode="erp"] [class~="bg-white/95"],
+[data-theme="medium"].pos-app-shell[data-screen-mode="flyerp"] [class~="bg-white/95"] {
+  background-color: var(--theme-surface-raised);
+}
+
+[data-theme="medium"] .app-launcher-backdrop [class~="bg-white/95"],
+[data-theme="medium"] .app-launcher-backdrop [class~="bg-white/70"] {
+  background-color: var(--theme-surface-raised);
+}
+
+[data-theme="medium"] [class~="bg-red-500/10"] {
+  background-color: color-mix(in oklch, var(--theme-surface-raised) 10%, transparent);
+}
+
+[data-theme="medium"] [class~="bg-red-500/15"] {
+  background-color: color-mix(in oklch, var(--theme-surface-raised) 15%, transparent);
+}
+
+[data-theme="medium"] [class~="border-red-400/30"],
+[data-theme="medium"] [class~="border-red-400/40"] {
+  border-color: color-mix(in oklch, var(--theme-border) 35%, transparent);
+}
+
 :is([data-theme="medium"], [data-theme="dark"]) [data-pos-checkout-panel] {
   background-color: var(--theme-surface);
   border-color: var(--theme-border);
@@ -728,6 +752,11 @@
   background-color: var(--theme-bg);
   background-image: var(--theme-shell-gradient);
   color: var(--theme-ink);
+}
+
+.sales-screen-compact-hints input::placeholder,
+.sales-screen-compact-hints textarea::placeholder {
+  font-size: 11px;
 }
 
 .win11-titlebar {
@@ -938,6 +967,25 @@
 .win11-launcher-icon[data-art="logout"] {
   --launcher-art-light: #fda4af;
   --launcher-art-dark: #e11d48;
+}
+
+[data-theme="medium"] .win11-launcher-icon[data-art="sales"],
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-history"],
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-settings"],
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-return"],
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-order"],
+[data-theme="medium"] .win11-launcher-icon[data-art="logout"] {
+  --launcher-art-light: #d1d5db;
+  --launcher-art-dark: #64748b;
+}
+
+[data-theme="medium"] .win11-launcher-icon[data-art="sales"] .launcher-art-svg,
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-history"] .launcher-art-svg,
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-settings"] .launcher-art-svg,
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-return"] .launcher-art-svg,
+[data-theme="medium"] .win11-launcher-icon[data-art="sales-order"] .launcher-art-svg,
+[data-theme="medium"] .win11-launcher-icon[data-art="logout"] .launcher-art-svg {
+  filter: grayscale(1) drop-shadow(0 2px 3px rgb(15 23 42 / 0.22));
 }
 
 * {
@@ -1312,7 +1360,7 @@
   min-height: 2.125rem;
   flex: 0 0 auto;
   border: 1px solid transparent;
-  border-radius: 0.45rem;
+  border-radius: var(--app-common-radius);
   background: transparent;
   padding: 0.375rem 0.8rem;
   color: var(--theme-ink-muted);
@@ -1362,7 +1410,7 @@
 .settings-save-button {
   min-height: 2.5rem;
   border: 1px solid var(--theme-accent-hover);
-  border-radius: 0.55rem;
+  border-radius: var(--app-common-radius);
   background: var(--theme-accent);
   padding: 0.5rem 1rem;
   color: var(--theme-accent-ink);
@@ -1398,7 +1446,7 @@
 .settings-view .settings-item-list {
   overflow: hidden;
   border: 1px solid var(--theme-border);
-  border-radius: 0.65rem;
+  border-radius: var(--app-common-radius);
   background: var(--theme-surface);
   box-shadow: var(--theme-shadow-sm);
 }
@@ -1406,7 +1454,7 @@
 .settings-view input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 .settings-view select,
 .settings-view textarea {
-  border-radius: 0.5rem;
+  border-radius: var(--app-common-radius);
   border-color: var(--theme-border-strong);
   background: var(--theme-surface-sunken);
   color: var(--theme-ink);
@@ -1487,7 +1535,7 @@
   min-width: 0;
   max-width: 22rem;
   flex: none;
-  border-radius: 0.5rem;
+  border-radius: var(--app-common-radius);
 }
 
 @media (max-width: 767px) {
@@ -1525,9 +1573,9 @@
   }
 }
 
-/* Crisp, reduced corner roundness across all buttons */
+/* Use one subtle corner radius across app buttons. */
 button:not(.rounded-none):not([role="switch"]) {
-  border-radius: 5px !important;
+  border-radius: var(--app-common-radius) !important;
 }
 
 /* ==========================================================================
@@ -1575,4 +1623,11 @@ button:not(.rounded-none):not([role="switch"]) {
 
 .receipt-preview-controls {
   z-index: 220 !important;
+}
+
+body [class*="rounded"]:not([class*="rounded-full"]),
+body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+body select,
+body textarea {
+  border-radius: var(--app-common-radius) !important;
 }

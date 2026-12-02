@@ -250,7 +250,7 @@ interface SellingPriceWarning {
 
 type ProductHistoryTab = 'purchases' | 'purchaseReturns' | 'sales' | 'salesReturns' | 'details';
 
-export const PurchasesView: React.FC<PurchasesViewProps> = ({
+const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
   isActive,
   page,
   mode = 'purchase',
@@ -3837,3 +3837,5 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     </div>
   );
 };
+
+export const PurchasesView = React.memo(PurchasesViewInner);

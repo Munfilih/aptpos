@@ -2097,6 +2097,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       currencySymbol: settings.currencySymbol || 'SAR',
       customerName: customerName.trim() || undefined,
       showProductImages,
+      ticketPreviewEnabled: settings.customerDisplayTicketPreviewEnabled ?? true,
       lines: cart.map((item, index) => ({
         id: item.lineId || `${item.product.id}:${index}`,
         name: item.product.name,
@@ -2189,6 +2190,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     settings.address,
     settings.city,
     settings.currencySymbol,
+    settings.customerDisplayTicketPreviewEnabled,
     settings.customerDisplayShowProductImages,
     settings.customerDisplayScreenSaverEnabled,
     settings.customerDisplayScreenSaverTimeoutSec,
@@ -3766,14 +3768,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                           key={method}
                           type="button"
                           onClick={() => handlePaymentMethodSelection(method)}
-                          className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-xs font-bold transition-colors ${
+                          className={`flex h-10 min-w-0 items-center justify-center gap-1 rounded-lg border px-1.5 text-xs font-bold transition-colors ${
                             selected
                               ? 'border-blue-700 bg-blue-700 text-white'
                               : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          {method === 'Cash' ? <Banknote className="h-3.5 w-3.5" /> : <CreditCard className="h-3.5 w-3.5" />}
-                          {paymentMethodLabel(method)}
+                          {method === 'Cash' ? <Banknote className="h-3.5 w-3.5 shrink-0" /> : <CreditCard className="h-3.5 w-3.5 shrink-0" />}
+                          <span className="truncate">{paymentMethodLabel(method)}</span>
                         </button>
                       );
                     })}
@@ -4545,7 +4547,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         key={method}
                         type="button"
                         onClick={() => handlePaymentMethodSelection(method)}
-                        className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-xs font-bold transition-colors ${
+                        className={`flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-md border px-2 text-xs font-bold transition-colors ${
                           selected
                             ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
                             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'

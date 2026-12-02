@@ -67,8 +67,11 @@ export function formatZatcaTimestamp(dateInput?: string | Date): string {
  * Generate ZATCA Phase 1 & Phase 2 TLV Base64 payload
  */
 export function generateZatcaTlvBase64(params: ZatcaQrParams): string {
-  const seller = (params.sellerName || 'aptPOS Retail').trim();
-  const vat = (params.vatNumber || '300000000000003').trim();
+  const seller = params.sellerName.trim();
+  const vat = params.vatNumber.trim();
+  if (!seller || !vat) {
+    throw new Error('Seller name and VAT number are required to generate a ZATCA QR code.');
+  }
   const time = formatZatcaTimestamp(params.timestamp);
   const total = Number(params.totalAmount || 0).toFixed(2);
   const tax = Number(params.taxAmount || 0).toFixed(2);

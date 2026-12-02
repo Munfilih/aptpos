@@ -15,15 +15,17 @@ import {
   DEFAULT_SERVER_PORT,
   defaultTerminalConfig,
   discoverLanServers,
-  readOrCreateLocalSystemCode,
   readTerminalConfig,
-  saveLocalSystemCode,
   sanitizeTerminalConfig,
   startLanDiscoveryResponder,
   testServerConnection,
   writeTerminalConfig,
   type TerminalConfig,
 } from './networkHelper.js';
+import {
+  readOrCreateLocalSystemIdentity,
+  saveLocalSystemCode,
+} from './installationIdentity.js';
 
 // pdf-to-printer is CommonJS — load via createRequire to stay compatible with ESM Electron main
 const _require = createRequire(import.meta.url);
@@ -131,11 +133,11 @@ async function readCustomerDisplayEnabled(): Promise<boolean> {
     ) {
       return parsed.enabled;
     }
-    return true;
+    return false;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-    console.error('Could not read customer display preferences; defaulting to enabled.', error);
-    return true;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    console.error('Could not read customer display preferences; defaulting to disabled.', error);
+    return false;
   }
 }
 
@@ -166,10 +168,11 @@ let mainWindow: BrowserWindow | null = null;
 let backendServer: Server | null = null;
 let discoverySocket: dgram.Socket | null = null;
 let activeTerminalConfig: TerminalConfig = defaultTerminalConfig();
-let localHardwareSystemCode = '';
+let localSystemCode = '';
+let localInstallationId = '';
 let isRecoveryScreenActive = false;
 let trustedOrigin = '';
-let customerDisplayEnabled = true;
+let customerDisplayEnabled = false;
 let customerDisplayWindow: BrowserWindow | null = null;
 let customerDisplayDisplayId: number | null = null;
 let sharedPrintWindow: BrowserWindow | null = null;
@@ -917,6 +920,7 @@ async function startBackendServer(config: TerminalConfig): Promise<number> {
   const port = config.serverPort || PRODUCTION_PORT;
   process.env.NODE_ENV = 'production';
   process.env.POS_DATA_DIR = path.join(app.getPath('userData'), 'data');
+  process.env.POS_SYSTEM_CODE = localSystemCode;
   process.env.POS_PORT = String(port);
   process.env.POS_HOST = config.mode === 'primary-server' ? '0.0.0.0' : '127.0.0.1';
   process.env.POS_TERMINAL_MODE = config.mode;
@@ -941,7 +945,7 @@ async function startBackendServer(config: TerminalConfig): Promise<number> {
       return {
         port,
         storeName: check.storeName || 'aptPOS Primary Server',
-        primarySystemCode: check.primarySystemCode || localHardwareSystemCode,
+        primarySystemCode: check.primarySystemCode || localSystemCode,
         serverVersion: check.serverVersion || app.getVersion(),
       };
     });
@@ -1860,10 +1864,14 @@ ipcMain.handle('pos:terminal:save-config', async (event, rawConfig: unknown) => 
 
 ipcMain.handle('pos:terminal:get-system-code', async (event) => {
   assertTrustedSender(event, true);
-  if (!localHardwareSystemCode) {
-    localHardwareSystemCode = await readOrCreateLocalSystemCode(app.getPath('userData'));
+  if (!localSystemCode) {
+    const identity = await readOrCreateLocalSystemIdentity(app.getPath('userData'));
+    localInstallationId = identity.installationId;
+    localSystemCode = identity.systemCode;
+    process.env.POS_SYSTEM_CODE = localSystemCode;
+    process.env.POS_SYSTEM_CODE_AUTHORITATIVE = String(identity.preferPersistedSystemCode);
   }
-  return localHardwareSystemCode;
+  return localSystemCode;
 });
 
 ipcMain.handle('pos:terminal:discover-lan', async (event) => {
@@ -1981,7 +1989,13 @@ if (!app.requestSingleInstanceLock()) {
       }
       customerDisplayEnabled = await readCustomerDisplayEnabled();
       activeTerminalConfig = await readTerminalConfig(app.getPath('userData'));
-      localHardwareSystemCode = await readOrCreateLocalSystemCode(app.getPath('userData'));
+      const localIdentity = await readOrCreateLocalSystemIdentity(app.getPath('userData'));
+      localInstallationId = localIdentity.installationId;
+      localSystemCode = localIdentity.systemCode;
+      process.env.POS_SYSTEM_CODE = localSystemCode;
+      process.env.POS_SYSTEM_CODE_AUTHORITATIVE = String(
+        localIdentity.preferPersistedSystemCode
+      );
       initializeAutoUpdater();
 
       if (!isDev && activeTerminalConfig.mode === 'client') {
@@ -1993,7 +2007,7 @@ if (!app.requestSingleInstanceLock()) {
           isRecoveryScreenActive = true;
           const recoveryHtml = buildClientRecoveryHtml(
             activeTerminalConfig,
-            localHardwareSystemCode,
+            localSystemCode,
             connection.error || `Could not connect to Primary Server at ${host}:${port}.`
           );
           const { workArea } = screen.getPrimaryDisplay();
@@ -2021,7 +2035,7 @@ if (!app.requestSingleInstanceLock()) {
         isRecoveryScreenActive = false;
         attachClientIdentityHeaders(
           targetOrigin,
-          localHardwareSystemCode,
+          localSystemCode,
           activeTerminalConfig.terminalName
         );
         createWindow(targetOrigin, currentScreenMode);
@@ -2043,18 +2057,17 @@ if (!app.requestSingleInstanceLock()) {
       const systemCode = typeof codeResult.systemCode === 'string'
         ? codeResult.systemCode.trim().toUpperCase()
         : '';
-      if (
-        !codeResponse.ok ||
-        (!/^\d{10}$/.test(systemCode) && !/^APT(?:-[A-Z0-9]{4}){5}$/.test(systemCode))
-      ) {
+      if (!codeResponse.ok || !/^\d{12}$/.test(systemCode)) {
         throw new Error(
           typeof codeResult.error === 'string'
             ? codeResult.error
             : 'Could not load this installation’s System Code.'
         );
       }
-      localHardwareSystemCode = systemCode;
-      await saveLocalSystemCode(app.getPath('userData'), systemCode);
+      localSystemCode = systemCode;
+      await saveLocalSystemCode(app.getPath('userData'), systemCode, localInstallationId);
+      process.env.POS_SYSTEM_CODE = systemCode;
+      process.env.POS_SYSTEM_CODE_AUTHORITATIVE = 'true';
       createWindow(targetUrl, currentScreenMode);
       if (app.isPackaged) {
         setTimeout(() => {

@@ -1,10 +1,45 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import {
+  createSystemCodeFromInstallationId,
+  readOrCreateLocalSystemIdentity,
+} from '../electron/installationIdentity';
 
 export interface LocalLanAddress {
   interfaceName: string;
   address: string;
   cidr: string | null;
   mac: string;
+}
+
+let cachedPersistentSystemCode: string | null = null;
+
+function resolveDefaultUserDataDir(dataDir: string): string {
+  if (process.env.POS_DATA_DIR) {
+    return path.dirname(dataDir);
+  }
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    const aptPosDir = path.join(process.env.APPDATA, 'aptPOS');
+    const legacyDir = path.join(process.env.APPDATA, 'Counterline POS');
+    if (fs.existsSync(aptPosDir) || !fs.existsSync(legacyDir)) {
+      return aptPosDir;
+    }
+    return legacyDir;
+  }
+  return path.dirname(dataDir);
+}
+
+export function createFallbackSystemCode(): string {
+  return createSystemCodeFromInstallationId(randomUUID().toUpperCase());
+}
+
+export function readPersistentSystemCode(dataDir: string): string {
+  if (cachedPersistentSystemCode) return cachedPersistentSystemCode;
+  const userDataDir = resolveDefaultUserDataDir(dataDir);
+  cachedPersistentSystemCode = readOrCreateLocalSystemIdentity(userDataDir).systemCode;
+  return cachedPersistentSystemCode;
 }
 
 /**

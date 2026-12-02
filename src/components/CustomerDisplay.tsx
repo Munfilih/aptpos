@@ -16,6 +16,7 @@ import {
   User,
 } from 'lucide-react';
 import {
+  BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY,
   CUSTOMER_DISPLAY_CHANNEL,
   getScreenSaverConfigFromSettings,
   type CustomerDisplayMessage,
@@ -110,6 +111,7 @@ export const CustomerDisplay: React.FC = () => {
   const [registeredBusinessName, setRegisteredBusinessName] = useState('');
 
   const [snapshot, setSnapshot] = useState<CustomerDisplaySnapshot | null>(null);
+  const [ticketPreviewEnabled, setTicketPreviewEnabled] = useState(true);
   const [fallbackMeta, setFallbackMeta] = useState<FallbackStoreMeta>({});
   const [screenSaverConfig, setScreenSaverConfig] = useState<CustomerDisplayScreenSaverConfig>({
     enabled: false,
@@ -134,6 +136,27 @@ export const CustomerDisplay: React.FC = () => {
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
     return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (
+      window.electronAPI?.getCustomerDisplayStatus ||
+      new URLSearchParams(window.location.search).get('customerDisplay') !== '1'
+    ) {
+      return;
+    }
+
+    const updateBrowserDisplayStatus = (enabled: boolean) => {
+      try {
+        window.localStorage.setItem(BROWSER_CUSTOMER_DISPLAY_ENABLED_KEY, String(enabled));
+      } catch (error) {
+        console.error('Could not update browser customer display state:', error);
+      }
+    };
+    updateBrowserDisplayStatus(true);
+    const handleBeforeUnload = () => updateBrowserDisplayStatus(false);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
   // Match LoginForm opening splash transition when the second display starts up
@@ -200,6 +223,7 @@ export const CustomerDisplay: React.FC = () => {
           taxRate: data.taxRate,
           appLanguage: data.appLanguage,
         });
+        setTicketPreviewEnabled(data.customerDisplayTicketPreviewEnabled ?? true);
         setScreenSaverConfig(getScreenSaverConfigFromSettings(data));
       })
       .catch(() => {});
@@ -259,6 +283,9 @@ export const CustomerDisplay: React.FC = () => {
       } else if (data.type === 'snapshot') {
         setIsAuthenticated(true);
         setSnapshot(data.snapshot);
+        if (typeof data.snapshot.ticketPreviewEnabled === 'boolean') {
+          setTicketPreviewEnabled(data.snapshot.ticketPreviewEnabled);
+        }
         if (data.snapshot.screenSaver) {
           setScreenSaverConfig(data.snapshot.screenSaver);
         }
@@ -285,6 +312,9 @@ export const CustomerDisplay: React.FC = () => {
           currencySymbol: data.currencySymbol,
           taxRate: data.taxRate,
         }));
+        if (typeof data.ticketPreviewEnabled === 'boolean') {
+          setTicketPreviewEnabled(data.ticketPreviewEnabled);
+        }
         setScreenSaverConfig(data.screenSaver);
         setIdleTriggerToken((n) => n + 1);
       }
@@ -325,22 +355,37 @@ export const CustomerDisplay: React.FC = () => {
   const isSaving = status === 'saving';
   const hasThankYouHoldingScreen = isSaving || Boolean(completedNotice);
   const hasActiveBillActivity = !isEmpty || isCompleting || isSaving;
+  const forceImagesOnlyMode =
+    isAuthenticated && !ticketPreviewEnabled && screenSaverConfig.images.length > 0;
   const canRunScreenSaver =
-    isAuthenticated && screenSaverConfig.enabled && screenSaverConfig.images.length > 0;
+    isAuthenticated &&
+    screenSaverConfig.images.length > 0 &&
+    (screenSaverConfig.enabled || forceImagesOnlyMode);
 
-  // Immediately exit Screen Saver if user logs out, cart becomes active, Thank You popup is shown, or Screen Saver is disabled
+  // In images-only mode the slideshow continues; otherwise ticket activity exits the screen saver.
   useEffect(() => {
+    if (forceImagesOnlyMode) {
+      setIsScreenSaverActive(false);
+      return;
+    }
     if (!isAuthenticated || hasActiveBillActivity || hasThankYouHoldingScreen || !canRunScreenSaver) {
       setIsScreenSaverActive(false);
       setSlideState((prev) => (prev.prev ? { ...prev, prev: null } : prev));
     }
-  }, [isAuthenticated, hasActiveBillActivity, hasThankYouHoldingScreen, canRunScreenSaver]);
+  }, [
+    isAuthenticated,
+    hasActiveBillActivity,
+    hasThankYouHoldingScreen,
+    canRunScreenSaver,
+    forceImagesOnlyMode,
+  ]);
 
   // Schedule Screen Saver activation after `timeoutSec` seconds when logged in & idle (and not holding Thank You)
   useEffect(() => {
     if (
       !isAuthenticated ||
       !canRunScreenSaver ||
+      forceImagesOnlyMode ||
       hasActiveBillActivity ||
       hasThankYouHoldingScreen ||
       receiptModalOpen ||
@@ -359,6 +404,7 @@ export const CustomerDisplay: React.FC = () => {
   }, [
     isAuthenticated,
     canRunScreenSaver,
+    forceImagesOnlyMode,
     hasActiveBillActivity,
     hasThankYouHoldingScreen,
     receiptModalOpen,
@@ -370,7 +416,7 @@ export const CustomerDisplay: React.FC = () => {
   // Advance slides when Screen Saver is active and multiple images are configured
   useEffect(() => {
     const slides = screenSaverConfig.images;
-    if (!isScreenSaverActive || slides.length <= 1) return;
+    if ((!isScreenSaverActive && !forceImagesOnlyMode) || slides.length <= 1) return;
 
     const intervalMs = Math.max(2, screenSaverConfig.slideDurationSec) * 1000;
     const timer = setInterval(() => {
@@ -385,7 +431,12 @@ export const CustomerDisplay: React.FC = () => {
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [isScreenSaverActive, screenSaverConfig.images, screenSaverConfig.slideDurationSec]);
+  }, [
+    isScreenSaverActive,
+    forceImagesOnlyMode,
+    screenSaverConfig.images,
+    screenSaverConfig.slideDurationSec,
+  ]);
 
   const slides = screenSaverConfig.images;
   const activeSlideIndex = slideState.index;
@@ -395,14 +446,16 @@ export const CustomerDisplay: React.FC = () => {
     slides.length > 0 ? slides[activeSlideIndex % slides.length] : null;
   const showScreenSaverOverlay =
     isAuthenticated &&
-    isScreenSaverActive &&
+    (isScreenSaverActive || forceImagesOnlyMode) &&
     canRunScreenSaver &&
-    !hasActiveBillActivity &&
-    !hasThankYouHoldingScreen &&
+    (forceImagesOnlyMode || (!hasActiveBillActivity && !hasThankYouHoldingScreen)) &&
     Boolean(currentSlide);
 
   const showGreenThankYouPopup =
-    isAuthenticated && !showScreenSaverOverlay && (isSaving || Boolean(completedNotice));
+    isAuthenticated &&
+    ticketPreviewEnabled &&
+    !showScreenSaverOverlay &&
+    (isSaving || Boolean(completedNotice));
 
   const formattedTime = currentTime.toLocaleTimeString([], {
     hour: '2-digit',
@@ -734,7 +787,9 @@ export const CustomerDisplay: React.FC = () => {
 
       {/* Main Content */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
-        {isEmpty && !isSaving ? (
+        {!ticketPreviewEnabled ? (
+          <div className="flex flex-1 bg-black" aria-label="Ticket preview hidden" />
+        ) : isEmpty && !isSaving ? (
           /* STATE 1: CLEAN WELCOMING CUSTOMER SCREEN */
           <section className="flex flex-1 flex-col items-center justify-center px-10 text-center">
             {storeLogo ? (

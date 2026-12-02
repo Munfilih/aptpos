@@ -144,7 +144,12 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
         nextRowId?: number;
       };
       if (!parsed || typeof parsed !== 'object') return null;
-      return parsed;
+      return {
+        ...parsed,
+        rows: Array.isArray(parsed.rows)
+          ? parsed.rows.map((row) => ({ ...row, isEditing: false }))
+          : [],
+      };
     } catch {
       return null;
     }
@@ -360,7 +365,8 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
     return { top, left, width, maxHeight };
   };
   const activeServiceRow = rows.find((row) => row.id === servicePickerRowId);
-  const serviceModalRow = rows.find((row) => row.id === serviceModalRowId);
+  const serviceModalRow = rows.find((row) => row.id === serviceModalRowId) ||
+    rows.find((row) => row.isEditing);
   const activeServiceOptions = activeServiceRow
     ? getServiceSuggestions(activeServiceRow.serviceSearch)
     : [];
@@ -666,6 +672,10 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
           row.id === serviceModalRowId ? { ...row, isEditing: false } : row
         ));
       }
+    } else {
+      setRows((current) => current.map((row) =>
+        row.isEditing ? { ...row, isEditing: false } : row
+      ));
     }
     setServiceModalRowId(null);
     setServiceModalIsNew(false);
@@ -778,7 +788,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
           discountValue,
           paymentMethod,
           cashTendered,
-          rows,
+          rows: rows.map((row) => ({ ...row, isEditing: false })),
           nextRowId,
         })
       );
@@ -1092,19 +1102,24 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
           ) : (
             <div className="min-w-0 p-3">
               <div className="space-y-3">
-              {displayedRows.map(({ row, index }, displayIndex) => (
-                <article
-                  key={row.id}
-                  role={row.isEditing ? 'dialog' : undefined}
-                  aria-modal={row.isEditing || undefined}
-                  aria-label={row.isEditing
-                    ? text('Service details', 'تفاصيل الخدمة')
-                    : undefined}
-                  className={row.isEditing
-                    ? 'fixed left-1/2 top-1/2 z-[80] max-h-[calc(100dvh-2rem)] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-2xl'
-                    : 'rounded-xl border border-slate-200 bg-white p-3 shadow-sm transition-colors hover:border-emerald-300 hover:bg-emerald-50/40'}
-                >
-                  {row.productId !== null && !row.isEditing ? (
+              {displayedRows.map(({ row, index }, displayIndex) => {
+                const product = rowDetails[index]?.product;
+                const serviceName = product
+                  ? serviceLabel(product)
+                  : row.serviceSearch || text('Select a service', 'اختر خدمة');
+                const serviceCard = (
+                  <article
+                    key={row.id}
+                    role={row.isEditing ? 'dialog' : undefined}
+                    aria-modal={row.isEditing || undefined}
+                    aria-label={row.isEditing
+                      ? text('Service details', 'تفاصيل الخدمة')
+                      : undefined}
+                    className={row.isEditing
+                      ? 'fixed left-1/2 top-1/2 z-[80] max-h-[calc(100dvh-2rem)] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-2xl'
+                      : 'rounded-xl border border-slate-200 bg-white p-3 shadow-sm transition-colors hover:border-emerald-300 hover:bg-emerald-50/40'}
+                  >
+                  {!row.isEditing ? (
                     <div className="flex min-w-0 items-center gap-2">
                       <button
                         ref={(element) => {
@@ -1124,9 +1139,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold text-slate-900">
-                            {isRtl
-                              ? rowDetails[index]?.product?.nameAr || rowDetails[index]?.product?.name || row.serviceSearch
-                              : rowDetails[index]?.product?.name || row.serviceSearch}
+                            {serviceName}
                           </span>
                           {(row.passengerName.trim() || row.bookingReference.trim() || row.origin.trim() || row.destination.trim() || row.flightNumber.trim() || row.departureDate.trim() || row.details.trim()) && (
                             <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -1595,8 +1608,12 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                   </div>
                     </>
                   )}
-                </article>
-              ))}
+                  </article>
+                );
+                return row.isEditing
+                  ? createPortal(serviceCard, document.body, `flyerp-service-modal-${row.id}`)
+                  : serviceCard;
+              })}
               </div>
             </div>
           )}
@@ -1780,7 +1797,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                     id="flyerp-customer"
                     type="text"
                     value={customerDropdownOpen ? customerSearch : (customer?.name || '')}
-                    placeholder={settings.defaultCustomer || text('Walk-in customer', 'عميل نقدي')}
+                    placeholder={text('Search customer by name or phone', 'ابحث عن العميل بالاسم أو الهاتف')}
                     onFocus={() => {
                       setCustomerSearch('');
                       setCustomerDropdownOpen(true);
@@ -1812,18 +1829,6 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                   )}
                   {customerDropdownOpen && (
                     <div className="absolute bottom-full left-0 z-30 mb-1 max-h-56 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
-                      <button
-                        type="button"
-                        onPointerDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                          setCustomerId(null);
-                          setCustomerSearch('');
-                          setCustomerDropdownOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs ${customerId === null ? 'bg-emerald-50 font-semibold text-emerald-900' : 'text-slate-700 hover:bg-slate-50'}`}
-                      >
-                        <span>{settings.defaultCustomer || text('Walk-in customer', 'عميل نقدي')}</span>
-                      </button>
                       {filteredCustomers.length === 0 ? (
                         <p className="px-2.5 py-2 text-xs text-slate-500">
                           {text('No matching customers.', 'لا يوجد عملاء مطابقون.')}

@@ -109,12 +109,20 @@ function loadRposTicketWidth(): number {
 }
 
 const DEFAULT_SETTINGS: StoreSettings = {
-  storeName: 'aptPOS Retail',
-  storeNameAr: 'ابت بوس للتجزئة',
-  crNumber: '1010123456',
-  address: 'King Fahd Road, Al Olaya, Riyadh, Saudi Arabia',
-  phone: '+966 11 234 5678',
-  taxId: '310123456700003',
+  storeName: '',
+  storeNameAr: '',
+  crNumber: '',
+  address: '',
+  buildingNo: '',
+  streetName: '',
+  district: '',
+  city: '',
+  stateProvince: '',
+  postalCode: '',
+  country: '',
+  phone: '',
+  email: '',
+  taxId: '',
   taxRate: 15.0,
   currencySymbol: 'SAR',
   receiptFooter: 'Thank you for your business!',
@@ -124,6 +132,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   cashierName: 'Cashier / الكاشير',
   taxType: 'inclusive',
   posScreenLayout: 'pos',
+  customerDisplayTicketPreviewEnabled: true,
   customerDisplayScreenSaverEnabled: false,
   customerDisplayScreenSaverTimeoutSec: 15,
   customerDisplayScreenSaverSlideDurationSec: 6,
@@ -315,10 +324,12 @@ export function App() {
 
 
   const [activeTab, setActiveTab] = useState<NavTab>('register');
+  const [readOnlyErpInvoiceId, setReadOnlyErpInvoiceId] = useState<number | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
   const [showSettingsWorkspace, setShowSettingsWorkspace] = useState(false);
   const [showSettingsComponent, setShowSettingsComponent] = useState(false);
   const [accountsSubtab, setAccountsSubtab] = useState<'ledger' | 'customers' | 'vendors' | 'payments'>('ledger');
+  const [selectedLedgerCustomerId, setSelectedLedgerCustomerId] = useState<number | null>(null);
   const [openLauncherAfterLogin, setOpenLauncherAfterLogin] = useState(false);
   const [flyErpSideNavOpen, setFlyErpSideNavOpen] = useState(
     () => typeof window !== 'undefined' && window.innerWidth >= 1280
@@ -363,6 +374,7 @@ export function App() {
   const [cashbookOpeningBalance, setCashbookOpeningBalance] =
     useState<CashbookOpeningBalance | null>(null);
   const [cashbookModalOpen, setCashbookModalOpen] = useState(false);
+  const [salesInvoicePrintSettingsOpen, setSalesInvoicePrintSettingsOpen] = useState(false);
   const [initialReturnSales, setInitialReturnSales] = useState<Sale[]>([]);
   const [editingReturnVoucher, setEditingReturnVoucher] = useState<SalesReturnVoucher | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -371,6 +383,7 @@ export function App() {
   const [purchaseReturnVouchers, setPurchaseReturnVouchers] = useState<PurchaseReturnVoucher[]>([]);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
   const [isClientTerminal, setIsClientTerminal] = useState(false);
+  const [terminalBusinessName, setTerminalBusinessName] = useState('');
   const [terminalBlockInfo, setTerminalBlockInfo] = useState<TerminalRegistrationBlockInfo | null>(null);
   const [billingInvoiceType, setBillingInvoiceType] = useState<'B2B' | 'B2C'>('B2C');
   const [erpTicketsState, setErpTicketsState] = useState(loadInitialErpTicketsState);
@@ -383,10 +396,32 @@ export function App() {
       createNewErpTicketTab(1, 'erp-tab-1'),
     [erpTickets, activeErpTicketId]
   );
+  const erpTicketsPersistenceRef = useRef({
+    tabs: erpTickets,
+    activeTabId: activeErpTicket.id,
+  });
+  erpTicketsPersistenceRef.current = {
+    tabs: erpTickets,
+    activeTabId: activeErpTicket.id,
+  };
 
   useEffect(() => {
-    saveErpTicketsState(erpTickets, activeErpTicket.id);
+    const pendingState = erpTicketsPersistenceRef.current;
+    const timeoutId = window.setTimeout(
+      () => saveErpTicketsState(pendingState.tabs, pendingState.activeTabId),
+      250
+    );
+    return () => window.clearTimeout(timeoutId);
   }, [erpTickets, activeErpTicket.id]);
+
+  useEffect(() => {
+    const persistLatestTickets = () => {
+      const current = erpTicketsPersistenceRef.current;
+      saveErpTicketsState(current.tabs, current.activeTabId);
+    };
+    window.addEventListener('pagehide', persistLatestTickets);
+    return () => window.removeEventListener('pagehide', persistLatestTickets);
+  }, []);
 
   const handleUpdateActiveErpTicket = useCallback(
     (updater: (current: ErpTicketTab) => ErpTicketTab) => {
@@ -558,6 +593,30 @@ export function App() {
     [products, settings.appLanguage]
   );
 
+  const handleNavigateErpInvoice = useCallback(
+    (sale: Sale) => {
+      const isAr = settings.appLanguage === 'ar';
+      setErpTicketsState((prev) => {
+        const currentActive = prev.tabs.find((tab) => tab.id === prev.activeTabId);
+        if (!currentActive) return prev;
+        const restored = createErpTicketFromSale(
+          sale,
+          products,
+          currentActive.tabNumber,
+          isAr,
+          currentActive.id
+        );
+        return {
+          ...prev,
+          tabs: prev.tabs.map((tab) => (tab.id === currentActive.id ? restored : tab)),
+        };
+      });
+      setActiveTab('sales-entry');
+      postCustomerDisplayMessage({ type: 'ticket-opened' });
+    },
+    [products, settings.appLanguage]
+  );
+
   const erpTicketSummaries = useMemo<ErpTicketTabSummary[]>(
     () =>
       erpTickets.map((tab) => {
@@ -595,6 +654,25 @@ export function App() {
     'register' | 'purchases' | 'sales-entry' | null
   >(null);
   const [purchaseBarcodeFocusRequest, setPurchaseBarcodeFocusRequest] = useState(0);
+  const effectiveTabRef = useRef<NavTab>('register');
+  const handlePurchasesNavigatePage = useCallback((page: 'entry' | 'history') => {
+    if (effectiveTabRef.current === 'purchase-return-register') {
+      setActiveTab(page === 'history' ? 'purchase-return-history' : 'purchase-return-register');
+      return;
+    }
+    setActiveTab(page === 'history' ? 'purchase-history' : 'purchases');
+  }, []);
+  const handleRequestEditProduct = useCallback((product: Product) => {
+    setProductEditRequest((request) => ({
+      product,
+      requestId: (request?.requestId || 0) + 1,
+    }));
+  }, []);
+  const handlePurchasesAddProduct = useCallback((barcode: string) => {
+    setProductCreateBarcode(barcode);
+    setProductCreateReturnTab('purchases');
+    setProductCreateRequest((request) => request + 1);
+  }, []);
   const handleProductCreateRequestHandled = useCallback(() => {
     setProductCreateRequest(0);
     setProductCreateBarcode('');
@@ -737,6 +815,9 @@ export function App() {
         storeName?: string;
         terminalName?: string;
       };
+      if (typeof data.storeName === 'string' && data.storeName.trim()) {
+        setTerminalBusinessName(data.storeName.trim());
+      }
       const clientMode = data.isPrimary === false;
       setIsClientTerminal(clientMode);
       if (clientMode && !data.registered) {
@@ -1129,6 +1210,7 @@ export function App() {
             throw new Error('Could not refresh the registered system permissions.');
           }
           const updatedSettings: StoreSettings = await settingsResponse.json();
+          if (!active) return;
           if (!updatedSettings.registeredSystem || updatedSettings.appVersion !== appVersion) {
             throw new Error('The registered system permissions could not be synchronized.');
           }
@@ -1212,6 +1294,7 @@ export function App() {
             throw new Error('Could not refresh the active demo configuration.');
           }
           const updatedSettings: StoreSettings = await settingsResponse.json();
+          if (!active) return;
           if (updatedSettings.appVersion !== appVersion) {
             throw new Error('The active demo version could not be synchronized.');
           }
@@ -1275,28 +1358,28 @@ export function App() {
     };
   }, [currentUser, handleLogout]);
 
-  const refreshProducts = async () => {
+  const refreshProducts = useCallback(async () => {
     const res = await fetch('/api/products');
     if (!res.ok) {
       throw new Error(`Failed to refresh products (HTTP ${res.status}).`);
     }
     setProducts(await res.json());
-  };
+  }, []);
 
   const refreshCustomers = async () => {
     const res = await fetch('/api/customers');
     if (res.ok) setCustomers(await res.json());
   };
 
-  const refreshVendors = async () => {
+  const refreshVendors = useCallback(async () => {
     const res = await fetch('/api/vendors');
     if (res.ok) setVendors(await res.json());
-  };
+  }, []);
 
-  const refreshPurchases = async () => {
+  const refreshPurchases = useCallback(async () => {
     const res = await fetch('/api/purchases');
     if (res.ok) setPurchases(await res.json());
-  };
+  }, []);
 
   const handleSaleCompleted = async (sale: Sale, queuedOffline: boolean) => {
     if (flyErpInvoiceToEdit?.id === sale.id) {
@@ -1423,16 +1506,16 @@ export function App() {
     postCustomerDisplayMessage({ type: 'ticket-opened' });
   };
 
-  const handleDeletePurchase = async (purchaseId: number) => {
+  const handleDeletePurchase = useCallback(async (purchaseId: number) => {
     const res = await fetch(`/api/purchases/${purchaseId}`, { method: 'DELETE' });
     if (!res.ok) {
       const data = await res.json();
       throw new Error(data.error || 'Failed to delete purchase.');
     }
     await fetchAll();
-  };
+  }, [fetchAll]);
 
-  const handleCreatePurchaseReturn = async (input: CreatePurchaseReturnInput) => {
+  const handleCreatePurchaseReturn = useCallback(async (input: CreatePurchaseReturnInput) => {
     const res = await fetch('/api/purchase-returns', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1448,7 +1531,7 @@ export function App() {
     await fetchAll();
     setActiveTab('purchase-return-register');
     return data as PurchaseReturnVoucher;
-  };
+  }, [fetchAll]);
 
   const handleDeletePurchaseReturn = async (voucherId: number) => {
     const res = await fetch(`/api/purchase-returns/${voucherId}`, { method: 'DELETE' });
@@ -1459,7 +1542,7 @@ export function App() {
     await fetchAll();
   };
 
-  const handleEditPurchase = async (purchaseId: number, data: any) => {
+  const handleEditPurchase = useCallback(async (purchaseId: number, data: any) => {
     const res = await fetch(`/api/purchases/${purchaseId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -1470,7 +1553,7 @@ export function App() {
       throw new Error(response.error || 'Failed to update purchase.');
     }
     await fetchAll();
-  };
+  }, [fetchAll]);
 
   const handleResetDatabase = async (password: string) => {
     const res = await fetch('/api/database/reset', {
@@ -1572,48 +1655,13 @@ export function App() {
         storeLogoDataUrl: mergedSettings.storeLogoDataUrl,
         currencySymbol: mergedSettings.currencySymbol,
         taxRate: mergedSettings.taxRate,
+        ticketPreviewEnabled: mergedSettings.customerDisplayTicketPreviewEnabled ?? true,
         screenSaver: getScreenSaverConfigFromSettings(mergedSettings),
       } satisfies CustomerDisplayMessage);
       displayChannel.close();
     } catch {
       // BroadcastChannel optional failure safety
     }
-  };
-
-  const handleSaveLauncherBackground = async (dataUrl: string) => {
-    const response = await fetch('/api/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ launcherBackgroundDataUrl: dataUrl }),
-    });
-    const payload: unknown = await response.json().catch(() => null);
-    if (!response.ok) {
-      throw new Error(
-        typeof payload === 'object' &&
-        payload !== null &&
-        'error' in payload &&
-        typeof payload.error === 'string'
-          ? payload.error
-          : 'Could not save the launcher background.'
-      );
-    }
-    if (typeof payload !== 'object' || payload === null) {
-      throw new Error('The settings service returned an invalid response.');
-    }
-    const savedValue =
-      'launcherBackgroundDataUrl' in payload
-        ? payload.launcherBackgroundDataUrl
-        : undefined;
-    if (savedValue !== undefined && typeof savedValue !== 'string') {
-      throw new Error('The settings service returned an invalid launcher background value.');
-    }
-    setSettings((current) => ({
-      ...current,
-      launcherBackgroundDataUrl:
-        typeof savedValue === 'string'
-          ? savedValue || undefined
-          : dataUrl || undefined,
-    }));
   };
 
   const loadVersionComponentPolicies = useCallback(async () => {
@@ -1849,32 +1897,35 @@ export function App() {
   const effectiveTab: NavTab = hasPermission(modeAdjustedTab)
     ? modeAdjustedTab
     : fallbackTabs[0] || (hasPermission('settings') ? 'settings' : 'unavailable');
+  effectiveTabRef.current = effectiveTab;
   const nextPurchaseVoucherId = purchases.length
     ? purchases.reduce((latest, purchase) => purchase.id > latest.id ? purchase : latest).id + 1
     : 1;
   const nextPurchaseVoucherNumber = `PV-${String(nextPurchaseVoucherId).padStart(6, '0')}`;
+  const settingsViewProps = {
+    settings,
+    appScreenMode: effectiveScreenMode,
+    onAppScreenModeChange: setRuntimeScreenMode,
+    onActiveSectionChange: setSettingsSection,
+    isAdmin,
+    isAppAdmin,
+    canRegisterSystem: isAdmin || isAppAdmin || currentUser?.demoMode === true,
+    theme,
+    onThemeChange: setTheme,
+    iconOnlyLauncher,
+    onIconOnlyLauncherChange: setIconOnlyLauncher,
+    onSaveSettings: handleSaveSettings,
+    onActivateVersion: handleActivateVersion,
+    onActivateRegistrationKey: handleActivateRegistrationKey,
+    onLoadVersionComponentPolicies: loadVersionComponentPolicies,
+    onResetDatabase: handleResetDatabase,
+    onRestoreDatabase: handleRestoreDatabase,
+  };
   const settingsWorkspace = (
     <SettingsView
-      settings={settings}
-      appScreenMode={effectiveScreenMode}
-      onAppScreenModeChange={setRuntimeScreenMode}
+      {...settingsViewProps}
       activeSection={settingsSection}
-      onActiveSectionChange={setSettingsSection}
       showSectionNavigation={!showSettingsComponent}
-      isAdmin={isAdmin}
-      isAppAdmin={isAppAdmin}
-      canRegisterSystem={isAdmin || isAppAdmin || currentUser?.demoMode === true}
-      theme={theme}
-      onThemeChange={setTheme}
-      iconOnlyLauncher={iconOnlyLauncher}
-      onIconOnlyLauncherChange={setIconOnlyLauncher}
-      onSaveLauncherBackground={handleSaveLauncherBackground}
-      onSaveSettings={handleSaveSettings}
-      onActivateVersion={handleActivateVersion}
-      onActivateRegistrationKey={handleActivateRegistrationKey}
-      onLoadVersionComponentPolicies={loadVersionComponentPolicies}
-      onResetDatabase={handleResetDatabase}
-      onRestoreDatabase={handleRestoreDatabase}
     />
   );
 
@@ -2059,7 +2110,7 @@ export function App() {
           <div
             data-theme={theme}
             data-screen-mode={effectiveScreenMode}
-            className={`pos-app-shell${activeReceipt || flyErpCompletion ? ' invoice-print-open' : ''} h-[100dvh] max-h-[100dvh] w-screen flex flex-col bg-slate-50 text-slate-900 overflow-hidden`}
+            className={`pos-app-shell${effectiveTab === 'register' ? ' sales-screen-compact-hints' : ''}${activeReceipt || flyErpCompletion ? ' invoice-print-open' : ''} h-[100dvh] max-h-[100dvh] w-screen flex flex-col bg-slate-50 text-slate-900 overflow-hidden`}
           >
           {!loading && (
           <TopBar
@@ -2101,7 +2152,12 @@ export function App() {
 
           {loading ? (
             <main className="flex-1 flex items-center justify-center">
-              <div className="text-sm text-slate-500">Loading POS terminal...</div>
+              <div className="text-sm text-slate-500">
+                {settings.appLanguage === 'ar' ? 'مرحباً بعودتك،' : 'Welcome Back,'}{' '}
+                {settings.appLanguage === 'ar'
+                  ? settings.storeNameAr || settings.storeName || terminalBusinessName || appName
+                  : settings.storeName || terminalBusinessName || appName}
+              </div>
             </main>
           ) : (
             <main className="win11-app-content flex-1 flex min-h-0 overflow-hidden">
@@ -2179,12 +2235,29 @@ export function App() {
                 products={products}
                 customers={customers}
                 sales={sales}
+                purchases={purchases}
                 settings={settings}
                 ticket={activeErpTicket}
                 onUpdateTicket={handleUpdateActiveErpTicket}
                 onClearTicket={handleClearActiveErpTicket}
                 onCompleteTicket={handleCompleteActiveErpTicket}
                 onLoadDraft={handleLoadErpDraft}
+                onNavigateInvoice={handleNavigateErpInvoice}
+                onOpenSalesHistory={
+                  hasPermission('sales') ? () => setActiveTab('sales') : undefined
+                }
+                onOpenCustomerLedger={
+                  hasPermission('accounts')
+                    ? (customerId) => {
+                        setSelectedLedgerCustomerId(customerId);
+                        setAccountsSubtab('ledger');
+                        setActiveTab('accounts');
+                      }
+                    : undefined
+                }
+                readOnlyInvoiceId={readOnlyErpInvoiceId}
+                onReadOnlyInvoiceChange={setReadOnlyErpInvoiceId}
+                canEditInvoice={canEditSales}
                 onDeleteDraft={
                   canDeleteSales
                     ? async (saleId) => {
@@ -2211,6 +2284,20 @@ export function App() {
                     ...current.filter((entry) => entry.id !== customer.id),
                   ]);
                 }}
+                onEditProduct={
+                  canEditProduct
+                    ? (product) =>
+                        setProductEditRequest((request) => ({
+                          product,
+                          requestId: (request?.requestId || 0) + 1,
+                        }))
+                    : undefined
+                }
+                onOpenPrintSettings={
+                  hasPermission('settings')
+                    ? () => setSalesInvoicePrintSettingsOpen(true)
+                    : undefined
+                }
               />
             )
           )}
@@ -2267,7 +2354,7 @@ export function App() {
           {(effectiveTab === 'register' ||
             effectiveTab === 'purchases' ||
             effectiveTab === 'purchase-history' ||
-            (effectiveTab === 'sales-entry' && isFlyErpMode)) &&
+            effectiveTab === 'sales-entry') &&
             hasPermission('inventory') &&
             productEditRequest && (
             <InventoryView
@@ -2351,13 +2438,7 @@ export function App() {
                 page={effectiveTab === 'purchase-history' ? 'history' : 'entry'}
                 mode={effectiveTab === 'purchase-return-register' ? 'purchase-return' : 'purchase'}
                 focusBarcodeRequest={purchaseBarcodeFocusRequest}
-                onNavigatePage={(page) => {
-                if (effectiveTab === 'purchase-return-register') {
-                  setActiveTab(page === 'history' ? 'purchase-return-history' : 'purchase-return-register');
-                  return;
-                }
-                setActiveTab(page === 'history' ? 'purchase-history' : 'purchases');
-                }}
+                onNavigatePage={handlePurchasesNavigatePage}
                 onSelectedVendorChange={setPurchaseVendor}
                 purchases={purchases}
                 purchaseReturnVouchers={purchaseReturnVouchers}
@@ -2376,24 +2457,8 @@ export function App() {
                     ? handleCreatePurchaseReturn
                     : undefined
                 }
-                onEditProduct={
-                  canEditProduct
-                    ? (product) =>
-                        setProductEditRequest((request) => ({
-                          product,
-                          requestId: (request?.requestId || 0) + 1,
-                        }))
-                    : undefined
-                }
-                onAddProduct={
-                  canAddProduct
-                    ? (barcode) => {
-                        setProductCreateBarcode(barcode);
-                        setProductCreateReturnTab('purchases');
-                        setProductCreateRequest((request) => request + 1);
-                      }
-                    : undefined
-                }
+                onEditProduct={canEditProduct ? handleRequestEditProduct : undefined}
+                onAddProduct={canAddProduct ? handlePurchasesAddProduct : undefined}
               />
             </div>
           )}
@@ -2452,6 +2517,8 @@ export function App() {
                     returnVouchers={salesReturnVouchers}
                     cashbookEntries={cashbookEntries}
                     settings={settings}
+                    initialCustomerId={selectedLedgerCustomerId}
+                    onInitialCustomerSelectionHandled={() => setSelectedLedgerCustomerId(null)}
                   />
                 )}
 
@@ -2613,6 +2680,36 @@ export function App() {
           )}
           </div>
           </main>
+          )}
+
+          {salesInvoicePrintSettingsOpen && currentUser && hasPermission('settings') && (
+            <div
+              className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/50 p-3"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="sales-invoice-print-settings-title"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) {
+                  setSalesInvoicePrintSettingsOpen(false);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setSalesInvoicePrintSettingsOpen(false);
+                }
+              }}
+            >
+              <section className="pos-app-shell flex h-[75dvh] min-h-[320px] w-1/2 min-w-[320px] max-h-[650px] max-w-[640px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+                <SettingsView
+                  {...settingsViewProps}
+                  activeSection="print"
+                  showSectionNavigation={false}
+                  printDocumentOnly="sales-invoice"
+                  onClose={() => setSalesInvoicePrintSettingsOpen(false)}
+                />
+              </section>
+            </div>
           )}
 
           {activeReceipt && (

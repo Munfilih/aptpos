@@ -385,6 +385,15 @@ export const LoginForm: React.FC<LoginFormProps> = ({
 
       const data = await res.json();
       if (!res.ok) {
+        if (data?.code === 'SYSTEM_NOT_REGISTERED') {
+          setStartupError(
+            isRtl
+              ? 'هذا النظام غير مسجل. اطلب تسجيل النظام أو نسخة تجريبية للمتابعة.'
+              : 'This system is not registered. Request system registration or a demo to continue.'
+          );
+          setStartupMode('choice');
+          return;
+        }
         throw new Error(data.error || 'Authentication failed. Please check credentials.');
       }
 

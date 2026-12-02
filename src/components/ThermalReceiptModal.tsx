@@ -50,11 +50,18 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
   useEffect(() => {
     let isMounted = true;
-    const seller = settings.storeNameAr || settings.storeName || 'aptPOS Retail';
-    const vat = settings.taxId || '300000000000003';
+    const seller = settings.storeNameAr?.trim() || settings.storeName.trim();
+    const vat = settings.taxId.trim();
     const total = sale.total;
     const tax = printedTaxBreakdown.taxAmount;
     const time = getInvoiceDateTime(sale.invoiceDate, sale.createdAt).toISOString();
+
+    if (!seller || !vat) {
+      setZatcaQrDataUrl('');
+      return () => {
+        isMounted = false;
+      };
+    }
 
     try {
       const tlvPayload = generateZatcaTlvBase64({

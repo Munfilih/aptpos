@@ -143,9 +143,11 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
     { englishLabel: 'Street', arabicLabel: 'الشارع', value: data.companyStreetName },
     { englishLabel: 'District', arabicLabel: 'الحي', value: data.companyDistrict },
     { englishLabel: 'City', arabicLabel: 'المدينة', value: data.companyCity },
+    { englishLabel: 'State / Province', arabicLabel: 'الولاية / المنطقة', value: data.companyStateProvince },
     { englishLabel: 'Postal Code', arabicLabel: 'الرمز البريدي', value: data.companyPostalCode },
     { englishLabel: 'Country', arabicLabel: 'الدولة', value: data.companyCountry },
     { englishLabel: 'Phone', arabicLabel: 'الهاتف', value: data.companyPhone },
+    { englishLabel: 'Email', arabicLabel: 'البريد الإلكتروني', value: data.companyEmail },
     { englishLabel: 'VAT No.', arabicLabel: 'الرقم الضريبي', value: data.companyTaxId },
     { englishLabel: 'CR No.', arabicLabel: 'السجل التجاري', value: data.companyCrNumber },
   ].flatMap(({ value, ...detail }) => {
@@ -378,7 +380,7 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
                   {showEnglishHeader ? (
                     <div dir="ltr" style={{ minWidth: 0 }}>
                       <div style={{ fontSize: '14px', fontWeight: 800, color: BRAND.text, lineHeight: 1.2 }}>
-                        <bdi dir="ltr">{data.companyName || 'aptFlyERP'}</bdi>
+                        <bdi dir="ltr">{data.companyName}</bdi>
                       </div>
                       <div style={{ marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px', lineHeight: 1.22 }}>
                         {businessDetails.map((detail) => (
@@ -425,7 +427,7 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
                   {showArabicHeader ? (
                     <div dir="rtl" style={{ minWidth: 0, textAlign: 'right' }}>
                       <div style={{ fontSize: '14px', fontWeight: 800, color: BRAND.text, lineHeight: 1.2 }}>
-                        <bdi dir="rtl">{data.companyNameAr || data.companyName || 'aptFlyERP'}</bdi>
+                        <bdi dir="rtl">{data.companyNameAr || data.companyName}</bdi>
                       </div>
                       <div style={{ marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px', lineHeight: 1.22 }}>
                         {businessDetails.map((detail) => (

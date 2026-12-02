@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, FileText, Search } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type { CashbookEntry, Customer, PaperWidth, PurchaseEntry, Sale, SalesReturnVoucher, StoreSettings, Vendor } from '../types/pos';
@@ -16,6 +16,8 @@ interface LedgerViewProps {
   returnVouchers: SalesReturnVoucher[];
   cashbookEntries: CashbookEntry[];
   settings: StoreSettings;
+  initialCustomerId?: number | null;
+  onInitialCustomerSelectionHandled?: () => void;
 }
 
 interface LedgerRow {
@@ -25,6 +27,7 @@ interface LedgerRow {
   debit: number;
   credit: number;
   balance: number;
+  customerId?: number;
 }
 
 export const LedgerView: React.FC<LedgerViewProps> = ({
@@ -35,17 +38,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   returnVouchers,
   cashbookEntries,
   settings,
+  initialCustomerId,
+  onInitialCustomerSelectionHandled,
 }) => {
   const { isRtl } = useLanguage();
   const [search, setSearch] = useState('');
   const [accountType, setAccountType] = useState<'ALL' | 'Customer' | 'Vendor' | 'Cash' | 'Bank'>('ALL');
-  const [selectedAccount, setSelectedAccount] = useState<LedgerRow | null>(null);
 
   const rows = useMemo<LedgerRow[]>(() => {
     const customerRows = customers.map((customer) => {
       const customerSales = sales.filter((sale) =>
         sale.status === 'COMPLETED'
-        && (sale.customerId === customer.id || sale.customerName === customer.name)
+        && (sale.customerId === customer.id
+          || ((sale.customerId === null || sale.customerId === undefined) && sale.customerName === customer.name))
       );
       const customerRefunds = returnVouchers
         .filter((voucher) => customerSales.some((sale) => voucher.sourceInvoices.includes(sale.receiptNumber)))
@@ -64,6 +69,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         debit,
         credit,
         balance: debit - credit,
+        customerId: customer.id,
       };
     });
 
@@ -154,6 +160,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
 
     return [cashRow, bankRow, ...customerRows, ...vendorRows];
   }, [cashbookEntries, customers, isRtl, purchases, sales, returnVouchers, vendors]);
+  const [selectedAccount, setSelectedAccount] = useState<LedgerRow | null>(null);
+
+  useEffect(() => {
+    if (initialCustomerId == null) return;
+    const customerAccount = rows.find(
+      (row) => row.accountType === 'Customer' && row.customerId === initialCustomerId
+    );
+    if (customerAccount) setSelectedAccount(customerAccount);
+    onInitialCustomerSelectionHandled?.();
+  }, [initialCustomerId, onInitialCustomerSelectionHandled, rows]);
 
   const filteredRows = rows.filter((row) =>
     (accountType === 'ALL' || row.accountType === accountType)
@@ -220,10 +236,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
         .sort((a, b) => b.date.localeCompare(a.date));
     }
     if (selectedAccount.accountType === 'Customer') {
-      const customer = customers.find((item) => (isRtl ? item.nameAr || item.name : item.name) === selectedAccount.party);
+      const customer = selectedAccount.customerId === undefined
+        ? customers.find((item) => (isRtl ? item.nameAr || item.name : item.name) === selectedAccount.party)
+        : customers.find((item) => item.id === selectedAccount.customerId);
       const customerSales = sales.filter((sale) =>
         sale.status === 'COMPLETED'
-        && (customer ? sale.customerId === customer.id || sale.customerName === customer.name : sale.customerName === selectedAccount.party)
+        && (customer
+          ? sale.customerId === customer.id
+            || ((sale.customerId === null || sale.customerId === undefined) && sale.customerName === customer.name)
+          : sale.customerName === selectedAccount.party)
       );
       return [
         ...customerSales

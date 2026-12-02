@@ -39,9 +39,11 @@ export interface PrintDocumentData {
   companyStreetName?: string;
   companyDistrict?: string;
   companyCity?: string;
+  companyStateProvince?: string;
   companyPostalCode?: string;
   companyCountry?: string;
   companyPhone?: string;
+  companyEmail?: string;
   companyTaxId?: string;
   companyCrNumber?: string;
   companyLogo?: string;

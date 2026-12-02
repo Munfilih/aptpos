@@ -16,6 +16,7 @@ export interface ErpTicketTab {
   tabNumber: number;
   label: string;
   isHeld: boolean;
+  invoiceNumber?: string;
   editingSaleId?: number;
   editingReceiptNumber?: string;
   customerId: number | null;
@@ -25,6 +26,7 @@ export interface ErpTicketTab {
   discountValue: string;
   cashTendered: string;
   notes: string;
+  rateIncludesTax?: boolean;
   rows: ErpSaleRow[];
   nextRowId: number;
 }
@@ -40,6 +42,7 @@ export interface ErpTicketTabSummary {
 }
 
 export const ERP_TICKETS_STORAGE_KEY = 'aptpos_erp_tickets_v1';
+export const ERP_SALES_INITIAL_ROW_COUNT = 100;
 const LEGACY_ERP_SALES_STATE_KEY = 'aptpos_erp_sales_state_v1';
 
 export const getErpTodayDate = (): string => {
@@ -62,8 +65,25 @@ export const createEmptyErpRow = (id: number): ErpSaleRow => ({
   remark: '',
 });
 
+export const ensureErpRowCapacity = (
+  rows: ErpSaleRow[],
+  nextRowId: number,
+  minimumRows = ERP_SALES_INITIAL_ROW_COUNT
+): { rows: ErpSaleRow[]; nextRowId: number } => {
+  const maxRowId = rows.reduce((max, row) => Math.max(max, row.id), 0);
+  let nextId = Math.max(nextRowId, maxRowId + 1);
+  const paddedRows = rows.length >= minimumRows ? rows : [...rows];
+  while (paddedRows.length < minimumRows) {
+    paddedRows.push(createEmptyErpRow(nextId));
+    nextId += 1;
+  }
+  return { rows: paddedRows, nextRowId: nextId };
+};
+
 export const sanitizeErpRows = (rawRows: unknown): ErpSaleRow[] => {
-  if (!Array.isArray(rawRows) || rawRows.length === 0) return [createEmptyErpRow(1)];
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return ensureErpRowCapacity([createEmptyErpRow(1)], 2).rows;
+  }
   const validRows = rawRows
     .filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null)
     .map((entry, idx): ErpSaleRow => ({
@@ -76,24 +96,30 @@ export const sanitizeErpRows = (rawRows: unknown): ErpSaleRow[] => {
       unitPrice: typeof entry.unitPrice === 'string' ? entry.unitPrice : '',
       remark: typeof entry.remark === 'string' ? entry.remark : '',
     }));
-  return validRows.length > 0 ? validRows : [createEmptyErpRow(1)];
+  return ensureErpRowCapacity(
+    validRows.length > 0 ? validRows : [createEmptyErpRow(1)],
+    validRows.reduce((max, row) => Math.max(max, row.id), 0) + 1
+  ).rows;
 };
 
-export const createNewErpTicketTab = (tabNumber = 1, customId?: string): ErpTicketTab => ({
-  id: customId || `erp-tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-  tabNumber,
-  label: `Ticket #${tabNumber}`,
-  isHeld: false,
-  customerId: null,
-  invoiceDate: getErpTodayDate(),
-  paymentMethod: 'Cash',
-  discountType: 'fixed',
-  discountValue: '0',
-  cashTendered: '',
-  notes: '',
-  rows: [createEmptyErpRow(1)],
-  nextRowId: 2,
-});
+export const createNewErpTicketTab = (tabNumber = 1, customId?: string): ErpTicketTab => {
+  const { rows, nextRowId } = ensureErpRowCapacity([createEmptyErpRow(1)], 2);
+  return {
+    id: customId || `erp-tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    tabNumber,
+    label: `Ticket #${tabNumber}`,
+    isHeld: false,
+    customerId: null,
+    invoiceDate: getErpTodayDate(),
+    paymentMethod: 'Cash',
+    discountType: 'fixed',
+    discountValue: '0',
+    cashTendered: '',
+    notes: '',
+    rows,
+    nextRowId,
+  };
+};
 
 export const countErpTicketItems = (tab: ErpTicketTab): number =>
   tab.rows.filter((row) => row.productId !== null).length;
@@ -141,6 +167,7 @@ export const createErpTicketFromSale = (
         };
       })
     : [createEmptyErpRow(1)];
+  const { rows, nextRowId } = ensureErpRowCapacity(restoredRows, restoredRows.length + 1);
 
   const normalizedMethod: 'Cash' | 'Card' | 'Credit' =
     sale.paymentMethod === 'Card'
@@ -154,6 +181,7 @@ export const createErpTicketFromSale = (
     tabNumber,
     label: `Ticket #${tabNumber}`,
     isHeld: false,
+    invoiceNumber: sale.receiptNumber,
     editingSaleId: sale.id,
     editingReceiptNumber: sale.receiptNumber,
     customerId: sale.customerId ?? null,
@@ -163,8 +191,9 @@ export const createErpTicketFromSale = (
     discountValue: String(sale.discountValue ?? 0),
     cashTendered: normalizedMethod === 'Cash' && sale.amountTendered > 0 ? String(sale.amountTendered) : '',
     notes: '',
-    rows: restoredRows,
-    nextRowId: restoredRows.length + 1,
+    rateIncludesTax: sale.taxType !== 'exclusive',
+    rows,
+    nextRowId,
   };
 };
 
@@ -180,13 +209,16 @@ export const renumberErpTicketTabs = (tabs: ErpTicketTab[]): ErpTicketTab[] =>
 
 const sanitizeTicketTab = (raw: Record<string, unknown>, fallbackNumber: number): ErpTicketTab => {
   const rows = sanitizeErpRows(raw.rows);
-  const maxRowId = rows.reduce((max, row) => Math.max(max, row.id), 1);
   const storedNext = typeof raw.nextRowId === 'number' && Number.isFinite(raw.nextRowId) ? raw.nextRowId : 2;
+  const capacity = ensureErpRowCapacity(rows, storedNext);
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : `erp-tab-${Date.now()}-${fallbackNumber}`,
     tabNumber: fallbackNumber,
     label: `Ticket #${fallbackNumber}`,
     isHeld: raw.isHeld === true,
+    ...(typeof raw.invoiceNumber === 'string' && raw.invoiceNumber
+      ? { invoiceNumber: raw.invoiceNumber }
+      : {}),
     ...(typeof raw.editingSaleId === 'number' && Number.isFinite(raw.editingSaleId)
       ? { editingSaleId: raw.editingSaleId }
       : {}),
@@ -200,8 +232,11 @@ const sanitizeTicketTab = (raw: Record<string, unknown>, fallbackNumber: number)
     discountValue: typeof raw.discountValue === 'string' ? raw.discountValue : '0',
     cashTendered: typeof raw.cashTendered === 'string' ? raw.cashTendered : '',
     notes: typeof raw.notes === 'string' ? raw.notes : '',
-    rows,
-    nextRowId: Math.max(storedNext, maxRowId + 1),
+    ...(typeof raw.rateIncludesTax === 'boolean'
+      ? { rateIncludesTax: raw.rateIncludesTax }
+      : {}),
+    rows: capacity.rows,
+    nextRowId: capacity.nextRowId,
   };
 };
 

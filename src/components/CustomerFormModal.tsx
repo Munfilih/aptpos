@@ -137,6 +137,21 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     }
   };
 
+  const handleFieldKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== 'Enter' || !(event.target instanceof HTMLInputElement)) return;
+
+    const fields = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)'
+      )
+    );
+    const currentIndex = fields.indexOf(event.target);
+    if (currentIndex < 0) return;
+
+    event.preventDefault();
+    fields[currentIndex + 1]?.focus();
+  };
+
   return (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4"
@@ -162,7 +177,11 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 space-y-3.5 overflow-y-auto p-5 text-xs">
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={handleFieldKeyDown}
+          className="flex-1 space-y-3.5 overflow-y-auto p-5 text-xs"
+        >
           {formError && (
             <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-red-800">
               {formError}
@@ -231,7 +250,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                 maxLength={15}
                 value={form.vatNumber}
                 onChange={(event) => setForm({ ...form, vatNumber: event.target.value })}
-                placeholder="300000000000003"
+                placeholder="Enter VAT number"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
               />
             </div>

@@ -29,9 +29,11 @@ function companyData(settings: StoreSettings): Record<string, unknown> {
     streetName: settings.streetName,
     district: settings.district,
     city: settings.city,
+    stateProvince: settings.stateProvince,
     postalCode: settings.postalCode,
     country: settings.country,
     phone: settings.phone,
+    email: settings.email,
     taxId: settings.taxId,
     crNumber: settings.crNumber,
     currencySymbol: settings.currencySymbol,
@@ -81,13 +83,17 @@ export function buildSalesInvoicePrintData(
   const grossTotal = Number(
     sale.items.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2)
   );
-  const phase1QrCode = generateZatcaTlvBase64({
-    sellerName: settings.storeNameAr || settings.storeName || 'aptPOS Retail',
-    vatNumber: settings.taxId || '300000000000003',
-    timestamp: getInvoiceDateTime(sale.invoiceDate, sale.createdAt).toISOString(),
-    totalAmount: sale.total,
-    taxAmount: sale.taxAmount,
-  });
+  const sellerName = settings.storeNameAr?.trim() || settings.storeName.trim();
+  const vatNumber = settings.taxId.trim();
+  const phase1QrCode = sellerName && vatNumber
+    ? generateZatcaTlvBase64({
+        sellerName,
+        vatNumber,
+        timestamp: getInvoiceDateTime(sale.invoiceDate, sale.createdAt).toISOString(),
+        totalAmount: sale.total,
+        taxAmount: sale.taxAmount,
+      })
+    : '';
   return {
     voucher: {
       number: sale.receiptNumber,

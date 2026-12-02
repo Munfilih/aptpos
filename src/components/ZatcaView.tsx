@@ -175,6 +175,7 @@ export const ZatcaView: React.FC<ZatcaViewProps> = ({
                 { label: isRtl ? 'الرقم الضريبي (VAT)' : 'VAT Number', value: form.taxId, mono: true },
                 { label: isRtl ? 'السجل التجاري (CR)' : 'CR Number', value: form.crNumber, mono: true },
                 { label: isRtl ? 'الهاتف' : 'Phone', value: form.phone, mono: true },
+                { label: isRtl ? 'البريد الإلكتروني' : 'Email', value: form.email },
                 {
                   label: isRtl ? 'العنوان' : 'Address',
                   value:
@@ -183,6 +184,7 @@ export const ZatcaView: React.FC<ZatcaViewProps> = ({
                       form.streetName,
                       form.district,
                       form.city,
+                      form.stateProvince,
                       form.postalCode,
                       form.country,
                     ]

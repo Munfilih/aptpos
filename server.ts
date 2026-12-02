@@ -158,7 +158,7 @@ function isLoopbackIp(rawIp: string | undefined): boolean {
 }
 
 function isValidSystemCodeFormat(code: string): boolean {
-  return /^\d{10}$/.test(code) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(code);
+  return /^\d{12}$/.test(code) || /^\d{10}$/.test(code) || /^APT(?:-[A-Z0-9]{4}){5}$/.test(code);
 }
 
 class TranslationProviderError extends Error {
@@ -621,7 +621,7 @@ async function getCurrentDemoAccess(eventType: 'login' | 'check' = 'check'): Pro
         systemCode,
         eventType,
         defaultAdminCredentialsInUse,
-        ...(eventType === 'login' ? { systemInfo: getDemoSystemInfo() } : {}),
+        systemInfo: getDemoSystemInfo(),
       },
       10000
     );
@@ -896,6 +896,13 @@ function getDemoLoginBlockMessage(status: string): string | null {
     default:
       return null;
   }
+}
+
+function getSystemNotRegisteredError(): { code: string; error: string } {
+  return {
+    code: 'SYSTEM_NOT_REGISTERED',
+    error: 'This system is not registered. Request registration or demo access to sign in.',
+  };
 }
 
 async function startServer(): Promise<Server> {
@@ -2174,6 +2181,10 @@ async function startServer(): Promise<Server> {
           });
           return;
         }
+        if (demoAccess.status === 'never') {
+          res.status(403).json(getSystemNotRegisteredError());
+          return;
+        }
         const demoLoginBlockMessage = getDemoLoginBlockMessage(demoAccess.status);
         if (demoLoginBlockMessage) {
           res.status(403).json({ error: demoLoginBlockMessage });
@@ -2209,16 +2220,28 @@ async function startServer(): Promise<Server> {
         getSettings(),
         getDemoAccess(),
       ]);
+      const systemAccess = await getCurrentDemoAccess('login');
+      if (systemAccess.status === 'never') {
+        res.status(403).json(getSystemNotRegisteredError());
+        return;
+      }
+      const systemAccessBlockMessage = getDemoLoginBlockMessage(systemAccess.status);
+      if (systemAccessBlockMessage) {
+        res.status(403).json({ error: systemAccessBlockMessage });
+        return;
+      }
       if (
         localSettings.registeredSystem ||
         Boolean(localSettings.registrationDetails) ||
         localDemoAccess.status !== 'never' ||
-        Boolean(localSettings.demoUsername?.trim())
+        Boolean(localSettings.demoUsername?.trim()) ||
+        systemAccess.status === 'active' ||
+        systemAccess.status === 'registered'
       ) {
-        const systemAccess = await getCurrentDemoAccess('login');
         if (
           (localSettings.registeredSystem || Boolean(localSettings.registrationDetails)) &&
-          systemAccess.status !== 'registered'
+          systemAccess.status !== 'registered' &&
+          systemAccess.status !== 'active'
         ) {
           res.status(403).json({
             error: 'This system registration is blocked or removed. Sign-in is unavailable until the system is registered again.',

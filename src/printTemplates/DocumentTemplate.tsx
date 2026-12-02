@@ -552,7 +552,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               />
             )}
             <div style={{ fontSize: '1.22em', fontWeight: 800, lineHeight: 1.2, textTransform: 'uppercase' }}>
-              {data.companyName || 'aptPOS'}
+              {data.companyName}
             </div>
             {data.companyNameAr && (
               <div dir="rtl" style={{ fontSize: '1.08em', fontWeight: 700, marginTop: '1px', lineHeight: 1.2 }}>
@@ -567,6 +567,11 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             {data.companyPhone && (
               <div style={{ fontSize: '0.88em', lineHeight: 1.3, fontFamily: THERMAL_DIGIT_FONT }}>
                 {lbl('Tel', 'هاتف')} : {data.companyPhone}
+              </div>
+            )}
+            {data.companyEmail && (
+              <div style={{ fontSize: '0.88em', lineHeight: 1.3 }}>
+                {lbl('Email', 'البريد الإلكتروني')} : {data.companyEmail}
               </div>
             )}
             {data.companyTaxId && (
@@ -1064,7 +1069,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           )}
           {!isKot && (
             <div style={{ fontSize: '1.42em', fontWeight: 800, letterSpacing: '0.015em', lineHeight: 1.2 }}>
-              {data.companyName || 'aptPOS'}
+              {data.companyName}
             </div>
           )}
           {!isKot && data.companyNameAr && (
@@ -1072,9 +1077,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               {data.companyNameAr}
             </div>
           )}
-          {!isKot && (data.companyAddress || data.companyPhone) && (
+          {!isKot && (data.companyAddress || data.companyPhone || data.companyEmail) && (
             <div style={{ marginTop: '3px', fontSize: '0.86em', lineHeight: 1.35, fontWeight: 500 }}>
-              {[data.companyAddress, data.companyPhone].filter(Boolean).join(' · ')}
+              {[data.companyAddress, data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
             </div>
           )}
           {!isKot && (data.companyTaxId || data.companyCrNumber) && (
@@ -1189,7 +1194,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           )}
           {!isKot && (
             <div style={{ fontSize: isCompact ? '1.2em' : '1.35em', fontWeight: 800, letterSpacing: '0.01em' }}>
-              {data.companyName || 'aptPOS'}
+              {data.companyName}
             </div>
           )}
           {!isKot && data.companyNameAr && (
@@ -1197,9 +1202,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               {data.companyNameAr}
             </div>
           )}
-          {!isKot && (data.companyAddress || data.companyPhone) && (
+          {!isKot && (data.companyAddress || data.companyPhone || data.companyEmail) && (
             <div style={{ marginTop: '3px', fontSize: '0.88em', lineHeight: 1.3 }}>
-              {[data.companyAddress, data.companyPhone].filter(Boolean).join(' · ')}
+              {[data.companyAddress, data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
             </div>
           )}
           {!isKot && data.companyTaxId && (
@@ -1278,7 +1283,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             <div style={{ minWidth: 0 }}>
               {!isKot && (
                 <div style={{ color: palette.accent, fontSize: '1.5em', fontWeight: 800, lineHeight: 1.2 }}>
-                  {data.companyName || 'aptPOS'}
+                  {data.companyName}
                 </div>
               )}
               {!isKot && data.companyNameAr && (
@@ -1286,9 +1291,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   {data.companyNameAr}
                 </div>
               )}
-              {!isKot && (data.companyAddress || data.companyPhone) && (
+              {!isKot && (data.companyAddress || data.companyPhone || data.companyEmail) && (
                 <div style={{ color: palette.muted, marginTop: '4px', fontSize: '0.88em' }}>
-                  {[data.companyAddress, data.companyPhone].filter(Boolean).join(' · ')}
+                  {[data.companyAddress, data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
                 </div>
               )}
               {!isKot && (data.companyTaxId || data.companyCrNumber) && (
