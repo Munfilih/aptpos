@@ -266,7 +266,7 @@ export const ShiftView: React.FC<ShiftViewProps> = ({ currentUser, settings, the
     return () => {
       active = false;
     };
-  }, [isDailyCounterShift, dailyDate, dailyOpenTime, dailyCloseTime]);
+  }, [isDailyCounterShift, dailyDate, dailyOpenTime, dailyCloseTime, dailyCloseNextDay]);
 
   // Fetch live report for the currently open shift so expected cash & closing difference update in real time
   useEffect(() => {

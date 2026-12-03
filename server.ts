@@ -27,6 +27,30 @@ import {
   createRegistrationRequest,
   createCustomer,
   createCashbookEntry,
+  deleteCashbookEntry,
+  createBankAccount,
+  createBankTerminal,
+  createBankStatementEntry,
+  deleteBankAccount,
+  deleteBankTerminal,
+  deleteBankStatementEntry,
+  listBankAccounts,
+  listChartAccounts,
+  createChartAccount,
+  updateChartAccount,
+  deleteChartAccount,
+  listLedgerOpeningBalances,
+  listBankTerminals,
+  listBankStatementEntries,
+  listTerminalSettlements,
+  createTerminalSettlement,
+  creditTerminalSettlement,
+  createCustomTerminalCredit,
+  deleteTerminalSettlement,
+  matchBankStatementEntry,
+  unmatchBankStatementEntry,
+  updateBankAccount,
+  updateBankTerminal,
   createProduct,
   createInvoiceNumber,
   createInventoryOption,
@@ -92,6 +116,7 @@ import {
   syncDemoAccessStatus,
   syncLinkedTerminalsFromPortal,
   updateCustomer,
+  updateCashbookEntry,
   updateProduct,
   updateInventoryOption,
   updatePurchase,
@@ -104,6 +129,7 @@ import {
   upsertLinkedTerminal,
   voidSale,
   setCashbookOpeningBalance,
+  setLedgerOpeningBalance,
   openCashierShift,
 } from './server/db';
 import { getLocalLanAddresses } from './server/systemIdentity';
@@ -960,6 +986,8 @@ async function startServer(): Promise<Server> {
     if (pathname.startsWith('/api/shifts')) return 'shifts';
     if (pathname.startsWith('/api/users')) return 'users';
     if (pathname.startsWith('/api/cashbook')) return 'cashbook';
+    if (pathname.startsWith('/api/banking')) return 'cashbook';
+    if (pathname.startsWith('/api/accounts')) return 'cashbook';
     if (pathname.startsWith('/api/terminals')) return 'terminals';
     return null;
   };
@@ -2517,10 +2545,296 @@ async function startServer(): Promise<Server> {
     }
   });
 
+  app.put('/api/cashbook/entries/:id', async (req, res) => {
+    try {
+      await assertCounterShiftOpen();
+      const entry = await updateCashbookEntry(Number(req.params.id), req.body);
+      if (!entry) {
+        res.status(404).json({ error: 'Cashbook entry not found.' });
+        return;
+      }
+      res.json(entry);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/cashbook/entries/:id', async (req, res) => {
+    try {
+      await assertCounterShiftOpen();
+      const deleted = await deleteCashbookEntry(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Cashbook entry not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   app.put('/api/cashbook/opening-balance', async (req, res) => {
     try {
       const openingBalance = await setCashbookOpeningBalance(req.body);
       res.json(openingBalance);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/banking/accounts', async (_req, res) => {
+    try {
+      res.json(await listBankAccounts());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/banking/accounts', async (req, res) => {
+    try {
+      res.status(201).json(await createBankAccount(req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/banking/accounts/:id', async (req, res) => {
+    try {
+      const account = await updateBankAccount(Number(req.params.id), req.body);
+      if (!account) {
+        res.status(404).json({ error: 'Bank account not found.' });
+        return;
+      }
+      res.json(account);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/banking/accounts/:id', async (req, res) => {
+    try {
+      const deleted = await deleteBankAccount(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Bank account not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/ledger/opening-balances', async (_req, res) => {
+    try {
+      res.json(await listLedgerOpeningBalances());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/ledger/opening-balances', async (req, res) => {
+    try {
+      res.json(await setLedgerOpeningBalance(req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/accounts/chart', async (_req, res) => {
+    try {
+      res.json(await listChartAccounts());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/accounts/chart', async (req, res) => {
+    try {
+      res.status(201).json(await createChartAccount(req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/accounts/chart/:id', async (req, res) => {
+    try {
+      const updated = await updateChartAccount(Number(req.params.id), req.body);
+      if (!updated) {
+        res.status(404).json({ error: 'Chart account not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/accounts/chart/:id', async (req, res) => {
+    try {
+      const deleted = await deleteChartAccount(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Chart account not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/banking/terminals', async (_req, res) => {
+    try {
+      res.json(await listBankTerminals());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/banking/terminals', async (req, res) => {
+    try {
+      res.status(201).json(await createBankTerminal(req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/banking/terminals/:id', async (req, res) => {
+    try {
+      const terminal = await updateBankTerminal(Number(req.params.id), req.body);
+      if (!terminal) {
+        res.status(404).json({ error: 'Bank terminal not found.' });
+        return;
+      }
+      res.json(terminal);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/banking/terminals/:id', async (req, res) => {
+    try {
+      const deleted = await deleteBankTerminal(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Bank terminal not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/banking/terminal-settlements', async (_req, res) => {
+    try {
+      res.json(await listTerminalSettlements());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/banking/terminal-settlements', async (req, res) => {
+    try {
+      res.status(201).json(await createTerminalSettlement(req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/banking/terminal-settlements/:id/credit', async (req, res) => {
+    try {
+      const updated = await creditTerminalSettlement(Number(req.params.id), {
+        bankAccountId: req.body?.bankAccountId ? Number(req.body.bankAccountId) : undefined,
+        creditedDate: req.body?.creditedDate ? String(req.body.creditedDate) : undefined,
+        feeAmount: req.body?.feeAmount !== undefined ? Number(req.body.feeAmount) : undefined,
+        customAmount: req.body?.customAmount !== undefined ? Number(req.body.customAmount) : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Terminal settlement not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/banking/terminal-settlements/credit-custom', async (req, res) => {
+    try {
+      res.status(201).json(await createCustomTerminalCredit(req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/banking/terminal-settlements/:id', async (req, res) => {
+    try {
+      const deleted = await deleteTerminalSettlement(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Terminal settlement not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/banking/statements', async (req, res) => {
+    try {
+      const accountId = req.query.accountId === undefined
+        ? undefined
+        : Number(req.query.accountId);
+      res.json(await listBankStatementEntries(accountId));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/banking/statements', async (req, res) => {
+    try {
+      res.status(201).json(await createBankStatementEntry(req.body));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/banking/statements/:id', async (req, res) => {
+    try {
+      const deleted = await deleteBankStatementEntry(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Bank statement entry not found.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/banking/statements/:id/match', async (req, res) => {
+    try {
+      const entry = await matchBankStatementEntry(
+        Number(req.params.id),
+        Number(req.body?.cashbookEntryId)
+      );
+      if (!entry) {
+        res.status(404).json({ error: 'Bank statement entry not found.' });
+        return;
+      }
+      res.json(entry);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/banking/statements/:id/match', async (req, res) => {
+    try {
+      const unmatched = await unmatchBankStatementEntry(Number(req.params.id));
+      if (!unmatched) {
+        res.status(404).json({ error: 'Bank statement entry not found.' });
+        return;
+      }
+      res.json({ unmatched: true });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -2604,16 +2918,15 @@ async function startServer(): Promise<Server> {
     try {
       await assertCounterShiftOpen();
       const result = await createSale(req.body);
-      let zatca: unknown = null;
       if (result?.sale?.id && result.sale.status === 'COMPLETED') {
-        try {
-          zatca = await processSaleForZatca(result.sale.id);
-        } catch (zatcaErr) {
-          console.error('ZATCA Phase 2 sale submission error:', zatcaErr);
-          zatca = { error: (zatcaErr as Error).message };
-        }
+        const saleId = result.sale.id;
+        setImmediate(() => {
+          void processSaleForZatca(saleId).catch((zatcaErr) => {
+            console.error('ZATCA Phase 2 sale submission error:', zatcaErr);
+          });
+        });
       }
-      res.status(201).json(zatca ? { ...result, zatca } : result);
+      res.status(201).json(result);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -2837,10 +3150,21 @@ async function startServer(): Promise<Server> {
 
   app.put('/api/sales/:id/invoice', async (req, res) => {
     try {
+      if (req.body?.status !== 'DRAFT') {
+        await assertCounterShiftOpen();
+      }
       const updated = await updateSaleInvoice(Number(req.params.id), req.body);
       if (!updated) {
         res.status(404).json({ error: 'Sale not found' });
         return;
+      }
+      if (updated?.sale?.id && updated.sale.status === 'COMPLETED') {
+        const saleId = updated.sale.id;
+        setImmediate(() => {
+          void processSaleForZatca(saleId).catch((zatcaErr) => {
+            console.error('ZATCA Phase 2 sale submission error:', zatcaErr);
+          });
+        });
       }
       res.json(updated);
     } catch (err) {

@@ -276,6 +276,26 @@ export const LauncherAppArt: FC<LauncherAppArtProps> = ({ id }) => {
         </>
       )}
 
+      {id === 'banking' && (
+        <>
+          <path d="m8 24 24-13 24 13v5H8z" fill={`url(#${gBlue})`} />
+          <path d="M12 30h40v4H12z" fill="#1e40af" />
+          <path d="M15 35h6v14h-6zM29 35h6v14h-6zM43 35h6v14h-6z" fill={`url(#${gPaper})`} />
+          <path d="M10 50h44v5H10z" fill={`url(#${gGold})`} />
+          <circle cx="32" cy="21" r="3" fill="#fff" />
+        </>
+      )}
+
+      {id === 'ledger' && (
+        <>
+          <rect x="13" y="10" width="38" height="44" rx="5" fill={`url(#${gPaper})`} />
+          <rect x="13" y="10" width="9" height="44" rx="3" fill={`url(#${gTeal})`} />
+          <path d="M27 21h18M27 29h18M27 37h12" stroke="#64748b" strokeWidth="2.6" strokeLinecap="round" />
+          <path d="M36 10h9v11l-4.5-3.2L36 21z" fill={`url(#${gGold})`} />
+          <rect x="27" y="43" width="18" height="5" rx="2" fill={`url(#${gEmerald})`} />
+        </>
+      )}
+
       {id === 'settings' && (
         <>
           <path d="m27.5 9 9 0 2 6.2a17 17 0 0 1 4.2 1.8l6-2.4 4.5 7.8-4.4 4.4a18 18 0 0 1 0 5.2l4.4 4.6-4.5 7.8-6-2.4a17 17 0 0 1-4.2 1.8l-2 6.2h-9l-2-6.2a17 17 0 0 1-4.2-1.8l-6 2.4-4.5-7.8 4.4-4.6a18 18 0 0 1 0-5.2l-4.4-4.4 4.5-7.8 6 2.4a17 17 0 0 1 4.2-1.8z" fill={`url(#${gPaper})`} />

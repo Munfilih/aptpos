@@ -1,27 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   BarChart3,
+  BookOpen,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
   FileText,
+  Landmark,
+  Layers,
+  Printer,
   QrCode,
   Receipt,
-  Wallet,
+  Scale,
+  ShoppingBag,
+  TrendingUp,
 } from 'lucide-react';
-import { ZatcaSubmissionsReport } from './ZatcaSubmissionsReport';
-import type {
-  CashbookEntry,
-  CashbookOpeningBalance,
-  CreateCashbookEntryInput,
-  PaperWidth,
-  PurchaseEntry,
-  Sale,
-  SalesReturnVoucher,
-  StoreSettings,
-} from '../types/pos';
+import * as ZatcaModule from './ZatcaSubmissionsReport';
 import { useLanguage } from '../i18n/LanguageContext';
 import { AppDateInput } from './AppDateInput';
 import {
@@ -32,114 +28,292 @@ import {
   type DateFilter,
 } from '../utils/dateFilters';
 import { getPaymentMethods } from '../utils/paymentMethods';
+import {
+  getCashbookAccountImpacts,
+  isCashbookOpeningBalanceInitial,
+} from '../utils/cashbookAccounting';
 import { getSaleAppliedPayment } from '../utils/saleBalances';
-import { createPrintTemplateJob, printTemplateJob } from '../printTemplates/render';
-import { getPrintDocumentFormat, resolvePrintTemplate } from '../printTemplates/catalog';
-import type { PrintDocumentData } from '../printTemplates/types';
+import { getPaymentAccountKind } from '../utils/cashbookAccounting';
+import { CashbookView } from './reports/CashbookView';
+import { DailySummarySection } from './reports/DailySummarySection';
+import { FinancialStatementsSection } from './reports/FinancialStatementsSection';
+import { MonthwiseSummarySection } from './reports/MonthwiseSummarySection';
+import { buildFinancialStatements } from './reports/financialStatements';
+import {
+  ReportTable,
+  SummaryMetricStrip,
+} from './reports/ReportShared';
+import {
+  buildBankMovements,
+  buildCashierBreakdown,
+  buildCashMovements,
+  buildDailyCashRows,
+  buildDatewiseRows,
+  buildMonthwiseRows,
+  buildPaymentBreakdown,
+  buildProductBreakdown,
+  buildPurchaseVendorRows,
+  buildTaxRows,
+  dateKeyFor,
+  formatMonthLabel,
+  formatPeriodDate,
+  getBankBalanceBeforeDate,
+  getDateFilterLabel,
+  isDateInBounds,
+  shiftDateKey,
+} from './reports/reportCalculations';
+import {
+  createReportWorkbook,
+  exportReportPdf,
+} from './reports/reportExports';
+import {
+  buildFormalReportHtml,
+  printFormalReportHtml,
+  type PrintDocumentInput,
+} from './reports/reportPrintDocument';
+import type {
+  CashbookTab,
+  LedgerLine,
+  ReportCategoryId,
+  ReportMetric,
+  ReportTab,
+  ReportsViewProps,
+} from './reports/types';
 
-type ReportTab = 'DAILY_SUMMARY' | 'DETAILED_SALES' | 'DATEWISE_SUMMARY' | 'TAX' | 'SALES_TAX' | 'ZATCA_SUBMISSIONS' | 'CASHBOOK';
+export type { CashbookTab, ReportTab } from './reports/types';
 
-interface ReportsViewProps {
-  mode: 'reports' | 'cashbook';
-  sales: Sale[];
-  returnVouchers: SalesReturnVoucher[];
-  purchases: PurchaseEntry[];
-  cashbookEntries: CashbookEntry[];
-  cashbookOpeningBalance: CashbookOpeningBalance | null;
-  canManageCashbook: boolean;
-  accountOptions?: string[];
-  onCreateCashbookEntry: (
-    input: Omit<CreateCashbookEntryInput, 'createdBy'>
-  ) => Promise<void>;
-  settings: StoreSettings;
-}
+const { ZatcaSubmissionsReport } = ZatcaModule;
 
-interface CashMovement {
-  date: string;
-  direction: 'IN' | 'OUT';
-  source: string;
+interface ReportNavItem {
+  id: ReportTab;
+  category: ReportCategoryId;
+  label: string;
+  labelAr: string;
   description: string;
-  reference: string;
-  amount: number;
-  createdBy: string;
+  descriptionAr: string;
+  icon: typeof BarChart3;
 }
 
-interface DailyCashSummary {
-  date: string;
-  cashSales: number;
-  cashRefunds: number;
-  manualIn: number;
-  manualOut: number;
-  netBalance: number;
-  openingBalance: number | null;
-  closingBalance: number | null;
-}
+const REPORT_CATEGORIES: Array<{
+  id: ReportCategoryId;
+  label: string;
+  labelAr: string;
+}> = [
+  { id: 'OVERVIEW', label: 'Overview & Cash', labelAr: 'الملخصات والنقدية' },
+  { id: 'SALES', label: 'Sales & Analytics', labelAr: 'المبيعات والتحليلات' },
+  { id: 'PURCHASES', label: 'Purchases', labelAr: 'المشتريات' },
+  { id: 'TAX', label: 'Tax & Compliance', labelAr: 'الضرائب والامتثال' },
+  { id: 'ACCOUNTING', label: 'Accounting', labelAr: 'المحاسبة' },
+];
 
-interface LedgerLine {
-  date: string;
-  particulars: string;
-  amount: number;
-}
+const REPORT_NAV_ITEMS: ReportNavItem[] = [
+  {
+    id: 'DAILY_SUMMARY',
+    category: 'OVERVIEW',
+    label: 'Daily Summary',
+    labelAr: 'الملخص اليومي',
+    description: 'All daily transactions, cash flow & balances',
+    descriptionAr: 'جميع معاملات اليوم وحركة النقد والأرصدة',
+    icon: CalendarDays,
+  },
+  {
+    id: 'MONTHWISE_SUMMARY',
+    category: 'OVERVIEW',
+    label: 'Monthly Summary',
+    labelAr: 'الملخص الشهري',
+    description: 'Monthly totals with detail drill-down',
+    descriptionAr: 'الإجماليات الشهرية مع التفاصيل',
+    icon: TrendingUp,
+  },
+  {
+    id: 'DETAILED_SALES',
+    category: 'SALES',
+    label: 'Detailed Sales',
+    labelAr: 'تفاصيل المبيعات',
+    description: 'Invoice register with payment & customer filters',
+    descriptionAr: 'سجل الفواتير مع فلاتر الدفع والعملاء',
+    icon: FileText,
+  },
+  {
+    id: 'SALES_BREAKDOWN',
+    category: 'SALES',
+    label: 'Sales Breakdown',
+    labelAr: 'تحليل المبيعات',
+    description: 'By payment method, cashier & product',
+    descriptionAr: 'حسب طريقة الدفع والكاشير والصنف',
+    icon: Layers,
+  },
+  {
+    id: 'PURCHASE_SUMMARY',
+    category: 'PURCHASES',
+    label: 'Purchase Summary',
+    labelAr: 'ملخص المشتريات',
+    description: 'Purchase invoices & vendor balances',
+    descriptionAr: 'فواتير المشتريات وأرصدة الموردين',
+    icon: ShoppingBag,
+  },
+  {
+    id: 'TAX',
+    category: 'TAX',
+    label: 'VAT / Tax Report',
+    labelAr: 'تقرير الضريبة (VAT)',
+    description: 'Tax collected, refunded & net payable',
+    descriptionAr: 'الضريبة المحصلة والمستردة والصافي',
+    icon: Receipt,
+  },
+  {
+    id: 'ZATCA_SUBMISSIONS',
+    category: 'TAX',
+    label: 'ZATCA Submissions',
+    labelAr: 'إرسالات فاتورة (ZATCA)',
+    description: 'Phase 2 e-invoice clearance & logs',
+    descriptionAr: 'حالة إرسال الفواتير الإلكترونية',
+    icon: QrCode,
+  },
+  {
+    id: 'TRIAL_BALANCE',
+    category: 'ACCOUNTING',
+    label: 'Trial Balance',
+    labelAr: 'ميزان المراجعة',
+    description: 'Debit & credit balances across accounts',
+    descriptionAr: 'الأرصدة المدينة والدائنة للحسابات',
+    icon: Scale,
+  },
+  {
+    id: 'PROFIT_AND_LOSS',
+    category: 'ACCOUNTING',
+    label: 'Profit & Loss A/c',
+    labelAr: 'قائمة الدخل (الأرباح والخسائر)',
+    description: 'Revenue, COGS, expenses & net profit',
+    descriptionAr: 'الإيرادات والتكلفة والمصروفات وصافي الربح',
+    icon: TrendingUp,
+  },
+  {
+    id: 'BALANCE_SHEET',
+    category: 'ACCOUNTING',
+    label: 'Balance Sheet',
+    labelAr: 'الميزانية العمومية',
+    description: 'Assets, liabilities & owner’s equity',
+    descriptionAr: 'الأصول والالتزامات وحقوق الملكية',
+    icon: Landmark,
+  },
+  {
+    id: 'LEDGER',
+    category: 'ACCOUNTING',
+    label: 'Account Ledger',
+    labelAr: 'دفتر الحسابات',
+    description: 'Customer, vendor, cash & bank statements',
+    descriptionAr: 'كشوف حسابات العملاء والموردين والنقدية',
+    icon: BookOpen,
+  },
+];
 
-const dateKeyFor = (value: string) => {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : toLocalDateKey(date);
+export const ReportsView: React.FC<ReportsViewProps> = (props) => {
+  if (props.mode === 'cashbook') {
+    return <CashbookView {...props} />;
+  }
+
+  return <ReportsWorkspace {...props} />;
 };
 
-const isDateInBounds = (date: string, bounds: ReturnType<typeof resolveDateBounds>) =>
-  Boolean(date) && (!bounds.start || date >= bounds.start) && (!bounds.end || date <= bounds.end);
-
-const shiftDateKey = (dateKey: string, days: number) => {
-  const date = new Date(`${dateKey}T00:00:00.000Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-};
-
-export const ReportsView: React.FC<ReportsViewProps> = ({
-  mode,
+const ReportsWorkspace: React.FC<ReportsViewProps> = ({
   sales,
   returnVouchers,
   purchases,
+  customers = [],
+  vendors = [],
+  products = [],
+  ledgerOpeningBalances = [],
+  bankAccountNames = [],
   cashbookEntries,
   cashbookOpeningBalance,
-  canManageCashbook,
-  accountOptions = [],
-  onCreateCashbookEntry,
+  initialReport,
+  ledgerView,
   settings,
 }) => {
   const { isRtl } = useLanguage();
+  const currency = isRtl ? 'ر.س ' : settings.currencySymbol || 'SAR ';
+
   const [activeReport, setActiveReport] = useState<ReportTab>(
-    mode === 'cashbook' ? 'CASHBOOK' : 'DAILY_SUMMARY'
+    initialReport ?? 'DAILY_SUMMARY'
   );
-  const [dateFilter, setDateFilter] = useState<DateFilter>(
-    mode === 'cashbook' ? 'ALL' : 'TODAY'
-  );
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialReport) {
+      setActiveReport(initialReport);
+      setSelectedMonth(null);
+      setQuery('');
+    }
+  }, [initialReport]);
+
+  const [dateFilter, setDateFilter] = useState<DateFilter>('TODAY');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [selectedDay, setSelectedDay] = useState(toLocalDateKey(new Date()));
   const [salesPaymentFilter, setSalesPaymentFilter] = useState('ALL');
   const [salesCustomerFilter, setSalesCustomerFilter] = useState('ALL');
+  const [purchaseVendorFilter, setPurchaseVendorFilter] = useState('ALL');
+  const [query, setQuery] = useState('');
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [entryDate, setEntryDate] = useState(toLocalDateKey(new Date()));
-  const [entryDirection, setEntryDirection] = useState<'IN' | 'OUT'>('IN');
-  const [entryPaymentType, setEntryPaymentType] = useState<'CASH' | 'BANK'>('CASH');
-  const [entryAccount, setEntryAccount] = useState('Cash');
-  const [entryDescription, setEntryDescription] = useState('');
-  const [entryAmount, setEntryAmount] = useState('');
-  const [entryReference, setEntryReference] = useState('');
-  const [cashbookError, setCashbookError] = useState<string | null>(null);
-  const [savingCashbook, setSavingCashbook] = useState(false);
-  const currency = isRtl ? 'ر.س ' : settings.currencySymbol || 'SAR ';
-  const isSingleDaySummary = mode === 'reports' && activeReport === 'DAILY_SUMMARY';
+
+  const selectReport = (reportId: ReportTab) => {
+    setActiveReport(reportId);
+    setSelectedMonth(null);
+    setQuery('');
+    if (reportId === 'MONTHWISE_SUMMARY') {
+      setDateFilter('ALL');
+      setDateFrom('');
+      setDateTo('');
+    }
+  };
+
+  const effectiveCashOpeningBalance = useMemo(() => {
+    if (cashbookOpeningBalance) return cashbookOpeningBalance;
+    const ledgerCash = ledgerOpeningBalances.find((b) => b.accountKey === 'CASH');
+    return ledgerCash
+      ? { entryDate: ledgerCash.entryDate, amount: ledgerCash.amount, updatedAt: '' }
+      : null;
+  }, [cashbookOpeningBalance, ledgerOpeningBalances]);
+
+  const firstCashActivityDate = useMemo(
+    () =>
+      [
+        ...sales
+          .filter(
+            (sale) =>
+              sale.status === 'COMPLETED' &&
+              getPaymentAccountKind(sale.paymentMethod, bankAccountNames) === 'CASH' &&
+              getSaleAppliedPayment(sale) > 0
+          )
+          .map((sale) => dateKeyFor(sale.invoiceDate || sale.createdAt)),
+        ...returnVouchers
+          .filter((voucher) => getPaymentAccountKind(voucher.paymentMethod, bankAccountNames) === 'CASH')
+          .map((voucher) => dateKeyFor(voucher.createdAt)),
+        ...cashbookEntries
+          .filter((entry) => getCashbookAccountImpacts(entry, bankAccountNames).CASH !== 0)
+          .map((entry) => entry.entryDate),
+      ]
+        .filter(Boolean)
+        .sort()[0] || null,
+    [bankAccountNames, cashbookEntries, returnVouchers, sales]
+  );
+
+  const openingBalanceIsInitial = isCashbookOpeningBalanceInitial(
+    effectiveCashOpeningBalance,
+    firstCashActivityDate ? [firstCashActivityDate] : []
+  );
+
+  const isSingleDaySummary = activeReport === 'DAILY_SUMMARY';
   const dateBounds = useMemo(
-    () => isSingleDaySummary
-      ? { start: selectedDay, end: selectedDay }
-      : resolveDateBounds(dateFilter, dateFrom, dateTo),
+    () =>
+      isSingleDaySummary
+        ? { start: selectedDay, end: selectedDay }
+        : resolveDateBounds(dateFilter, dateFrom, dateTo),
     [dateFilter, dateFrom, dateTo, isSingleDaySummary, selectedDay]
   );
+
   const completedSales = useMemo(
     () =>
       sales.filter(
@@ -149,439 +323,335 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ),
     [sales, dateBounds]
   );
+
   const detailedSalesPaymentOptions = useMemo(
-    () => getPaymentMethods([
-      ...(settings.paymentMethods || []),
-      ...sales.map((sale) => sale.paymentMethod),
-    ]),
+    () =>
+      getPaymentMethods([
+        ...(settings.paymentMethods || []),
+        ...sales.map((sale) => sale.paymentMethod),
+      ]),
     [sales, settings.paymentMethods]
   );
+
   const detailedSalesCustomerOptions = useMemo(
-    () => Array.from(
-      new Set(sales.filter((sale) => sale.status === 'COMPLETED').map((sale) => sale.customerName).filter(Boolean))
-    ).sort((a, b) => a.localeCompare(b)),
+    () =>
+      Array.from(
+        new Set(
+          sales
+            .filter((sale) => sale.status === 'COMPLETED')
+            .map((sale) => sale.customerName)
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b)),
     [sales]
   );
-  const filteredDetailedSales = useMemo(
-    () => completedSales.filter((sale) =>
-      (salesPaymentFilter === 'ALL' || sale.paymentMethod === salesPaymentFilter) &&
-      (salesCustomerFilter === 'ALL' || sale.customerName === salesCustomerFilter)
-    ),
-    [completedSales, salesPaymentFilter, salesCustomerFilter]
-  );
+
+  const filteredDetailedSales = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return completedSales.filter(
+      (sale) =>
+        (salesPaymentFilter === 'ALL' || sale.paymentMethod === salesPaymentFilter) &&
+        (salesCustomerFilter === 'ALL' || sale.customerName === salesCustomerFilter) &&
+        (!search ||
+          [sale.receiptNumber, sale.customerName, sale.cashierName, sale.paymentMethod].some(
+            (v) => v.toLowerCase().includes(search)
+          ))
+    );
+  }, [completedSales, salesPaymentFilter, salesCustomerFilter, query]);
+
   const detailedSalesTotals = useMemo(
-    () => filteredDetailedSales.reduce(
-      (totals, sale) => ({
-        total: totals.total + sale.total,
-        discount: totals.discount + sale.discountAmount,
-        tax: totals.tax + sale.taxAmount,
-      }),
-      { total: 0, discount: 0, tax: 0 }
-    ),
+    () =>
+      filteredDetailedSales.reduce(
+        (totals, sale) => ({
+          total: totals.total + sale.total,
+          discount: totals.discount + sale.discountAmount,
+          tax: totals.tax + sale.taxAmount,
+        }),
+        { total: 0, discount: 0, tax: 0 }
+      ),
     [filteredDetailedSales]
   );
+
   const filteredReturns = useMemo(
-    () => returnVouchers.filter((voucher) => isDateInBounds(dateKeyFor(voucher.createdAt), dateBounds)),
+    () =>
+      returnVouchers.filter((voucher) =>
+        isDateInBounds(dateKeyFor(voucher.createdAt), dateBounds)
+      ),
     [returnVouchers, dateBounds]
   );
+
   const filteredPurchases = useMemo(
-    () => purchases.filter((purchase) => isDateInBounds(dateKeyFor(purchase.receivedDate || purchase.createdAt), dateBounds)),
+    () =>
+      purchases.filter((purchase) =>
+        isDateInBounds(dateKeyFor(purchase.receivedDate || purchase.createdAt), dateBounds)
+      ),
     [purchases, dateBounds]
   );
+
+  const purchaseVendorOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(purchases.map((purchase) => purchase.vendorName).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b)),
+    [purchases]
+  );
+
+  const filteredPurchaseList = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    return filteredPurchases.filter(
+      (purchase) =>
+        (purchaseVendorFilter === 'ALL' || purchase.vendorName === purchaseVendorFilter) &&
+        (!search ||
+          [purchase.invoiceNumber, purchase.vendorName, purchase.paymentStatus].some((v) =>
+            v.toLowerCase().includes(search)
+          ))
+    );
+  }, [filteredPurchases, purchaseVendorFilter, query]);
+
+  const purchaseVendorRows = useMemo(
+    () => buildPurchaseVendorRows(filteredPurchaseList),
+    [filteredPurchaseList]
+  );
+
+  const purchaseTotals = useMemo(
+    () =>
+      filteredPurchaseList.reduce(
+        (totals, purchase) => ({
+          total: totals.total + purchase.total,
+          tax: totals.tax + purchase.taxAmount,
+          paid: totals.paid + purchase.paidAmount,
+          balanceDue:
+            totals.balanceDue + Math.max(0, purchase.total - purchase.paidAmount),
+        }),
+        { total: 0, tax: 0, paid: 0, balanceDue: 0 }
+      ),
+    [filteredPurchaseList]
+  );
+
   const filteredCashbookEntries = useMemo(
     () => cashbookEntries.filter((entry) => isDateInBounds(entry.entryDate, dateBounds)),
     [cashbookEntries, dateBounds]
   );
-  const firstCashActivityDate = useMemo(
+
+  const cashMovements = useMemo(
     () =>
-      [
-        ...sales
-          .filter((sale) =>
-            sale.status === 'COMPLETED' &&
-            sale.paymentMethod === 'Cash' &&
-            getSaleAppliedPayment(sale) > 0
-          )
-          .map((sale) => dateKeyFor(sale.invoiceDate || sale.createdAt)),
-        ...returnVouchers
-          .filter((voucher) => voucher.paymentMethod === 'Cash')
-          .map((voucher) => dateKeyFor(voucher.createdAt)),
-        ...cashbookEntries.map((entry) => entry.entryDate),
-      ]
-        .filter(Boolean)
-        .sort()[0] || null,
-    [sales, returnVouchers, cashbookEntries]
-  );
-  const openingBalanceIsInitial = Boolean(
-    cashbookOpeningBalance &&
-      (!firstCashActivityDate || cashbookOpeningBalance.entryDate <= firstCashActivityDate)
+      buildCashMovements(
+        completedSales,
+        filteredReturns,
+        filteredCashbookEntries,
+        bankAccountNames
+      ),
+    [bankAccountNames, completedSales, filteredReturns, filteredCashbookEntries]
   );
 
-  const cashMovements = useMemo<CashMovement[]>(() => {
-    const movements: CashMovement[] = [];
-    for (const sale of completedSales) {
-      if (sale.paymentMethod === 'Cash') {
-        const amountReceived = getSaleAppliedPayment(sale);
-        if (amountReceived <= 0) continue;
-        movements.push({
-          date: dateKeyFor(sale.invoiceDate || sale.createdAt),
-          direction: 'IN',
-          source: 'Cash sale',
-          description: amountReceived < sale.total
-            ? `Partial cash payment ${sale.receiptNumber}`
-            : `Cash sale ${sale.receiptNumber}`,
-          reference: sale.receiptNumber,
-          amount: amountReceived,
-          createdBy: sale.cashierName,
-        });
-      }
-    }
-    for (const voucher of filteredReturns) {
-      if (voucher.paymentMethod === 'Cash') {
-        movements.push({
-          date: dateKeyFor(voucher.createdAt),
-          direction: 'OUT',
-          source: 'Cash refund',
-          description: `Refund ${voucher.voucherNumber}`,
-          reference: voucher.voucherNumber,
-          amount: voucher.refundAmount,
-          createdBy: voucher.cashierName,
-        });
-      }
-    }
-    for (const entry of filteredCashbookEntries) {
-      movements.push({
-        date: entry.entryDate,
-        direction: entry.direction,
-        source: 'Manual',
-        description: `${entry.category}: ${entry.description}`,
-        reference: entry.reference,
-        amount: entry.amount,
-        createdBy: entry.createdBy,
-      });
-    }
-    return movements.sort((a, b) => b.date.localeCompare(a.date));
-  }, [completedSales, filteredReturns, filteredCashbookEntries]);
-
-  const cashbookTransactions = useMemo(
-    () => filteredCashbookEntries
-      .map((entry) => ({
-        date: entry.entryDate,
-        direction: entry.direction,
-        category: entry.category,
-        paymentType: entry.paymentType,
-        accountName: entry.accountName,
-        description: entry.description,
-        reference: entry.reference,
-        amount: entry.amount,
-        createdBy: entry.createdBy,
-      }))
-      .sort((a, b) => b.date.localeCompare(a.date)),
-    [filteredCashbookEntries]
-  );
-  const cashbookEntryTotals = useMemo(
-    () => cashbookTransactions.reduce(
-      (totals, transaction) => {
-        if (transaction.direction === 'IN') totals.cashIn += transaction.amount;
-        else totals.cashOut += transaction.amount;
-        return totals;
-      },
-      { cashIn: 0, cashOut: 0 }
-    ),
-    [cashbookTransactions]
+  const bankMovements = useMemo(
+    () =>
+      buildBankMovements(
+        completedSales,
+        filteredReturns,
+        filteredCashbookEntries,
+        bankAccountNames
+      ),
+    [bankAccountNames, completedSales, filteredReturns, filteredCashbookEntries]
   );
 
-  const dailyCashRows = useMemo<DailyCashSummary[]>(() => {
-    const eventKeys = [
-      ...completedSales.map((sale) => dateKeyFor(sale.invoiceDate || sale.createdAt)),
-      ...filteredReturns.map((voucher) => dateKeyFor(voucher.createdAt)),
-      ...filteredCashbookEntries.map((entry) => entry.entryDate),
-    ].filter(Boolean);
-    const today = toLocalDateKey(new Date());
-    const balanceStart = openingBalanceIsInitial ? cashbookOpeningBalance?.entryDate : undefined;
-    const dataStart = [...eventKeys, balanceStart || '']
-      .filter(Boolean)
-      .sort()[0] || today;
-    const start = dateBounds.start || dataStart;
-    const end = dateBounds.end || today;
-    if (start > end) return [];
-
-    const movementByDate = new Map<string, CashMovement[]>();
-    for (const movement of cashMovements) {
-      const current = movementByDate.get(movement.date) || [];
-      current.push(movement);
-      movementByDate.set(movement.date, current);
-    }
-
-    const priorCashNet = (notBeforeDate?: string) => {
-      const inPriorPeriod = (date: string) =>
-        Boolean(date) && date < start && (!notBeforeDate || date >= notBeforeDate);
-      const priorCashSales = sales
-        .filter((sale) => {
-          const date = dateKeyFor(sale.invoiceDate || sale.createdAt);
-          return sale.status === 'COMPLETED' &&
-            sale.paymentMethod === 'Cash' &&
-            getSaleAppliedPayment(sale) > 0 &&
-            inPriorPeriod(date);
-        })
-        .reduce((sum, sale) => sum + getSaleAppliedPayment(sale), 0);
-      const priorCashRefunds = returnVouchers
-        .filter((voucher) => {
-          const date = dateKeyFor(voucher.createdAt);
-          return voucher.paymentMethod === 'Cash' && inPriorPeriod(date);
-        })
-        .reduce((sum, voucher) => sum + voucher.refundAmount, 0);
-      const priorManualNet = cashbookEntries
-        .filter((entry) => inPriorPeriod(entry.entryDate))
-        .reduce(
-          (sum, entry) => sum + (entry.direction === 'IN' ? entry.amount : -entry.amount),
-          0
-        );
-      return priorCashSales - priorCashRefunds + priorManualNet;
-    };
-    let runningBalance = cashbookOpeningBalance && balanceStart === start
-        ? cashbookOpeningBalance.amount
-        : cashbookOpeningBalance && balanceStart && balanceStart < start
-          ? cashbookOpeningBalance.amount + priorCashNet(balanceStart)
-          : priorCashNet();
-    const output: DailyCashSummary[] = [];
-    const dayCount = Math.min(
-      20000,
-      Math.max(0, Math.round(
-        (new Date(`${end}T00:00:00.000Z`).getTime() -
-          new Date(`${start}T00:00:00.000Z`).getTime()) / 86400000
-      ) + 1)
+  const configuredBankOpening = useMemo(() => {
+    const bankOpenings = ledgerOpeningBalances.filter(
+      (item) => item.accountKey === 'BANK' || item.accountKey.startsWith('BANK:')
     );
+    if (bankOpenings.length === 0) return null;
+    const earliestDate = bankOpenings.reduce(
+      (min, item) => (item.entryDate < min ? item.entryDate : min),
+      bankOpenings[0].entryDate
+    );
+    const totalAmount = bankOpenings.reduce((sum, item) => sum + item.amount, 0);
+    return { entryDate: earliestDate, amount: totalAmount };
+  }, [ledgerOpeningBalances]);
 
-    for (let offset = 0; offset < dayCount; offset += 1) {
-      const date = shiftDateKey(start, offset);
-      const rows = movementByDate.get(date) || [];
-      const cashSales = rows
-        .filter((row) => row.source === 'Cash sale')
-        .reduce((sum, row) => sum + row.amount, 0);
-      const cashRefunds = rows
-        .filter((row) => row.source === 'Cash refund')
-        .reduce((sum, row) => sum + row.amount, 0);
-      const manualIn = rows
-        .filter((row) => row.source === 'Manual' && row.direction === 'IN')
-        .reduce((sum, row) => sum + row.amount, 0);
-      const manualOut = rows
-        .filter((row) => row.source === 'Manual' && row.direction === 'OUT')
-        .reduce((sum, row) => sum + row.amount, 0);
-      const daily = {
-        date,
-        cashSales,
-        cashRefunds,
-        manualIn,
-        manualOut,
-        netBalance: cashSales - cashRefunds + manualIn - manualOut,
-        openingBalance: null as number | null,
-        closingBalance: null as number | null,
-      };
+  const dailyBankOpeningBalance = useMemo(
+    () =>
+      getBankBalanceBeforeDate(
+        selectedDay,
+        sales,
+        returnVouchers,
+        cashbookEntries,
+        configuredBankOpening,
+        bankAccountNames
+      ),
+    [
+      bankAccountNames,
+      cashbookEntries,
+      configuredBankOpening,
+      returnVouchers,
+      sales,
+      selectedDay,
+    ]
+  );
 
-      if (balanceStart && date >= balanceStart) {
-        if (date === balanceStart) runningBalance = cashbookOpeningBalance?.amount ?? 0;
-        daily.openingBalance = runningBalance;
-        runningBalance += daily.netBalance;
-        daily.closingBalance = runningBalance;
-      } else {
-        daily.openingBalance = runningBalance;
-        runningBalance += daily.netBalance;
-        daily.closingBalance = runningBalance;
-      }
-      output.push(daily);
-    }
-    return output;
-  }, [
-    completedSales,
-    filteredReturns,
-    filteredCashbookEntries,
-    cashbookOpeningBalance,
-    openingBalanceIsInitial,
-    sales,
-    returnVouchers,
-    cashbookEntries,
-    dateBounds,
-    cashMovements,
-  ]);
+  const dailyBankNet = useMemo(
+    () =>
+      bankMovements.reduce(
+        (sum, m) => sum + (m.direction === 'IN' ? m.amount : -m.amount),
+        0
+      ),
+    [bankMovements]
+  );
+  const dailyBankClosingBalance = dailyBankOpeningBalance + dailyBankNet;
+
+  const dailyCashRows = useMemo(
+    () =>
+      buildDailyCashRows(
+        completedSales,
+        filteredReturns,
+        filteredCashbookEntries,
+        cashMovements,
+        dateBounds,
+        sales,
+        returnVouchers,
+        cashbookEntries,
+        effectiveCashOpeningBalance,
+        openingBalanceIsInitial,
+        bankAccountNames
+      ),
+    [
+      bankAccountNames,
+      completedSales,
+      filteredReturns,
+      filteredCashbookEntries,
+      cashMovements,
+      dateBounds,
+      sales,
+      returnVouchers,
+      cashbookEntries,
+      effectiveCashOpeningBalance,
+      openingBalanceIsInitial,
+    ]
+  );
 
   const salesTotal = completedSales.reduce((sum, sale) => sum + sale.total, 0);
-  const discountsTotal = completedSales.reduce((sum, sale) => sum + sale.discountAmount, 0);
+  const discountsTotal = completedSales.reduce(
+    (sum, sale) => sum + sale.discountAmount,
+    0
+  );
   const salesTaxTotal = completedSales.reduce((sum, sale) => sum + sale.taxAmount, 0);
-  const returnsTotal = filteredReturns.reduce((sum, voucher) => sum + voucher.refundAmount, 0);
+  const returnsTotal = filteredReturns.reduce(
+    (sum, voucher) => sum + voucher.refundAmount,
+    0
+  );
   const returnedTaxTotal = filteredReturns.reduce(
     (sum, voucher) => sum + voucher.taxRefundAmount,
     0
   );
   const netSalesTotal = salesTotal - returnsTotal;
 
-  const paymentRows = useMemo(() => {
-    const groups = new Map<string, { transactions: number; total: number; tax: number }>();
-    for (const sale of completedSales) {
-      const current = groups.get(sale.paymentMethod) || { transactions: 0, total: 0, tax: 0 };
-      current.transactions += 1;
-      current.total += sale.total;
-      current.tax += sale.taxAmount;
-      groups.set(sale.paymentMethod, current);
-    }
-    return Array.from(groups, ([method, values]) => ({ method, ...values })).sort(
-      (a, b) => b.total - a.total
-    );
-  }, [completedSales]);
+  const paymentRows = useMemo(
+    () => buildPaymentBreakdown(completedSales),
+    [completedSales]
+  );
+  const cashierRows = useMemo(
+    () => buildCashierBreakdown(completedSales),
+    [completedSales]
+  );
+  const productRows = useMemo(
+    () => buildProductBreakdown(completedSales, filteredReturns),
+    [completedSales, filteredReturns]
+  );
+  const taxRows = useMemo(
+    () => buildTaxRows(completedSales, filteredReturns),
+    [completedSales, filteredReturns]
+  );
+  const visibleTaxRows = useMemo(
+    () => taxRows.filter((row) => !query.trim() || row.date.includes(query.trim())),
+    [taxRows, query]
+  );
 
-  const cashierRows = useMemo(() => {
-    const groups = new Map<string, { transactions: number; total: number; tax: number }>();
-    for (const sale of completedSales) {
-      const current = groups.get(sale.cashierName) || { transactions: 0, total: 0, tax: 0 };
-      current.transactions += 1;
-      current.total += sale.total;
-      current.tax += sale.taxAmount;
-      groups.set(sale.cashierName, current);
-    }
-    return Array.from(groups, ([cashier, values]) => ({ cashier, ...values })).sort(
-      (a, b) => b.total - a.total
-    );
-  }, [completedSales]);
+  const cashbookTotals = useMemo(
+    () => ({
+      cashSales: cashMovements
+        .filter((movement) => movement.source === 'Cash sale')
+        .reduce((sum, movement) => sum + movement.amount, 0),
+      cashRefunds: cashMovements
+        .filter((movement) => movement.source === 'Cash refund')
+        .reduce((sum, movement) => sum + movement.amount, 0),
+      manualIn: cashMovements
+        .filter((movement) => movement.source === 'Manual' && movement.direction === 'IN')
+        .reduce((sum, movement) => sum + movement.amount, 0),
+      manualOut: cashMovements
+        .filter((movement) => movement.source === 'Manual' && movement.direction === 'OUT')
+        .reduce((sum, movement) => sum + movement.amount, 0),
+    }),
+    [cashMovements]
+  );
 
-  const productRows = useMemo(() => {
-    const groups = new Map<
-      string,
-      { sku: string; product: string; sold: number; returned: number; gross: number; refund: number }
-    >();
-    for (const sale of completedSales) {
-      for (const item of sale.items) {
-        const key = `${item.sku}:${item.productName}`;
-        const current = groups.get(key) || {
-          sku: item.sku,
-          product: item.productName,
-          sold: 0,
-          returned: 0,
-          gross: 0,
-          refund: 0,
-        };
-        current.sold += item.quantity;
-        current.gross += item.lineTotal;
-        groups.set(key, current);
-      }
-    }
-    for (const voucher of filteredReturns) {
-      for (const item of voucher.items) {
-        const key = `${item.sku}:${item.productName}`;
-        const current = groups.get(key) || {
-          sku: item.sku,
-          product: item.productName,
-          sold: 0,
-          returned: 0,
-          gross: 0,
-          refund: 0,
-        };
-        current.returned += item.quantity;
-        current.refund += item.refundAmount;
-        groups.set(key, current);
-      }
-    }
-    return Array.from(groups.values()).sort((a, b) => b.gross - a.gross);
-  }, [completedSales, filteredReturns]);
+  const datewiseRows = useMemo(
+    () =>
+      buildDatewiseRows(
+        completedSales,
+        filteredReturns,
+        filteredPurchases,
+        cashMovements
+      ),
+    [completedSales, filteredReturns, filteredPurchases, cashMovements]
+  );
 
-  const taxRows = useMemo(() => {
-    const days = new Map<string, { collected: number; refunded: number }>();
-    for (const sale of completedSales) {
-      const day = dateKeyFor(sale.invoiceDate || sale.createdAt);
-      const row = days.get(day) || { collected: 0, refunded: 0 };
-      row.collected += sale.taxAmount;
-      days.set(day, row);
-    }
-    for (const voucher of filteredReturns) {
-      const day = toLocalDateKey(new Date(voucher.createdAt));
-      const row = days.get(day) || { collected: 0, refunded: 0 };
-      row.refunded += voucher.taxRefundAmount;
-      days.set(day, row);
-    }
-    return Array.from(days, ([date, amounts]) => ({
-      date,
-      ...amounts,
-      net: amounts.collected - amounts.refunded,
-    })).sort((a, b) => b.date.localeCompare(a.date));
-  }, [completedSales, filteredReturns]);
+  const monthwiseRows = useMemo(
+    () =>
+      buildMonthwiseRows(
+        datewiseRows,
+        sales,
+        returnVouchers,
+        cashbookEntries,
+        effectiveCashOpeningBalance,
+        openingBalanceIsInitial,
+        bankAccountNames
+      ),
+    [
+      bankAccountNames,
+      datewiseRows,
+      sales,
+      returnVouchers,
+      cashbookEntries,
+      effectiveCashOpeningBalance,
+      openingBalanceIsInitial,
+    ]
+  );
 
-  const cashbookTotals = useMemo(() => ({
-    cashSales: cashMovements
-      .filter((movement) => movement.source === 'Cash sale')
-      .reduce((sum, movement) => sum + movement.amount, 0),
-    cashRefunds: cashMovements
-      .filter((movement) => movement.source === 'Cash refund')
-      .reduce((sum, movement) => sum + movement.amount, 0),
-    manualIn: cashMovements
-      .filter((movement) => movement.source === 'Manual' && movement.direction === 'IN')
-      .reduce((sum, movement) => sum + movement.amount, 0),
-    manualOut: cashMovements
-      .filter((movement) => movement.source === 'Manual' && movement.direction === 'OUT')
-      .reduce((sum, movement) => sum + movement.amount, 0),
-  }), [cashMovements]);
-  const datewiseRows = useMemo(() => {
-    const days = new Map<string, {
-      sales: number;
-      transactions: number;
-      returns: number;
-      returnVouchers: number;
-      purchases: number;
-      purchaseInvoices: number;
-      cashIn: number;
-      cashOut: number;
-      taxCollected: number;
-      taxRefunded: number;
-    }>();
-    const getDay = (date: string) => {
-      const current = days.get(date) || {
-        sales: 0,
-        transactions: 0,
-        returns: 0,
-        returnVouchers: 0,
-        purchases: 0,
-        purchaseInvoices: 0,
-        cashIn: 0,
-        cashOut: 0,
-        taxCollected: 0,
-        taxRefunded: 0,
-      };
-      days.set(date, current);
-      return current;
-    };
+  const selectedMonthSummary = selectedMonth
+    ? monthwiseRows.find((row) => row.month === selectedMonth) || null
+    : null;
+  const selectedMonthDailyActivity = selectedMonth
+    ? datewiseRows.filter((row) => row.date.startsWith(selectedMonth))
+    : [];
+  const selectedMonthSales = selectedMonth
+    ? completedSales.filter((sale) =>
+        dateKeyFor(sale.invoiceDate || sale.createdAt).startsWith(selectedMonth)
+      )
+    : [];
+  const selectedMonthReturns = selectedMonth
+    ? filteredReturns.filter((voucher) =>
+        dateKeyFor(voucher.createdAt).startsWith(selectedMonth)
+      )
+    : [];
+  const selectedMonthPurchases = selectedMonth
+    ? filteredPurchases.filter((purchase) =>
+        dateKeyFor(purchase.receivedDate || purchase.createdAt).startsWith(selectedMonth)
+      )
+    : [];
+  const selectedMonthCashMovements = selectedMonth
+    ? cashMovements.filter((movement) => movement.date.startsWith(selectedMonth))
+    : [];
 
-    for (const sale of completedSales) {
-      const day = getDay(dateKeyFor(sale.invoiceDate || sale.createdAt));
-      day.sales += sale.total;
-      day.transactions += 1;
-      day.taxCollected += sale.taxAmount;
-    }
-    for (const voucher of filteredReturns) {
-      const day = getDay(dateKeyFor(voucher.createdAt));
-      day.returns += voucher.refundAmount;
-      day.returnVouchers += 1;
-      day.taxRefunded += voucher.taxRefundAmount;
-    }
-    for (const purchase of filteredPurchases) {
-      const day = getDay(dateKeyFor(purchase.receivedDate || purchase.createdAt));
-      day.purchases += purchase.total;
-      day.purchaseInvoices += 1;
-    }
-    for (const movement of cashMovements) {
-      const day = getDay(movement.date);
-      if (movement.direction === 'IN') day.cashIn += movement.amount;
-      else day.cashOut += movement.amount;
-    }
-    return Array.from(days, ([date, totals]) => ({
-      date,
-      ...totals,
-      netSales: totals.sales - totals.returns,
-    })).sort((a, b) => b.date.localeCompare(a.date));
-  }, [completedSales, filteredReturns, filteredPurchases, cashMovements]);
   const ledgerStart =
-    dailyCashRows.find((row) => row.date === cashbookOpeningBalance?.entryDate) ||
+    dailyCashRows.find((row) => row.date === effectiveCashOpeningBalance?.entryDate) ||
     dailyCashRows.find((row) => row.openingBalance !== null);
   const ledgerMovements = ledgerStart
     ? cashMovements.filter((movement) => movement.date >= ledgerStart.date)
     : cashMovements;
-  const groupedCashMovements = (source: 'Cash sale' | 'Cash refund', particulars: string) => {
+
+  const groupedCashMovements = (
+    source: 'Cash sale' | 'Cash refund',
+    particulars: string
+  ) => {
     const totals = new Map<string, number>();
     for (const movement of ledgerMovements) {
       if (movement.source === source) {
@@ -590,8 +660,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
     return Array.from(totals, ([date, amount]) => ({ date, particulars, amount }));
   };
+
   const debitRows: LedgerLine[] = [
-    ...groupedCashMovements('Cash sale', 'Sales'),
+    ...groupedCashMovements('Cash sale', isRtl ? 'مبيعات نقدية' : 'Sales'),
     ...ledgerMovements
       .filter((movement) => movement.source === 'Manual' && movement.direction === 'IN')
       .map((movement) => ({
@@ -600,1231 +671,1236 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         amount: movement.amount,
       })),
   ].sort((a, b) => a.date.localeCompare(b.date));
+
   const creditRows: LedgerLine[] = ledgerMovements
     .filter((movement) => movement.source === 'Manual' && movement.direction === 'OUT')
-    .map((movement) => ({ date: movement.date, particulars: movement.description, amount: movement.amount }))
-    .concat(groupedCashMovements('Cash refund', 'Sales Returns'))
+    .map((movement) => ({
+      date: movement.date,
+      particulars: movement.description,
+      amount: movement.amount,
+    }))
+    .concat(groupedCashMovements('Cash refund', isRtl ? 'مرتجعات مبيعات' : 'Sales Returns'))
     .sort((a, b) => a.date.localeCompare(b.date));
+
   const totalDebit = debitRows.reduce((sum, row) => sum + row.amount, 0);
   const totalCredit = creditRows.reduce((sum, row) => sum + row.amount, 0);
   const ledgerOpeningBalance = ledgerStart?.openingBalance ?? 0;
   const ledgerNetBalance = totalDebit - totalCredit;
   const ledgerClosingBalance = ledgerOpeningBalance + ledgerNetBalance;
-  const ledgerNetBalanceLabel = selectedDay === toLocalDateKey(new Date())
-    ? "Today's Net Balance (+/-)"
-    : `${selectedDay} Net Balance (+/-)`;
+  const ledgerNetBalanceLabel =
+    selectedDay === toLocalDateKey(new Date())
+      ? isRtl
+        ? 'صافي حركة اليوم (+/-)'
+        : "Today's Net Balance (+/-)"
+      : isRtl
+        ? `صافي حركة ${selectedDay} (+/-)`
+        : `${selectedDay} Net Balance (+/-)`;
   const closingCashBalance = dailyCashRows.length
     ? dailyCashRows[dailyCashRows.length - 1].closingBalance ?? ledgerClosingBalance
     : ledgerClosingBalance;
   const openingBalanceAppliesToPeriod = Boolean(
     openingBalanceIsInitial &&
-      cashbookOpeningBalance &&
-      cashbookOpeningBalance.entryDate <= (dateBounds.end || toLocalDateKey(new Date()))
+      effectiveCashOpeningBalance &&
+      effectiveCashOpeningBalance.entryDate <= (dateBounds.end || toLocalDateKey(new Date()))
   );
 
-  const visibleTaxRows = taxRows.filter((row) => !query || row.date.includes(query.trim()));
-  const visibleCashbookTransactions = useMemo(() => {
-    const search = query.trim().toLowerCase();
-    return cashbookTransactions.filter((transaction) => !search || [
-      transaction.date,
-      transaction.direction,
-      transaction.category === 'CASH'
-        ? 'Cash'
-        : transaction.category === 'BANK'
-          ? 'Bank'
-          : transaction.category,
-      transaction.description,
-      transaction.reference,
-      transaction.createdBy,
-    ].some((value) => value.toLowerCase().includes(search)));
-  }, [cashbookTransactions, query]);
+  const financialStatements = useMemo(
+    () =>
+      buildFinancialStatements({
+        sales,
+        returnVouchers,
+        purchases,
+        completedSales,
+        filteredReturns,
+        filteredPurchases,
+        filteredCashbookEntries,
+        customers,
+        vendors,
+        products,
+        cashbookEntries,
+        cashbookOpeningBalance,
+        ledgerOpeningBalances,
+        bankAccountNames,
+        asOfDate: dateBounds.end || toLocalDateKey(new Date()),
+      }),
+    [
+      bankAccountNames,
+      sales,
+      returnVouchers,
+      purchases,
+      completedSales,
+      filteredReturns,
+      filteredPurchases,
+      filteredCashbookEntries,
+      customers,
+      vendors,
+      products,
+      cashbookEntries,
+      cashbookOpeningBalance,
+      ledgerOpeningBalances,
+      dateBounds.end,
+    ]
+  );
 
-  const tabs: Array<{ value: ReportTab; label: string; icon: typeof BarChart3 }> =
-    mode === 'cashbook'
-      ? [{ value: 'CASHBOOK', label: isRtl ? 'المدفوعات والمقبوضات' : 'Payments & Receipts', icon: Wallet }]
-      : [
-          { value: 'DAILY_SUMMARY', label: isRtl ? 'الملخص اليومي' : 'Daily Summary', icon: CalendarDays },
-          { value: 'DETAILED_SALES', label: isRtl ? 'تفاصيل المبيعات' : 'Detailed Sales', icon: FileText },
-          { value: 'DATEWISE_SUMMARY', label: isRtl ? 'الملخص حسب التاريخ' : 'Datewise Summary', icon: BarChart3 },
-          { value: 'TAX', label: isRtl ? 'تقارير الضرائب' : 'Tax Reports', icon: Receipt },
-          { value: 'SALES_TAX', label: isRtl ? 'تقارير المبيعات والضريبة' : 'Sales Tax Reports', icon: FileText },
-          { value: 'ZATCA_SUBMISSIONS', label: isRtl ? 'إرسالات فاتورة (ZATCA)' : 'ZATCA Submissions', icon: QrCode },
-        ];
-  const activeReportLabel = tabs.find((tab) => tab.value === activeReport)?.label || 'Report';
-  const formatPeriodDate = (dateKey: string) =>
-    new Date(`${dateKey}T12:00:00`).toLocaleDateString(isRtl ? 'ar-SA' : 'en-GB', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-  const reportPeriodLabel = dateBounds.start && dateBounds.end
-    ? dateBounds.start === dateBounds.end
-      ? formatPeriodDate(dateBounds.start)
-      : `${formatPeriodDate(dateBounds.start)} – ${formatPeriodDate(dateBounds.end)}`
-    : dateBounds.start
-      ? `${isRtl ? 'من' : 'From'} ${formatPeriodDate(dateBounds.start)}`
-      : dateBounds.end
-        ? `${isRtl ? 'حتى' : 'Through'} ${formatPeriodDate(dateBounds.end)}`
-        : (isRtl ? 'كل التواريخ' : 'All dates');
+  const activeNavItem =
+    REPORT_NAV_ITEMS.find((item) => item.id === activeReport) || REPORT_NAV_ITEMS[0];
+  const activeCategory = REPORT_CATEGORIES.find(
+    (cat) => cat.id === activeNavItem.category
+  );
 
-  const createWorkbook = () => {
-    const workbook = XLSX.utils.book_new();
-    if (activeReport === 'DETAILED_SALES') {
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.json_to_sheet(
-          filteredDetailedSales.map((sale) => ({
-            Invoice: sale.receiptNumber,
-            Date: sale.invoiceDate || sale.createdAt,
-            Customer: sale.customerName,
-            'Payment method': sale.paymentMethod,
-            Cashier: sale.cashierName,
-            Subtotal: Number(sale.subtotal.toFixed(2)),
-            Discount: Number(sale.discountAmount.toFixed(2)),
-            VAT: Number(sale.taxAmount.toFixed(2)),
-            Total: Number(sale.total.toFixed(2)),
-            'Amount tendered': Number(sale.amountTendered.toFixed(2)),
-            'Change due': Number(sale.changeDue.toFixed(2)),
-            'Return status': sale.returnStatus || 'None',
-          }))
-        ),
-        'Detailed sales'
-      );
-    } else if (activeReport === 'SALES_TAX') {
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.aoa_to_sheet([
-          ['Metric', 'Value'],
-          ['Completed sales', completedSales.length],
-          ['Gross sales', Number(salesTotal.toFixed(2))],
-          ['Discounts', Number(discountsTotal.toFixed(2))],
-          ['Tax collected', Number(salesTaxTotal.toFixed(2))],
-          ['Returns', Number(returnsTotal.toFixed(2))],
-          ['Net sales', Number(netSalesTotal.toFixed(2))],
-        ]),
-        'Sales summary'
-      );
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.json_to_sheet(
-          paymentRows.map((row) => ({
-            Payment: row.method,
-            Transactions: row.transactions,
-            Sales: Number(row.total.toFixed(2)),
-            Tax: Number(row.tax.toFixed(2)),
-          }))
-        ),
-        'By payment'
-      );
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.json_to_sheet(
-          cashierRows.map((row) => ({
-            Cashier: row.cashier,
-            Transactions: row.transactions,
-            Sales: Number(row.total.toFixed(2)),
-            Tax: Number(row.tax.toFixed(2)),
-          }))
-        ),
-        'By cashier'
-      );
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.json_to_sheet(
-          productRows.map((row) => ({
-            SKU: row.sku,
-            Product: row.product,
-            'Quantity sold': row.sold,
-            'Quantity returned': row.returned,
-            'Gross sales': Number(row.gross.toFixed(2)),
-            Refunds: Number(row.refund.toFixed(2)),
-          }))
-        ),
-        'By product'
-      );
-    } else if (activeReport === 'TAX') {
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.json_to_sheet(
-          visibleTaxRows.map((row) => ({
-            Date: row.date,
-            'Tax collected': Number(row.collected.toFixed(2)),
-            'Tax refunded': Number(row.refunded.toFixed(2)),
-            'Net tax': Number(row.net.toFixed(2)),
-          }))
-        ),
-        'Daily tax'
-      );
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.aoa_to_sheet([
-          ['Metric', 'Value'],
-          ['Tax collected', Number(salesTaxTotal.toFixed(2))],
-          ['Tax refunded', Number(returnedTaxTotal.toFixed(2))],
-          ['Net tax', Number((salesTaxTotal - returnedTaxTotal).toFixed(2))],
-        ]),
-        'Tax summary'
-      );
-    } else if (activeReport === 'CASHBOOK') {
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.aoa_to_sheet([
-          ['Metric', 'Value'],
-          ['Cash In', Number(cashbookEntryTotals.cashIn.toFixed(2))],
-          ['Cash Out', Number(cashbookEntryTotals.cashOut.toFixed(2))],
-          ['Transactions', cashbookTransactions.length],
-        ]),
-        'Cashbook summary'
-      );
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.aoa_to_sheet([
-          ['Date', 'Direction', 'Payment Type', 'Account', 'Remarks', 'Reference', 'Amount', 'Entered by'],
-          ...cashbookTransactions.map((transaction) => [
-            transaction.date,
-            transaction.direction === 'IN' ? 'Cash In' : 'Cash Out',
-            transaction.paymentType || '',
-            transaction.accountName || transaction.category,
-            transaction.description,
-            transaction.reference,
-            Number(transaction.amount.toFixed(2)),
-            transaction.createdBy,
-          ]),
-        ]),
-        'Transactions'
-      );
-    } else if (activeReport === 'DATEWISE_SUMMARY') {
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.json_to_sheet(
-          datewiseRows.map((row) => ({
-            Date: row.date,
-            Transactions: row.transactions,
-            Sales: Number(row.sales.toFixed(2)),
-            Returns: Number(row.returns.toFixed(2)),
-            'Net sales': Number(row.netSales.toFixed(2)),
-            'Purchase invoices': row.purchaseInvoices,
-            'Purchase value (not cash paid)': Number(row.purchases.toFixed(2)),
-            'Cash in': Number(row.cashIn.toFixed(2)),
-            'Cash out': Number(row.cashOut.toFixed(2)),
-            'Tax collected': Number(row.taxCollected.toFixed(2)),
-            'Tax refunded': Number(row.taxRefunded.toFixed(2)),
-          }))
-        ),
-        'Datewise activity'
-      );
-    } else {
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.aoa_to_sheet([
-          ['Business activity', 'Value'],
-          ['Completed sales', completedSales.length],
-          ['Gross sales', Number(salesTotal.toFixed(2))],
-          ['Returns', Number(returnsTotal.toFixed(2))],
-          ['Net sales', Number(netSalesTotal.toFixed(2))],
-          ['Tax collected', Number(salesTaxTotal.toFixed(2))],
-          ['Tax refunded', Number(returnedTaxTotal.toFixed(2))],
-          ['Purchase invoices', filteredPurchases.length],
-          ['Purchase value (not cash paid)', Number(filteredPurchases.reduce((sum, purchase) => sum + purchase.total, 0).toFixed(2))],
-          ['Cash sales', Number(cashbookTotals.cashSales.toFixed(2))],
-          ['Cash refunds', Number(cashbookTotals.cashRefunds.toFixed(2))],
-          ['Manual cash in', Number(cashbookTotals.manualIn.toFixed(2))],
-          ['Manual cash out', Number(cashbookTotals.manualOut.toFixed(2))],
-          ['Closing cash balance', closingCashBalance === null ? '' : Number(closingCashBalance.toFixed(2))],
-        ]),
-        'Daily summary'
-      );
-      const ledgerRowCount = Math.max(debitRows.length, creditRows.length);
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.aoa_to_sheet([
-          ['DEBIT — CASH IN', '', '', 'CREDIT — CASH OUT', '', ''],
-          ['Date', 'Particulars', 'Amount', 'Date', 'Particulars', 'Amount'],
-          ...Array.from({ length: ledgerRowCount }, (_, index) => {
-            const debit = debitRows[index];
-            const credit = creditRows[index];
-            return [
-              debit?.date || '',
-              debit?.particulars || '',
-              debit ? Number(debit.amount.toFixed(2)) : '',
-              credit?.date || '',
-              credit?.particulars || '',
-              credit ? Number(credit.amount.toFixed(2)) : '',
-            ];
-          }),
-          ['', 'Total Debit', Number(totalDebit.toFixed(2)), '', 'Total Credit', Number(totalCredit.toFixed(2))],
-          ['', 'Closing cash balance', ledgerClosingBalance === null ? '' : Number(ledgerClosingBalance.toFixed(2)), '', '', ''],
-        ]),
-        'Debit-credit ledger'
-      );
-      XLSX.utils.book_append_sheet(
-        workbook,
-        XLSX.utils.json_to_sheet(
-          paymentRows.map((row) => ({
-            Payment: row.method,
-            Transactions: row.transactions,
-            Sales: Number(row.total.toFixed(2)),
-            Tax: Number(row.tax.toFixed(2)),
-          }))
-        ),
-        'Sales by payment'
-      );
-    }
-    return workbook;
-  };
+  const reportTitle =
+    selectedMonth && activeReport === 'MONTHWISE_SUMMARY'
+      ? `${isRtl ? 'التقرير التفصيلي لشهر' : 'Monthly detail report'}: ${formatMonthLabel(selectedMonth, isRtl)}`
+      : isRtl
+        ? activeNavItem.labelAr
+        : activeNavItem.label;
+
+  const reportPeriodLabel =
+    selectedMonth && activeReport === 'MONTHWISE_SUMMARY'
+      ? formatMonthLabel(selectedMonth, isRtl)
+      : dateBounds.start && dateBounds.end
+        ? dateBounds.start === dateBounds.end
+          ? formatPeriodDate(dateBounds.start, isRtl)
+          : `${formatPeriodDate(dateBounds.start, isRtl)} – ${formatPeriodDate(dateBounds.end, isRtl)}`
+        : dateBounds.start
+          ? `${isRtl ? 'من' : 'From'} ${formatPeriodDate(dateBounds.start, isRtl)}`
+          : dateBounds.end
+            ? `${isRtl ? 'حتى' : 'Through'} ${formatPeriodDate(dateBounds.end, isRtl)}`
+            : isRtl
+              ? 'كل التواريخ'
+              : 'All dates';
 
   const handleExportExcel = () => {
     setExportError(null);
     try {
-      const workbook = createWorkbook();
+      const workbook = createReportWorkbook({
+        activeReport,
+        selectedMonth,
+        isRtl,
+        currency,
+        settings,
+        reportTitle,
+        reportPeriodLabel,
+        filteredDetailedSales,
+        completedSales,
+        filteredReturns,
+        filteredPurchases,
+        filteredCashbookEntries,
+        filteredPurchaseList,
+        purchaseVendorRows,
+        salesTotal,
+        discountsTotal,
+        salesTaxTotal,
+        returnsTotal,
+        returnedTaxTotal,
+        netSalesTotal,
+        paymentRows,
+        cashierRows,
+        productRows,
+        visibleTaxRows,
+        datewiseRows,
+        monthwiseRows,
+        selectedMonthSummary,
+        selectedMonthDailyActivity,
+        selectedMonthSales,
+        selectedMonthReturns,
+        selectedMonthPurchases,
+        selectedMonthCashMovements,
+        cashbookTotals,
+        cashbookEntryTotals: { cashIn: 0, cashOut: 0 },
+        cashbookTransactions: [],
+        debitRows,
+        creditRows,
+        totalDebit,
+        totalCredit,
+        ledgerClosingBalance,
+        closingCashBalance,
+        bankMovements,
+        bankOpeningBalance: dailyBankOpeningBalance,
+        bankClosingBalance: dailyBankClosingBalance,
+        financialStatements,
+      });
       XLSX.writeFile(
         workbook,
-        `${activeReport.toLowerCase()}-report-${new Date().toISOString().slice(0, 10)}.xlsx`
+        selectedMonth && activeReport === 'MONTHWISE_SUMMARY'
+          ? `monthly-detail-report-${selectedMonth}.xlsx`
+          : `${activeReport.toLowerCase()}-report-${new Date().toISOString().slice(0, 10)}.xlsx`
       );
     } catch (error) {
-      setExportError(error instanceof Error ? error.message : 'Failed to export report to Excel.');
+      setExportError(
+        error instanceof Error ? error.message : 'Failed to export report to Excel.'
+      );
     }
+  };
+
+  const buildPrintInput = (): PrintDocumentInput => ({
+    activeReport,
+    selectedMonth,
+    isRtl,
+    currency,
+    settings,
+    reportTitle,
+    reportPeriodLabel,
+    salesPaymentFilter,
+    salesCustomerFilter,
+    purchaseVendorFilter,
+    completedSales,
+    filteredDetailedSales,
+    filteredReturns,
+    filteredPurchases,
+    filteredCashbookEntries,
+    filteredPurchaseList,
+    purchaseVendorRows,
+    salesTotal,
+    discountsTotal,
+    salesTaxTotal,
+    returnsTotal,
+    returnedTaxTotal,
+    netSalesTotal,
+    paymentRows,
+    cashierRows,
+    productRows,
+    visibleTaxRows,
+    datewiseRows,
+    monthwiseRows,
+    selectedMonthSummary,
+    selectedMonthDailyActivity,
+    debitRows,
+    creditRows,
+    totalDebit,
+    totalCredit,
+    ledgerOpeningBalance,
+    ledgerNetBalance,
+    ledgerClosingBalance,
+    bankMovements,
+    bankOpeningBalance: dailyBankOpeningBalance,
+    bankClosingBalance: dailyBankClosingBalance,
+    financialStatements,
+  });
+
+  const handlePrintReport = () => {
+    setExportError(null);
+    const { html } = buildFormalReportHtml(buildPrintInput());
+    printFormalReportHtml(html);
   };
 
   const handleExportPdf = async () => {
     setExportError(null);
-    if (activeReport === 'TAX') {
-      setExportingPdf(true);
-      try {
-        const format: PaperWidth = getPrintDocumentFormat(settings, 'saudi-vat-report', 'A4');
-        const template = resolvePrintTemplate('saudi-vat-report', format, settings.printDocumentProfiles?.['saudi-vat-report']?.[format]?.templateId);
-        const data: PrintDocumentData = {
-          documentType: 'saudi-vat-report',
-          title: isRtl ? 'ملخص ضريبة القيمة المضافة' : 'Saudi VAT Summary',
-          date: reportPeriodLabel,
-          companyName: settings.storeName,
-          companyNameAr: settings.storeNameAr,
-          companyAddress: settings.address,
-          companyPhone: settings.phone,
-          companyTaxId: settings.taxId,
-          companyLogo: settings.storeLogoDataUrl,
-          fields: [
-            { label: isRtl ? 'الفترة' : 'Reporting period', value: reportPeriodLabel },
-            { label: isRtl ? 'العملة' : 'Currency', value: settings.currencySymbol },
-          ],
-          columns: [
-            isRtl ? 'التاريخ' : 'Date',
-            isRtl ? 'ضريبة محصلة' : 'Tax collected',
-            isRtl ? 'ضريبة مستردة' : 'Tax refunded',
-            isRtl ? 'صافي الضريبة' : 'Net tax',
-          ],
-          rows: visibleTaxRows.map((row) => ({
-            values: [
-              row.date,
-              `${currency}${row.collected.toFixed(2)}`,
-              `${currency}${row.refunded.toFixed(2)}`,
-              `${currency}${row.net.toFixed(2)}`,
-            ],
-          })),
-          totals: [
-            { label: isRtl ? 'ضريبة المبيعات المحصلة' : 'Tax collected', value: `${currency}${salesTaxTotal.toFixed(2)}` },
-            { label: isRtl ? 'ضريبة المرتجعات' : 'Tax refunded', value: `${currency}${returnedTaxTotal.toFixed(2)}` },
-            { label: isRtl ? 'صافي الضريبة' : 'Net tax', value: `${currency}${(salesTaxTotal - returnedTaxTotal).toFixed(2)}` },
-          ],
-          footer: isRtl
-            ? 'تقرير إداري من بيانات النظام، وليس نموذج إقرار ضريبي رسمي.'
-            : 'Management report from recorded POS data; not an official VAT return filing.',
-          direction: isRtl ? 'rtl' : 'ltr',
-        };
-        const job = await createPrintTemplateJob(data, settings, format, template.id);
-        await printTemplateJob(job);
-      } catch (error) {
-        setExportError(error instanceof Error ? error.message : 'Failed to print the Saudi VAT report.');
-      } finally {
-        setExportingPdf(false);
-      }
-      return;
-    }
-
-    const reportFilePeriod = dateBounds.start && dateBounds.end
-      ? dateBounds.start === dateBounds.end
-        ? dateBounds.start
-        : `${dateBounds.start}-to-${dateBounds.end}`
-      : new Date().toISOString().slice(0, 10);
-    const fileName = `${activeReport.toLowerCase()}-report-${reportFilePeriod}.pdf`;
-    if (window.electronAPI?.exportPdf) {
-      setExportingPdf(true);
-      try {
-        await window.electronAPI.exportPdf({
-          fileName,
-        });
-      } catch (error) {
-        setExportError(error instanceof Error ? error.message : 'Failed to export report PDF.');
-      } finally {
-        setExportingPdf(false);
-      }
-      return;
-    }
-    window.print();
-  };
-
-  const handleCreateEntry = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setCashbookError(null);
-    setSavingCashbook(true);
+    setExportingPdf(true);
     try {
-      await onCreateCashbookEntry({
-        entryDate,
-        direction: entryDirection,
-        category: entryAccount,
-        paymentType: entryPaymentType,
-        accountName: entryAccount,
-        description: entryDescription.trim(),
-        amount: Number(entryAmount),
-        reference: entryReference.trim(),
+      await exportReportPdf({
+        activeReport,
+        selectedMonth,
+        isRtl,
+        currency,
+        settings,
+        reportPeriodLabel,
+        dateBounds,
+        visibleTaxRows,
+        salesTaxTotal,
+        returnedTaxTotal,
+        printInput: buildPrintInput(),
       });
-      setEntryPaymentType('CASH');
-      setEntryAccount('Cash');
-      setEntryDescription('');
-      setEntryAmount('');
-      setEntryReference('');
     } catch (error) {
-      setCashbookError(error instanceof Error ? error.message : 'Failed to save cashbook entry.');
+      setExportError(
+        error instanceof Error ? error.message : 'Failed to export report PDF.'
+      );
     } finally {
-      setSavingCashbook(false);
+      setExportingPdf(false);
     }
   };
 
-  const dateFilterLabel = (filter: DateFilter) => {
-    const labels: Record<DateFilter, string> = isRtl
-      ? {
-          ALL: 'كل التواريخ',
-          RANGE: 'نطاق تاريخ',
-          TODAY: 'اليوم',
-          YESTERDAY: 'أمس',
-          THIS_WEEK: 'هذا الأسبوع',
-          THIS_MONTH: 'هذا الشهر',
-        }
-      : {
-          ALL: 'Any date',
-          RANGE: 'Date Range',
-          TODAY: 'Today',
-          YESTERDAY: 'Yesterday',
-          THIS_WEEK: 'This Week',
-          THIS_MONTH: 'This Month',
-        };
-    return labels[filter];
-  };
-
-  const summaryMetrics = activeReport === 'CASHBOOK'
-    ? [
+  const summaryMetrics: ReportMetric[] = useMemo(() => {
+    if (activeReport === 'DETAILED_SALES') {
+      return [
         {
-          label: 'Cash In',
-          value: `${currency}${cashbookEntryTotals.cashIn.toFixed(2)}`,
-          valueClassName: 'text-emerald-700',
+          label: isRtl ? 'عدد الفواتير' : 'Invoices',
+          value: String(filteredDetailedSales.length),
         },
         {
-          label: 'Cash Out',
-          value: `${currency}${cashbookEntryTotals.cashOut.toFixed(2)}`,
+          label: isRtl ? 'إجمالي المبيعات' : 'Sales total',
+          value: `${currency}${detailedSalesTotals.total.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'الخصومات' : 'Discounts',
+          value: `${currency}${detailedSalesTotals.discount.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'ضريبة القيمة المضافة' : 'VAT',
+          value: `${currency}${detailedSalesTotals.tax.toFixed(2)}`,
+        },
+      ];
+    }
+    if (activeReport === 'SALES_BREAKDOWN') {
+      return [
+        {
+          label: isRtl ? 'إجمالي المبيعات' : 'Gross sales',
+          value: `${currency}${salesTotal.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'الخصومات' : 'Discounts',
+          value: `${currency}${discountsTotal.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'المرتجعات' : 'Refunds',
+          value: `${currency}${returnsTotal.toFixed(2)}`,
           valueClassName: 'text-rose-700',
         },
         {
-          label: 'Transactions',
-          value: String(cashbookTransactions.length),
-          valueClassName: 'text-slate-900',
+          label: isRtl ? 'صافي المبيعات' : 'Net sales',
+          value: `${currency}${netSalesTotal.toFixed(2)}`,
+          valueClassName: 'text-emerald-700',
         },
-      ]
-    : activeReport === 'DETAILED_SALES'
-      ? [
-          {
-            label: isRtl ? 'عدد الفواتير' : 'Invoices',
-            value: String(filteredDetailedSales.length),
-          },
-          {
-            label: isRtl ? 'إجمالي المبيعات' : 'Sales total',
-            value: `${currency}${detailedSalesTotals.total.toFixed(2)}`,
-          },
-          {
-            label: isRtl ? 'الخصومات' : 'Discounts',
-            value: `${currency}${detailedSalesTotals.discount.toFixed(2)}`,
-          },
-          {
-            label: isRtl ? 'ضريبة القيمة المضافة' : 'VAT',
-            value: `${currency}${detailedSalesTotals.tax.toFixed(2)}`,
-          },
-        ]
-      : [
-          {
-            label: isRtl ? 'إجمالي المبيعات' : 'Gross sales',
-            value: `${currency}${salesTotal.toFixed(2)}`,
-          },
-          {
-            label: isRtl ? 'عدد الفواتير' : 'Sales invoices',
-            value: String(completedSales.length),
-          },
-          {
-            label: isRtl ? 'المبالغ المستردة' : 'Refunds',
-            value: `${currency}${returnsTotal.toFixed(2)}`,
-          },
-          {
-            label: isRtl ? 'صافي المبيعات' : 'Net sales',
-            value: `${currency}${netSalesTotal.toFixed(2)}`,
-          },
-        ];
+      ];
+    }
+    if (activeReport === 'PURCHASE_SUMMARY') {
+      return [
+        {
+          label: isRtl ? 'فواتير المشتريات' : 'Purchase invoices',
+          value: String(filteredPurchaseList.length),
+        },
+        {
+          label: isRtl ? 'إجمالي المشتريات' : 'Total purchases',
+          value: `${currency}${purchaseTotals.total.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'المبلغ المدفوع' : 'Paid amount',
+          value: `${currency}${purchaseTotals.paid.toFixed(2)}`,
+          valueClassName: 'text-emerald-700',
+        },
+        {
+          label: isRtl ? 'المتبقي للموردين' : 'Balance due',
+          value: `${currency}${purchaseTotals.balanceDue.toFixed(2)}`,
+          valueClassName:
+            purchaseTotals.balanceDue > 0 ? 'text-amber-700' : 'text-slate-900',
+        },
+      ];
+    }
+    if (activeReport === 'TAX') {
+      const netTax = salesTaxTotal - returnedTaxTotal;
+      return [
+        {
+          label: isRtl ? 'ضريبة المبيعات المحصلة' : 'Sales tax collected',
+          value: `${currency}${salesTaxTotal.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'ضريبة المرتجعات' : 'Tax refunded',
+          value: `${currency}${returnedTaxTotal.toFixed(2)}`,
+          valueClassName: 'text-rose-700',
+        },
+        {
+          label: isRtl ? 'صافي الضريبة المستحقة' : 'Net tax payable',
+          value: `${currency}${netTax.toFixed(2)}`,
+          valueClassName: netTax >= 0 ? 'text-blue-700' : 'text-rose-700',
+        },
+      ];
+    }
+    if (activeReport === 'TRIAL_BALANCE') {
+      const tb = financialStatements.trialBalance;
+      return [
+        {
+          label: isRtl ? 'عدد الحسابات' : 'Active accounts',
+          value: String(tb.rows.length),
+        },
+        {
+          label: isRtl ? 'إجمالي المدين' : 'Total Debit (Dr)',
+          value: `${currency}${tb.totalDebit.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'إجمالي الدائن' : 'Total Credit (Cr)',
+          value: `${currency}${tb.totalCredit.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'حالة التوازن' : 'Status',
+          value: tb.isBalanced
+            ? isRtl
+              ? 'متوازن'
+              : 'Balanced'
+            : isRtl
+              ? 'غير متوازن'
+              : 'Unbalanced',
+          valueClassName: tb.isBalanced ? 'text-emerald-700' : 'text-amber-700',
+        },
+      ];
+    }
+    if (activeReport === 'PROFIT_AND_LOSS') {
+      const pl = financialStatements.profitAndLoss;
+      return [
+        {
+          label: isRtl ? 'صافي المبيعات' : 'Net sales (excl. VAT)',
+          value: `${currency}${pl.netSales.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'إجمالي الربح' : 'Gross profit',
+          value: `${currency}${pl.grossProfit.toFixed(2)}`,
+          valueClassName: pl.grossProfit >= 0 ? 'text-emerald-700' : 'text-rose-700',
+        },
+        {
+          label: isRtl ? 'المصروفات التشغيلية' : 'Operating expenses',
+          value: `${currency}${pl.totalOperatingExpenses.toFixed(2)}`,
+          valueClassName: 'text-rose-700',
+        },
+        {
+          label: isRtl ? 'صافي الربح / الخسارة' : 'Net profit / (loss)',
+          value: `${currency}${pl.netProfit.toFixed(2)}`,
+          valueClassName: pl.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700',
+        },
+      ];
+    }
+    if (activeReport === 'BALANCE_SHEET') {
+      const bs = financialStatements.balanceSheet;
+      return [
+        {
+          label: isRtl ? 'إجمالي الأصول' : 'Total Assets',
+          value: `${currency}${bs.totalAssets.toFixed(2)}`,
+          valueClassName: 'text-blue-700',
+        },
+        {
+          label: isRtl ? 'إجمالي الالتزامات' : 'Total Liabilities',
+          value: `${currency}${bs.totalLiabilities.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'إجمالي حقوق الملكية' : "Total Owner's Equity",
+          value: `${currency}${bs.totalEquity.toFixed(2)}`,
+          valueClassName: 'text-emerald-700',
+        },
+        {
+          label: isRtl ? 'الالتزامات + الملكية' : 'Liabilities + Equity',
+          value: `${currency}${bs.totalLiabilitiesAndEquity.toFixed(2)}`,
+        },
+      ];
+    }
+    return [
+      {
+        label: isRtl ? 'إجمالي المبيعات' : 'Gross sales',
+        value: `${currency}${salesTotal.toFixed(2)}`,
+      },
+      {
+        label: isRtl ? 'عدد الفواتير' : 'Sales invoices',
+        value: String(completedSales.length),
+      },
+      {
+        label: isRtl ? 'المبالغ المستردة' : 'Refunds',
+        value: `${currency}${returnsTotal.toFixed(2)}`,
+        valueClassName: 'text-rose-700',
+      },
+      {
+        label: isRtl ? 'صافي المبيعات' : 'Net sales',
+        value: `${currency}${netSalesTotal.toFixed(2)}`,
+        valueClassName: 'text-emerald-700',
+      },
+    ];
+  }, [
+    activeReport,
+    completedSales.length,
+    currency,
+    detailedSalesTotals,
+    discountsTotal,
+    filteredDetailedSales.length,
+    filteredPurchaseList.length,
+    isRtl,
+    netSalesTotal,
+    purchaseTotals,
+    returnedTaxTotal,
+    returnsTotal,
+    salesTaxTotal,
+    salesTotal,
+    financialStatements,
+  ]);
 
   const isZatcaTab = activeReport === 'ZATCA_SUBMISSIONS';
+  const isLedgerTab = activeReport === 'LEDGER';
+  const showSearchInput =
+    activeReport === 'TAX' ||
+    activeReport === 'MONTHWISE_SUMMARY' ||
+    activeReport === 'DETAILED_SALES' ||
+    activeReport === 'PURCHASE_SUMMARY';
 
   return (
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
-      className={
-        mode === 'cashbook'
-          ? 'flex-1 min-h-0 overflow-y-auto bg-slate-50 p-3 lg:p-6'
-          : 'settings-view flex h-full min-h-0 flex-1 flex-col overflow-hidden'
-      }
+      className="settings-view flex h-full min-h-0 flex-1 flex-col overflow-hidden lg:flex-row"
     >
-      {/* Top Settings-Style Section Tabs (Reports Mode Only) */}
-      {mode !== 'cashbook' && (
-        <nav
-          className="no-print settings-section-navigation"
-          aria-label={isRtl ? 'أقسام التقارير' : 'Report sections'}
-          role="tablist"
-        >
-          <div className="settings-section-tabs">
-            {tabs.map((tab) => {
-              const active = activeReport === tab.value;
-              return (
-                <button
-                  key={tab.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setActiveReport(tab.value);
-                    setQuery('');
-                  }}
-                  className={`settings-section-tab${active ? ' is-active' : ''}`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+      {/* Structured Categorized Report Sidebar (Desktop) */}
+      <aside
+        aria-label={isRtl ? 'دليل التقارير' : 'Report directory'}
+        className="no-print hidden w-64 shrink-0 flex-col border-e border-slate-200 bg-slate-50/90 lg:flex"
+      >
+        <div className="border-b border-slate-200 px-4 py-3.5">
+          <h1 className="text-sm font-extrabold tracking-tight text-slate-900">
+            {isRtl ? 'مركز التقارير' : 'Reports Center'}
+          </h1>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            {isRtl
+              ? 'تقارير مالية وتشغيلية منظمة'
+              : 'Organized financial & operational reports'}
+          </p>
+        </div>
+        <nav className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
+          {REPORT_CATEGORIES.map((category) => {
+            const items = REPORT_NAV_ITEMS.filter(
+              (item) => item.category === category.id
+            );
+            return (
+              <div key={category.id} className="space-y-1">
+                <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {isRtl ? category.labelAr : category.label}
+                </p>
+                <div className="space-y-0.5">
+                  {items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeReport === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => selectReport(item.id)}
+                        className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-start transition ${
+                          active
+                            ? 'bg-white text-blue-700 shadow-sm ring-1 ring-slate-200'
+                            : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon
+                          className={`mt-0.5 h-4 w-4 shrink-0 ${
+                            active ? 'text-blue-700' : 'text-slate-400'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-xs font-bold">
+                            {isRtl ? item.labelAr : item.label}
+                          </span>
+                          <span className="block truncate text-[10px] text-slate-500">
+                            {isRtl ? item.descriptionAr : item.description}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </nav>
-      )}
+      </aside>
+
+      {/* Mobile / Tablet Compact Report Selector */}
+      <nav
+        aria-label={isRtl ? 'أقسام التقارير' : 'Report sections'}
+        className="no-print border-b border-slate-200 bg-slate-50 px-3 py-2 lg:hidden"
+      >
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+          {REPORT_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeReport === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => selectReport(item.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? 'bg-white text-blue-700 shadow-sm ring-1 ring-slate-200'
+                    : 'text-slate-600 hover:bg-slate-200/60'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{isRtl ? item.labelAr : item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {/* Main Report Workspace */}
-      <div className={mode === 'cashbook' ? 'mx-auto max-w-[1440px] space-y-3 lg:space-y-5' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50">
         {/* Sticky Top Report Toolbar */}
-        {mode !== 'cashbook' && (
-          <header className="no-print flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-3 lg:px-6">
-            <div className="flex min-w-0 items-center gap-2.5">
+        <header className="no-print flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-3 lg:px-6">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              {activeCategory && (
+                <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-blue-700">
+                  {isRtl ? activeCategory.labelAr : activeCategory.label}
+                </span>
+              )}
               <h2 className="truncate text-base font-bold tracking-tight text-slate-900">
-                {activeReportLabel}
+                {reportTitle}
               </h2>
-              {!isZatcaTab && (
+              {!isZatcaTab && !isLedgerTab && !selectedMonth && (
                 <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600 sm:inline-block">
                   {reportPeriodLabel}
                 </span>
               )}
             </div>
+          </div>
 
-            {!isZatcaTab && (
-              <div className="flex flex-wrap items-center gap-2">
-                {isSingleDaySummary ? (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label={isRtl ? 'اليوم السابق' : 'Previous day'}
-                      title={isRtl ? 'اليوم السابق' : 'Previous day'}
-                      onClick={() => setSelectedDay(shiftDateKey(selectedDay, -1))}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                    >
-                      {isRtl ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-                    </button>
-                    <AppDateInput
-                      id="reports-summary-day"
-                      value={selectedDay}
-                      onChange={(nextDate) => {
-                        if (nextDate) setSelectedDay(nextDate);
-                      }}
-                      className="min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      aria-label={isRtl ? 'اليوم التالي' : 'Next day'}
-                      title={isRtl ? 'اليوم التالي' : 'Next day'}
-                      onClick={() => setSelectedDay(shiftDateKey(selectedDay, 1))}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                    >
-                      {isRtl ? <ChevronLeft className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <select
-                      id="reports-date-filter"
-                      value={dateFilter}
-                      onChange={(event) => setDateFilter(event.target.value as DateFilter)}
-                      aria-label={isRtl ? 'تصفية حسب التاريخ' : 'Filter by date'}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
-                    >
-                      {(['ALL', 'RANGE', 'TODAY', 'YESTERDAY', 'THIS_WEEK', 'THIS_MONTH'] as const).map(
-                        (filter) => (
-                          <option key={filter} value={filter}>{dateFilterLabel(filter)}</option>
-                        )
-                      )}
-                    </select>
-                    {dateFilter === 'RANGE' && (
-                      <>
-                        <AppDateInput
-                          id="reports-date-from"
-                          value={dateFrom}
-                          onChange={(nextDate) => {
-                            setDateFrom(nextDate);
-                            if (dateTo && nextDate && dateTo < nextDate) setDateTo('');
-                          }}
-                          className="min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                        />
-                        <AppDateInput
-                          id="reports-date-to"
-                          min={dateFrom || undefined}
-                          value={dateTo}
-                          onChange={setDateTo}
-                          className="min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                        />
-                      </>
+          {!isZatcaTab && !isLedgerTab && !selectedMonth && (
+            <div className="flex flex-wrap items-center gap-2">
+              {isSingleDaySummary ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={isRtl ? 'اليوم السابق' : 'Previous day'}
+                    title={isRtl ? 'اليوم السابق' : 'Previous day'}
+                    onClick={() => setSelectedDay(shiftDateKey(selectedDay, -1))}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                  >
+                    {isRtl ? (
+                      <ChevronRight className="h-4 w-4" />
+                    ) : (
+                      <ChevronLeft className="h-4 w-4" />
                     )}
-                  </>
-                )}
-
-                {(activeReport === 'TAX' || activeReport === 'DATEWISE_SUMMARY') && (
-                  <input
-                    type="search"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder={isRtl ? 'بحث بالتاريخ...' : 'Search date...'}
-                    className="w-36 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  </button>
+                  <AppDateInput
+                    id="reports-summary-day"
+                    value={selectedDay}
+                    onChange={(nextDate) => {
+                      if (nextDate) setSelectedDay(nextDate);
+                    }}
+                    className="min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
                   />
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleExportExcel}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5" />
-                  <span>{isRtl ? 'Excel' : 'Excel'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={exportingPdf}
-                  onClick={handleExportPdf}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  <span>{exportingPdf ? (isRtl ? 'جارٍ...' : 'Exporting...') : 'PDF'}</span>
-                </button>
-              </div>
-            )}
-          </header>
-        )}
-
-        {/* Cashbook Toolbar (Cashbook Mode Only) */}
-        {mode === 'cashbook' && (
-          <div className="no-print flex flex-wrap items-center justify-end gap-2">
-            <select
-              value={dateFilter}
-              onChange={(event) => setDateFilter(event.target.value as DateFilter)}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
-              aria-label={isRtl ? 'تصفية حسب التاريخ' : 'Filter by date'}
-            >
-              {(['ALL', 'RANGE', 'TODAY', 'YESTERDAY', 'THIS_WEEK', 'THIS_MONTH'] as const).map(
-                (filter) => (
-                  <option key={filter} value={filter}>{dateFilterLabel(filter)}</option>
-                )
-              )}
-            </select>
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search cash movement"
-              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:w-56 sm:flex-none"
-            />
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              {isRtl ? 'تصدير Excel' : 'Export Excel'}
-            </button>
-            <button
-              type="button"
-              disabled={exportingPdf}
-              onClick={handleExportPdf}
-              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
-            >
-              <FileText className="h-4 w-4" />
-              {exportingPdf
-                ? (isRtl ? 'جارٍ التصدير...' : 'Exporting...')
-                : (isRtl ? 'تصدير PDF' : 'Export PDF')}
-            </button>
-          </div>
-        )}
-
-        <div className={mode === 'cashbook' ? 'space-y-4' : 'min-h-0 flex-1 overflow-y-auto p-4 lg:p-6'}>
-          <div className={mode === 'cashbook' ? 'space-y-4' : 'mx-auto max-w-[1360px] space-y-4'}>
-        {exportError && (
-          <p role="alert" className="no-print rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
-            {exportError}
-          </p>
-        )}
-
-        <main className="report-print-area space-y-4 rounded-2xl bg-slate-50 print:bg-white">
-          <div className="report-print-heading hidden print:block border-b-2 border-slate-800 pb-4">
-            <div className="flex items-start justify-between gap-8">
-              <div className="space-y-1">
-                <p className="text-xs font-bold uppercase tracking-[0.18em] text-slate-500">
-                  {settings.storeName || 'aptPOS'}
-                </p>
-                <h1 className="text-2xl font-extrabold text-slate-950">
-                  {mode === 'cashbook'
-                    ? (isRtl ? 'المدفوعات والمقبوضات' : 'Payments & Receipts')
-                    : activeReportLabel}
-                </h1>
-                <p className="text-sm font-semibold text-slate-700">
-                  {isRtl ? 'الفترة' : 'Report period'}: {reportPeriodLabel}
-                </p>
-                {activeReport === 'DETAILED_SALES' && (
-                  <p className="text-xs text-slate-600">
-                    {isRtl ? 'طريقة الدفع' : 'Payment type'}: {salesPaymentFilter === 'ALL' ? (isRtl ? 'الكل' : 'All') : salesPaymentFilter}
-                    {' · '}
-                    {isRtl ? 'العميل' : 'Customer'}: {salesCustomerFilter === 'ALL' ? (isRtl ? 'الكل' : 'All') : salesCustomerFilter}
-                  </p>
-                )}
-                {settings.address && (
-                  <p className="text-xs text-slate-500">{settings.address}</p>
-                )}
-              </div>
-              <div className="space-y-1 text-right text-xs text-slate-600">
-                <p>
-                  {isRtl ? 'تم الإنشاء' : 'Generated'}: {new Date().toLocaleString(isRtl ? 'ar-SA' : 'en-GB')}
-                </p>
-                {settings.phone && <p>{settings.phone}</p>}
-                {settings.taxId && <p>{isRtl ? 'الرقم الضريبي' : 'Tax ID'}: {settings.taxId}</p>}
-                <p>{isRtl ? 'العملة' : 'Currency'}: {settings.currencySymbol}</p>
-              </div>
-            </div>
-          </div>
-
-          {activeReport !== 'ZATCA_SUBMISSIONS' && (
-          <section
-            aria-label={isRtl ? 'ملخص التقرير' : 'Report summary'}
-            className={activeReport === 'CASHBOOK' ? 'grid grid-cols-1 gap-2 sm:grid-cols-3' : 'grid grid-cols-2 gap-2 xl:grid-cols-4'}
-          >
-            {summaryMetrics.map((metric) => (
-              <article key={metric.label} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:p-4">
-                <p className="text-[10px] font-medium text-slate-500 lg:text-xs">{metric.label}</p>
-                <p className={`mt-1 font-mono text-base font-bold tabular-nums lg:text-xl ${'valueClassName' in metric ? metric.valueClassName : 'text-slate-900'}`}>
-                  {metric.value}
-                </p>
-              </article>
-            ))}
-          </section>
-          )}
-
-          {activeReport === 'DAILY_SUMMARY' && (
-            <div className="space-y-4">
-              <DebitCreditLedger
-                currency={currency}
-                debitRows={debitRows}
-                creditRows={creditRows}
-                openingBalance={ledgerOpeningBalance}
-                netBalanceLabel={ledgerNetBalanceLabel}
-                netBalance={ledgerNetBalance}
-                closingBalance={ledgerClosingBalance}
-              />
-              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                {!openingBalanceAppliesToPeriod && 'No opening balance applies to this period; opening and closing balances are calculated cumulatively from the first transaction date. '}
-                Purchases are excluded from cash totals because payment allocations are not recorded. Split-tender sales are also excluded until tender amounts are tracked.
-              </p>
-            </div>
-          )}
-
-          {activeReport === 'DETAILED_SALES' && (
-            <div className="space-y-3">
-              <section
-                aria-label={isRtl ? 'تصفية تفاصيل المبيعات' : 'Detailed sales filters'}
-                className="no-print grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2"
-              >
-                <label className="space-y-1 text-xs font-semibold text-slate-700">
-                  {isRtl ? 'طريقة الدفع' : 'Payment type'}
-                  <select
-                    value={salesPaymentFilter}
-                    onChange={(event) => setSalesPaymentFilter(event.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
+                  <button
+                    type="button"
+                    aria-label={isRtl ? 'اليوم التالي' : 'Next day'}
+                    title={isRtl ? 'اليوم التالي' : 'Next day'}
+                    onClick={() => setSelectedDay(shiftDateKey(selectedDay, 1))}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
                   >
-                    <option value="ALL">{isRtl ? 'كل طرق الدفع' : 'All payment types'}</option>
-                    {detailedSalesPaymentOptions.map((method) => (
-                      <option key={method} value={method}>{method}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="space-y-1 text-xs font-semibold text-slate-700">
-                  {isRtl ? 'العميل' : 'Customer'}
-                  <select
-                    value={salesCustomerFilter}
-                    onChange={(event) => setSalesCustomerFilter(event.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
-                  >
-                    <option value="ALL">{isRtl ? 'كل العملاء' : 'All customers'}</option>
-                    {detailedSalesCustomerOptions.map((customer) => (
-                      <option key={customer} value={customer}>{customer}</option>
-                    ))}
-                  </select>
-                </label>
-              </section>
-              <ReportTable
-                title={isRtl ? 'تفاصيل المبيعات' : 'Sales transactions'}
-                headers={isRtl
-                  ? ['الفاتورة', 'التاريخ والوقت', 'العميل', 'طريقة الدفع', 'الكاشير', 'المجموع الفرعي', 'الخصم', 'الضريبة', 'الإجمالي', 'المبلغ المدفوع', 'الباقي', 'المرتجعات']
-                  : ['Invoice', 'Date / time', 'Customer', 'Payment type', 'Cashier', 'Subtotal', 'Discount', 'VAT', 'Total', 'Amount tendered', 'Change due', 'Returns']}
-                rows={filteredDetailedSales.map((sale) => [
-                  sale.receiptNumber,
-                  getInvoiceDateTime(sale.invoiceDate, sale.createdAt).toLocaleString(isRtl ? 'ar-SA' : 'en-GB'),
-                  sale.customerName,
-                  sale.paymentMethod,
-                  sale.cashierName,
-                  `${currency}${sale.subtotal.toFixed(2)}`,
-                  `${currency}${sale.discountAmount.toFixed(2)}`,
-                  `${currency}${sale.taxAmount.toFixed(2)}`,
-                  `${currency}${sale.total.toFixed(2)}`,
-                  `${currency}${sale.amountTendered.toFixed(2)}`,
-                  `${currency}${sale.changeDue.toFixed(2)}`,
-                  sale.returnStatus === 'FULL'
-                    ? (isRtl ? 'كامل' : 'Full')
-                    : sale.returnStatus === 'PARTIAL'
-                      ? (isRtl ? 'جزئي' : 'Partial')
-                      : (isRtl ? 'لا يوجد' : 'None'),
-                ])}
-                minWidth="1380px"
-              />
-            </div>
-          )}
-
-          {activeReport === 'DATEWISE_SUMMARY' && (
-            <div className="space-y-3">
-              <ReportTable
-                title="Business activity by date"
-                headers={['Date', 'Sales', 'Transactions', 'Returns', 'Net sales', 'Purchase invoices', 'Purchase value', 'Cash in', 'Cash out', 'Tax collected', 'Tax refunded']}
-                rows={datewiseRows
-                  .filter((row) => !query.trim() || row.date.includes(query.trim()))
-                  .map((row) => [
-                    row.date,
-                    `${currency}${row.sales.toFixed(2)}`,
-                    row.transactions,
-                    `${currency}${row.returns.toFixed(2)}`,
-                    `${currency}${row.netSales.toFixed(2)}`,
-                    row.purchaseInvoices,
-                    `${currency}${row.purchases.toFixed(2)}`,
-                    `${currency}${row.cashIn.toFixed(2)}`,
-                    `${currency}${row.cashOut.toFixed(2)}`,
-                    `${currency}${row.taxCollected.toFixed(2)}`,
-                    `${currency}${row.taxRefunded.toFixed(2)}`,
-                  ])}
-                minWidth="1120px"
-              />
-              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                Purchase values are invoice activity, not cash paid. Split-tender sales are excluded from cash movement totals until tender allocations are recorded.
-              </p>
-            </div>
-          )}
-
-          {activeReport === 'SALES_TAX' && (
-            <div className="space-y-4">
-              <section className="grid gap-4 xl:grid-cols-2">
-                <ReportTable
-                  title={isRtl ? 'المبيعات حسب طريقة الدفع' : 'Sales by payment method'}
-                  headers={['Payment', 'Transactions', 'Sales', 'Tax']}
-                  rows={paymentRows.map((row) => [
-                    row.method,
-                    row.transactions,
-                    `${currency}${row.total.toFixed(2)}`,
-                    `${currency}${row.tax.toFixed(2)}`,
-                  ])}
-                />
-                <ReportTable
-                  title={isRtl ? 'المبيعات حسب الكاشير' : 'Sales by cashier'}
-                  headers={['Cashier', 'Transactions', 'Sales', 'Tax']}
-                  rows={cashierRows.map((row) => [
-                    row.cashier,
-                    row.transactions,
-                    `${currency}${row.total.toFixed(2)}`,
-                    `${currency}${row.tax.toFixed(2)}`,
-                  ])}
-                />
-              </section>
-              <ReportTable
-                title={isRtl ? 'المبيعات حسب الصنف' : 'Sales by product'}
-                headers={['SKU', 'Product', 'Qty sold', 'Qty returned', 'Gross sales', 'Refunds']}
-                rows={productRows.map((row) => [
-                  row.sku,
-                  row.product,
-                  row.sold,
-                  row.returned,
-                  `${currency}${row.gross.toFixed(2)}`,
-                  `${currency}${row.refund.toFixed(2)}`,
-                ])}
-                minWidth="760px"
-              />
-            </div>
-          )}
-
-          {activeReport === 'TAX' && (
-            <div className="space-y-4">
-              <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                {[
-                  {
-                    label: isRtl ? 'ضريبة المبيعات المحصلة' : 'Sales tax collected',
-                    value: salesTaxTotal,
-                  },
-                  {
-                    label: isRtl ? 'ضريبة المرتجعات' : 'Tax refunded',
-                    value: returnedTaxTotal,
-                  },
-                  {
-                    label: isRtl ? 'صافي الضريبة' : 'Net tax',
-                    value: salesTaxTotal - returnedTaxTotal,
-                  },
-                ].map((metric) => (
-                  <article key={metric.label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                    <p className="text-xs font-medium text-slate-500">{metric.label}</p>
-                    <p className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900">
-                      {currency}{metric.value.toFixed(2)}
-                    </p>
-                  </article>
-                ))}
-              </section>
-              <ReportTable
-                title={isRtl ? 'ملخص الضريبة اليومي' : 'Daily tax summary'}
-                headers={['Date', 'Tax collected', 'Tax refunded', 'Net tax']}
-                rows={visibleTaxRows.map((row) => [
-                  row.date,
-                  `${currency}${row.collected.toFixed(2)}`,
-                  `${currency}${row.refunded.toFixed(2)}`,
-                  `${currency}${row.net.toFixed(2)}`,
-                ])}
-              />
-            </div>
-          )}
-
-          {activeReport === 'ZATCA_SUBMISSIONS' && (
-            <ZatcaSubmissionsReport isRtl={isRtl} />
-          )}
-
-          {activeReport === 'CASHBOOK' && (
-            <div className="space-y-4">
-              {canManageCashbook && (
-                <section className="no-print">
-                  <form
-                    onSubmit={handleCreateEntry}
-                    className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
-                  >
-                    <h2 className="text-sm font-bold text-slate-900">New Payment / Receipt</h2>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="space-y-1 text-xs font-medium text-slate-600">
-                        Date
-                        <AppDateInput
-                          required
-                          value={entryDate}
-                          onChange={setEntryDate}
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs font-medium text-slate-600">
-                        Direction
-                        <select
-                          value={entryDirection}
-                          onChange={(event) => setEntryDirection(event.target.value as 'IN' | 'OUT')}
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                        >
-                          <option value="IN">Cash in</option>
-                          <option value="OUT">Cash out</option>
-                        </select>
-                      </label>
-                      <label className="space-y-1 text-xs font-medium text-slate-600">
-                        Payment Type
-                        <select
-                          required
-                          value={entryPaymentType}
-                          onChange={(event) => setEntryPaymentType(event.target.value as 'CASH' | 'BANK')}
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                        >
-                          <option value="CASH">Cash</option>
-                          <option value="BANK">Bank</option>
-                        </select>
-                      </label>
-                      <label className="space-y-1 text-xs font-medium text-slate-600">
-                        Account
-                        <select
-                          required
-                          value={entryAccount}
-                          onChange={(event) => setEntryAccount(event.target.value)}
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                        >
-                          {Array.from(new Set(['Cash', 'Bank', ...accountOptions])).map((account) => (
-                            <option key={account} value={account}>{account}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="space-y-1 text-xs font-medium text-slate-600">
-                        Amount
-                        <input
-                          required
-                          min="0.01"
-                          step="0.01"
-                          type="number"
-                          value={entryAmount}
-                          onChange={(event) => setEntryAmount(event.target.value)}
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs font-medium text-slate-600 sm:col-span-2">
-                        Remarks
-                        <input
-                          required
-                          value={entryDescription}
-                          onChange={(event) => setEntryDescription(event.target.value)}
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs font-medium text-slate-600 sm:col-span-2">
-                        Reference (optional)
-                        <input
-                          value={entryReference}
-                          onChange={(event) => setEntryReference(event.target.value)}
-                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                        />
-                      </label>
-                    </div>
+                    {isRtl ? (
+                      <ChevronLeft className="h-4 w-4" />
+                    ) : (
+                      <ChevronRight className="h-4 w-4" />
+                    )}
+                  </button>
+                  {selectedDay !== toLocalDateKey(new Date()) && (
                     <button
-                      type="submit"
-                      disabled={savingCashbook || !entryDate || !entryAccount || !entryDescription.trim() || !entryAmount}
-                      className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                      type="button"
+                      onClick={() => setSelectedDay(toLocalDateKey(new Date()))}
+                      className="ms-1 inline-flex h-8 shrink-0 items-center rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                     >
-                      Save
+                      {isRtl ? 'اليوم' : 'Today'}
                     </button>
-                  </form>
-                </section>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <select
+                    id="reports-date-filter"
+                    value={dateFilter}
+                    onChange={(event) => setDateFilter(event.target.value as DateFilter)}
+                    aria-label={isRtl ? 'تصفية حسب التاريخ' : 'Filter by date'}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
+                  >
+                    {(
+                      ['ALL', 'RANGE', 'TODAY', 'YESTERDAY', 'THIS_WEEK', 'THIS_MONTH'] as const
+                    ).map((filter) => (
+                      <option key={filter} value={filter}>
+                        {getDateFilterLabel(filter, isRtl)}
+                      </option>
+                    ))}
+                  </select>
+                  {dateFilter === 'RANGE' && (
+                    <>
+                      <AppDateInput
+                        id="reports-date-from"
+                        value={dateFrom}
+                        onChange={(nextDate) => {
+                          setDateFrom(nextDate);
+                          if (dateTo && nextDate && dateTo < nextDate) setDateTo('');
+                        }}
+                        className="min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      <AppDateInput
+                        id="reports-date-to"
+                        min={dateFrom || undefined}
+                        value={dateTo}
+                        onChange={setDateTo}
+                        className="min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                    </>
+                  )}
+                </>
               )}
-              {cashbookError && (
-                <p role="alert" className="no-print rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
-                  {cashbookError}
-                </p>
+
+              {showSearchInput && (
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={
+                    activeReport === 'MONTHWISE_SUMMARY'
+                      ? isRtl
+                        ? 'بحث بالشهر...'
+                        : 'Search month...'
+                      : activeReport === 'DETAILED_SALES' ||
+                          activeReport === 'PURCHASE_SUMMARY'
+                        ? isRtl
+                          ? 'بحث بالفاتورة أو الاسم...'
+                          : 'Search invoice or party...'
+                        : isRtl
+                          ? 'بحث بالتاريخ...'
+                          : 'Search date...'
+                  }
+                  className="w-40 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
               )}
-              <ReportTable
-                title="Transactions"
-                headers={['Date', 'Direction', 'Payment Type', 'Account', 'Remarks', 'Reference', 'Amount', 'Entered by']}
-                rows={visibleCashbookTransactions.map((transaction) => [
-                  transaction.date,
-                  transaction.direction === 'IN' ? 'Cash In' : 'Cash Out',
-                  transaction.paymentType || (transaction.category === 'CASH' || transaction.category === 'BANK'
-                    ? transaction.category
-                    : '—'),
-                  transaction.accountName || transaction.category,
-                  transaction.description,
-                  transaction.reference || '—',
-                  `${transaction.direction === 'OUT' ? '-' : '+'}${currency}${transaction.amount.toFixed(2)}`,
-                  transaction.createdBy,
-                ])}
-                cellClassName={(rowIndex, cellIndex) => {
-                  if (cellIndex !== 6) return '';
-                  return visibleCashbookTransactions[rowIndex]?.direction === 'IN'
-                    ? 'font-semibold text-emerald-700'
-                    : 'font-semibold text-rose-700';
-                }}
-                minWidth="1040px"
-              />
+
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>Excel</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={handleExportPdf}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>
+                  {exportingPdf ? (isRtl ? 'جارٍ...' : 'Exporting...') : 'PDF'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintReport}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'طباعة' : 'Print'}</span>
+              </button>
             </div>
           )}
-        </main>
+        </header>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-6">
+          <div className="mx-auto max-w-[1360px] space-y-4">
+            {exportError && (
+              <p
+                role="alert"
+                className="no-print rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                {exportError}
+              </p>
+            )}
+
+            <main className="report-print-area space-y-4 rounded-2xl bg-slate-50 print:bg-white">
+              {/* Print Heading */}
+              <div className="report-print-heading hidden border-b-2 border-slate-800 pb-4 print:block">
+                <div className="flex items-start justify-between gap-6">
+                  <div className="flex items-start gap-4">
+                    {settings.storeLogoDataUrl && (
+                      <img
+                        src={settings.storeLogoDataUrl}
+                        alt={settings.storeName || 'Store logo'}
+                        className="h-14 w-14 rounded-lg border border-slate-200 object-contain p-1"
+                      />
+                    )}
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-600">
+                          {settings.storeName || 'aptPOS'}
+                        </p>
+                        {settings.storeNameAr && (
+                          <span className="text-xs font-bold text-slate-500">
+                            · {settings.storeNameAr}
+                          </span>
+                        )}
+                      </div>
+                      <h1 className="text-xl font-extrabold text-slate-950">
+                        {reportTitle}
+                      </h1>
+                      <p className="text-xs font-semibold text-slate-700">
+                        {isRtl ? 'الفترة' : 'Reporting Period'}: {reportPeriodLabel}
+                      </p>
+                      {activeReport === 'DETAILED_SALES' && (
+                        <p className="text-[11px] text-slate-600">
+                          {isRtl ? 'طريقة الدفع' : 'Payment'}:{' '}
+                          {salesPaymentFilter === 'ALL'
+                            ? isRtl
+                              ? 'الكل'
+                              : 'All'
+                            : salesPaymentFilter}
+                          {' · '}
+                          {isRtl ? 'العميل' : 'Customer'}:{' '}
+                          {salesCustomerFilter === 'ALL'
+                            ? isRtl
+                              ? 'الكل'
+                              : 'All'
+                            : salesCustomerFilter}
+                        </p>
+                      )}
+                      {activeReport === 'PURCHASE_SUMMARY' && (
+                        <p className="text-[11px] text-slate-600">
+                          {isRtl ? 'المورد' : 'Vendor'}:{' '}
+                          {purchaseVendorFilter === 'ALL'
+                            ? isRtl
+                              ? 'الكل'
+                              : 'All'
+                            : purchaseVendorFilter}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-0.5 text-end text-[11px] text-slate-600">
+                    {activeCategory && (
+                      <p className="font-bold uppercase tracking-wider text-blue-800">
+                        {isRtl ? activeCategory.labelAr : activeCategory.label}
+                      </p>
+                    )}
+                    {settings.address && <p>{settings.address}</p>}
+                    {settings.phone && (
+                      <p>
+                        {isRtl ? 'الهاتف' : 'Tel'}: {settings.phone}
+                      </p>
+                    )}
+                    {settings.taxId && (
+                      <p className="font-semibold text-slate-800">
+                        {isRtl ? 'الرقم الضريبي' : 'VAT / Tax ID'}: {settings.taxId}
+                      </p>
+                    )}
+                    <p>
+                      {isRtl ? 'العملة' : 'Currency'}: {settings.currencySymbol} ·{' '}
+                      {isRtl ? 'تاريخ الطباعة' : 'Printed'}:{' '}
+                      {new Date().toLocaleString(isRtl ? 'ar-SA' : 'en-GB')}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* KPI Summary Strip */}
+              {!isZatcaTab && !isLedgerTab && !selectedMonth && (
+                <SummaryMetricStrip
+                  ariaLabel={isRtl ? 'ملخص التقرير' : 'Report summary'}
+                  columns={activeReport === 'TAX' ? 3 : 4}
+                  metrics={summaryMetrics}
+                />
+              )}
+
+              {/* 1. DAILY SUMMARY */}
+              {activeReport === 'DAILY_SUMMARY' && (
+                <DailySummarySection
+                  currency={currency}
+                  isRtl={isRtl}
+                  selectedDay={selectedDay}
+                  completedSales={completedSales}
+                  filteredReturns={filteredReturns}
+                  filteredPurchases={filteredPurchases}
+                  filteredCashbookEntries={filteredCashbookEntries}
+                  paymentRows={paymentRows}
+                  debitRows={debitRows}
+                  creditRows={creditRows}
+                  totalDebit={totalDebit}
+                  totalCredit={totalCredit}
+                  openingBalance={ledgerOpeningBalance}
+                  netBalance={ledgerNetBalance}
+                  closingBalance={ledgerClosingBalance}
+                  bankMovements={bankMovements}
+                  bankOpeningBalance={dailyBankOpeningBalance}
+                  bankClosingBalance={dailyBankClosingBalance}
+                  openingBalanceAppliesToPeriod={openingBalanceAppliesToPeriod}
+                  salesTaxTotal={salesTaxTotal}
+                  returnedTaxTotal={returnedTaxTotal}
+                />
+              )}
+
+              {/* 2. ACCOUNT LEDGER */}
+              {activeReport === 'LEDGER' && ledgerView}
+
+              {/* 3. MONTHWISE SUMMARY */}
+              {activeReport === 'MONTHWISE_SUMMARY' && (
+                <MonthwiseSummarySection
+                  currency={currency}
+                  isRtl={isRtl}
+                  query={query}
+                  monthwiseRows={monthwiseRows}
+                  selectedMonth={selectedMonth}
+                  onSelectMonth={setSelectedMonth}
+                  selectedMonthSummary={selectedMonthSummary}
+                  selectedMonthDailyActivity={selectedMonthDailyActivity}
+                  selectedMonthSales={selectedMonthSales}
+                  selectedMonthReturns={selectedMonthReturns}
+                  selectedMonthPurchases={selectedMonthPurchases}
+                  selectedMonthCashMovements={selectedMonthCashMovements}
+                  exportingPdf={exportingPdf}
+                  onExportExcel={handleExportExcel}
+                  onExportPdf={handleExportPdf}
+                  onPrint={handlePrintReport}
+                />
+              )}
+
+              {/* 4. DETAILED SALES */}
+              {activeReport === 'DETAILED_SALES' && (
+                <div className="space-y-3">
+                  <section
+                    aria-label={
+                      isRtl ? 'تصفية تفاصيل المبيعات' : 'Detailed sales filters'
+                    }
+                    className="no-print grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2"
+                  >
+                    <label className="space-y-1 text-xs font-semibold text-slate-700">
+                      {isRtl ? 'طريقة الدفع' : 'Payment type'}
+                      <select
+                        value={salesPaymentFilter}
+                        onChange={(event) => setSalesPaymentFilter(event.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
+                      >
+                        <option value="ALL">
+                          {isRtl ? 'كل طرق الدفع' : 'All payment types'}
+                        </option>
+                        {detailedSalesPaymentOptions.map((method) => (
+                          <option key={method} value={method}>
+                            {method}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1 text-xs font-semibold text-slate-700">
+                      {isRtl ? 'العميل' : 'Customer'}
+                      <select
+                        value={salesCustomerFilter}
+                        onChange={(event) => setSalesCustomerFilter(event.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
+                      >
+                        <option value="ALL">
+                          {isRtl ? 'كل العملاء' : 'All customers'}
+                        </option>
+                        {detailedSalesCustomerOptions.map((customer) => (
+                          <option key={customer} value={customer}>
+                            {customer}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </section>
+                  <ReportTable
+                    title={isRtl ? 'تفاصيل المبيعات' : 'Sales transactions'}
+                    isRtl={isRtl}
+                    headers={
+                      isRtl
+                        ? [
+                            'الفاتورة',
+                            'التاريخ والوقت',
+                            'العميل',
+                            'طريقة الدفع',
+                            'الكاشير',
+                            'المجموع الفرعي',
+                            'الخصم',
+                            'الضريبة',
+                            'الإجمالي',
+                            'المبلغ المدفوع',
+                            'الباقي',
+                            'المرتجعات',
+                          ]
+                        : [
+                            'Invoice',
+                            'Date / time',
+                            'Customer',
+                            'Payment type',
+                            'Cashier',
+                            'Subtotal',
+                            'Discount',
+                            'VAT',
+                            'Total',
+                            'Amount tendered',
+                            'Change due',
+                            'Returns',
+                          ]
+                    }
+                    rows={filteredDetailedSales.map((sale) => [
+                      sale.receiptNumber,
+                      getInvoiceDateTime(sale.invoiceDate, sale.createdAt).toLocaleString(
+                        isRtl ? 'ar-SA' : 'en-GB'
+                      ),
+                      sale.customerName,
+                      sale.paymentMethod,
+                      sale.cashierName,
+                      `${currency}${sale.subtotal.toFixed(2)}`,
+                      `${currency}${sale.discountAmount.toFixed(2)}`,
+                      `${currency}${sale.taxAmount.toFixed(2)}`,
+                      `${currency}${sale.total.toFixed(2)}`,
+                      `${currency}${sale.amountTendered.toFixed(2)}`,
+                      `${currency}${sale.changeDue.toFixed(2)}`,
+                      sale.returnStatus === 'FULL'
+                        ? isRtl
+                          ? 'كامل'
+                          : 'Full'
+                        : sale.returnStatus === 'PARTIAL'
+                          ? isRtl
+                            ? 'جزئي'
+                            : 'Partial'
+                          : isRtl
+                            ? 'لا يوجد'
+                            : 'None',
+                    ])}
+                    minWidth="1380px"
+                  />
+                </div>
+              )}
+
+              {/* 5. SALES BREAKDOWN (Payment, Cashier, Product) */}
+              {activeReport === 'SALES_BREAKDOWN' && (
+                <div className="space-y-4">
+                  <section className="grid gap-4 xl:grid-cols-2">
+                    <ReportTable
+                      title={
+                        isRtl
+                          ? 'المبيعات حسب طريقة الدفع'
+                          : 'Sales by payment method'
+                      }
+                      isRtl={isRtl}
+                      headers={
+                        isRtl
+                          ? ['طريقة الدفع', 'المعاملات', 'المبيعات', 'الضريبة']
+                          : ['Payment', 'Transactions', 'Sales', 'Tax']
+                      }
+                      rows={paymentRows.map((row) => [
+                        row.method,
+                        row.transactions,
+                        `${currency}${row.total.toFixed(2)}`,
+                        `${currency}${row.tax.toFixed(2)}`,
+                      ])}
+                    />
+                    <ReportTable
+                      title={isRtl ? 'المبيعات حسب الكاشير' : 'Sales by cashier'}
+                      isRtl={isRtl}
+                      headers={
+                        isRtl
+                          ? ['الكاشير', 'المعاملات', 'المبيعات', 'الضريبة']
+                          : ['Cashier', 'Transactions', 'Sales', 'Tax']
+                      }
+                      rows={cashierRows.map((row) => [
+                        row.cashier,
+                        row.transactions,
+                        `${currency}${row.total.toFixed(2)}`,
+                        `${currency}${row.tax.toFixed(2)}`,
+                      ])}
+                    />
+                  </section>
+                  <ReportTable
+                    title={isRtl ? 'المبيعات حسب الصنف' : 'Sales by product'}
+                    isRtl={isRtl}
+                    headers={
+                      isRtl
+                        ? [
+                            'الرمز (SKU)',
+                            'الصنف',
+                            'الكمية المباعة',
+                            'الكمية المرتجعة',
+                            'إجمالي المبيعات',
+                            'المرتجعات',
+                          ]
+                        : [
+                            'SKU',
+                            'Product',
+                            'Qty sold',
+                            'Qty returned',
+                            'Gross sales',
+                            'Refunds',
+                          ]
+                    }
+                    rows={productRows.map((row) => [
+                      row.sku,
+                      row.product,
+                      row.sold,
+                      row.returned,
+                      `${currency}${row.gross.toFixed(2)}`,
+                      `${currency}${row.refund.toFixed(2)}`,
+                    ])}
+                    minWidth="760px"
+                  />
+                </div>
+              )}
+
+              {/* 7. PURCHASE SUMMARY */}
+              {activeReport === 'PURCHASE_SUMMARY' && (
+                <div className="space-y-4">
+                  <section
+                    aria-label={isRtl ? 'تصفية المشتريات' : 'Purchase filters'}
+                    className="no-print flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3"
+                  >
+                    <label className="min-w-[220px] flex-1 space-y-1 text-xs font-semibold text-slate-700">
+                      {isRtl ? 'المورد' : 'Vendor'}
+                      <select
+                        value={purchaseVendorFilter}
+                        onChange={(event) => setPurchaseVendorFilter(event.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
+                      >
+                        <option value="ALL">
+                          {isRtl ? 'كل الموردين' : 'All vendors'}
+                        </option>
+                        {purchaseVendorOptions.map((vendor) => (
+                          <option key={vendor} value={vendor}>
+                            {vendor}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </section>
+
+                  <ReportTable
+                    title={isRtl ? 'فواتير المشتريات' : 'Purchase invoices'}
+                    isRtl={isRtl}
+                    headers={
+                      isRtl
+                        ? [
+                            'رقم الفاتورة',
+                            'التاريخ',
+                            'المورد',
+                            'الأصناف',
+                            'المجموع الفرعي',
+                            'الضريبة',
+                            'الشحن',
+                            'الإجمالي',
+                            'المدفوع',
+                            'المتبقي',
+                            'الحالة',
+                          ]
+                        : [
+                            'Invoice',
+                            'Date',
+                            'Vendor',
+                            'Items',
+                            'Subtotal',
+                            'VAT',
+                            'Shipping',
+                            'Total',
+                            'Paid',
+                            'Balance due',
+                            'Status',
+                          ]
+                    }
+                    rows={filteredPurchaseList.map((purchase) => {
+                      const due = Math.max(0, purchase.total - purchase.paidAmount);
+      return [
+                        purchase.invoiceNumber,
+                        purchase.receivedDate || dateKeyFor(purchase.createdAt),
+                        purchase.vendorName,
+                        purchase.items.length,
+                        `${currency}${purchase.subtotal.toFixed(2)}`,
+                        `${currency}${purchase.taxAmount.toFixed(2)}`,
+                        `${currency}${purchase.shippingCost.toFixed(2)}`,
+                        `${currency}${purchase.total.toFixed(2)}`,
+                        `${currency}${purchase.paidAmount.toFixed(2)}`,
+                        `${currency}${due.toFixed(2)}`,
+                        purchase.paymentStatus,
+                      ];
+                    })}
+                    minWidth="1120px"
+                  />
+
+                  <ReportTable
+                    title={isRtl ? 'المشتريات حسب المورد' : 'Purchases by vendor'}
+                    isRtl={isRtl}
+                    headers={
+                      isRtl
+                        ? [
+                            'المورد',
+                            'الفواتير',
+                            'المجموع الفرعي',
+                            'الضريبة',
+                            'الإجمالي',
+                            'المدفوع',
+                            'المتبقي',
+                          ]
+                        : [
+                            'Vendor',
+                            'Invoices',
+                            'Subtotal',
+                            'VAT',
+                            'Total',
+                            'Paid',
+                            'Balance due',
+                          ]
+                    }
+                    rows={purchaseVendorRows.map((row) => [
+                      row.vendor,
+                      row.invoices,
+                      `${currency}${row.subtotal.toFixed(2)}`,
+                      `${currency}${row.tax.toFixed(2)}`,
+                      `${currency}${row.total.toFixed(2)}`,
+                      `${currency}${row.paid.toFixed(2)}`,
+                      `${currency}${row.balanceDue.toFixed(2)}`,
+                    ])}
+                    minWidth="760px"
+                  />
+                </div>
+              )}
+
+              {/* 8. VAT / TAX REPORT */}
+              {activeReport === 'TAX' && (
+                <div className="space-y-4">
+                  <ReportTable
+                    title={isRtl ? 'ملخص الضريبة اليومي' : 'Daily tax summary'}
+                    isRtl={isRtl}
+                    headers={
+                      isRtl
+                        ? ['التاريخ', 'الضريبة المحصلة', 'ضريبة المرتجعات', 'صافي الضريبة']
+                        : ['Date', 'Tax collected', 'Tax refunded', 'Net tax']
+                    }
+                    rows={visibleTaxRows.map((row) => [
+                      row.date,
+                      `${currency}${row.collected.toFixed(2)}`,
+                      `${currency}${row.refunded.toFixed(2)}`,
+                      `${currency}${row.net.toFixed(2)}`,
+                    ])}
+                  />
+                </div>
+              )}
+
+              {/* 9. ZATCA SUBMISSIONS */}
+              {activeReport === 'ZATCA_SUBMISSIONS' && (
+                <ZatcaSubmissionsReport isRtl={isRtl} />
+              )}
+
+              {/* 10. TRIAL BALANCE, PROFIT & LOSS, BALANCE SHEET */}
+              {(activeReport === 'TRIAL_BALANCE' ||
+                activeReport === 'PROFIT_AND_LOSS' ||
+                activeReport === 'BALANCE_SHEET') && (
+                <FinancialStatementsSection
+                  activeReport={activeReport}
+                  currency={currency}
+                  isRtl={isRtl}
+                  data={financialStatements}
+                />
+              )}
+
+              {/* Print Footer */}
+              <footer className="report-print-footer hidden text-[10px] text-slate-500 print:block">
+                {activeReport === 'DAILY_SUMMARY' && (
+                  <div className="mb-4 grid grid-cols-3 gap-8 pt-4 text-slate-700">
+                    <div className="border-t border-slate-400 pt-1.5">
+                      {isRtl ? 'أعد بواسطة (الكاشير)' : 'Prepared By (Cashier)'}
+                    </div>
+                    <div className="border-t border-slate-400 pt-1.5">
+                      {isRtl ? 'روجع بواسطة (المحاسب)' : 'Reviewed By (Accountant)'}
+                    </div>
+                    <div className="border-t border-slate-400 pt-1.5">
+                      {isRtl ? 'اعتماد الإدارة' : 'Manager Approval'}
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <span>
+                    {settings.storeName || 'aptPOS'} —{' '}
+                    {isRtl ? 'تقرير إداري ومالي رسمي' : 'Management & Financial Report'}
+                  </span>
+                  <span>
+                    {isRtl ? 'تم الإنشاء بواسطة النظام' : 'System Generated'} ·{' '}
+                    {new Date().toLocaleString(isRtl ? 'ar-SA' : 'en-GB')}
+                  </span>
+                </div>
+              </footer>
+            </main>
           </div>
         </div>
       </div>
     </div>
   );
 };
-
-interface ReportTableProps {
-  title: string;
-  headers: string[];
-  rows: Array<Array<string | number>>;
-  cellClassName?: (rowIndex: number, cellIndex: number) => string;
-  minWidth?: string;
-}
-
-const ReportTable: React.FC<ReportTableProps> = ({
-  title,
-  headers,
-  rows,
-  cellClassName,
-  minWidth = '520px',
-}) => (
-  <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-    <h2 className="border-b border-slate-200 px-4 py-3 text-sm font-bold text-slate-900">
-      {title}
-    </h2>
-    <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-left text-xs" style={{ minWidth }}>
-        <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-          <tr className="border-b border-slate-200">
-            {headers.map((header) => (
-              <th key={header} className="whitespace-nowrap px-3 py-2.5">{header}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100">
-          {rows.length > 0 ? (
-            rows.map((row, index) => (
-              <tr key={index} className="hover:bg-slate-50">
-                {row.map((value, cellIndex) => (
-                  <td
-                    key={cellIndex}
-                    className={`max-w-[260px] truncate whitespace-nowrap px-3 py-2.5 ${cellClassName?.(index, cellIndex) || 'text-slate-700'}`}
-                  >
-                    {value}
-                  </td>
-                ))}
-              </tr>
-            ))
-          ) : (
-            <tr>
-              <td colSpan={headers.length} className="px-3 py-10 text-center text-xs text-slate-500">
-                No report data for this period.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
-  </section>
-);
-
-interface DebitCreditLedgerProps {
-  currency: string;
-  debitRows: LedgerLine[];
-  creditRows: LedgerLine[];
-  openingBalance: number;
-  netBalanceLabel: string;
-  netBalance: number;
-  closingBalance: number;
-}
-
-function DebitCreditLedger({
-  currency,
-  debitRows,
-  creditRows,
-  openingBalance,
-  netBalanceLabel,
-  netBalance,
-  closingBalance,
-}: DebitCreditLedgerProps) {
-  const sides = [
-    {
-      title: 'DEBIT — CASH IN',
-      rows: debitRows,
-      total: debitRows.reduce((sum, row) => sum + row.amount, 0),
-      headerClass: 'bg-emerald-50 text-emerald-800',
-      amountClass: 'text-emerald-700',
-    },
-    {
-      title: 'CREDIT — CASH OUT',
-      rows: creditRows,
-      total: creditRows.reduce((sum, row) => sum + row.amount, 0),
-      headerClass: 'bg-rose-50 text-rose-800',
-      amountClass: 'text-rose-700',
-    },
-  ];
-
-  return (
-    <div className="space-y-3">
-      <section className="grid gap-4 lg:grid-cols-2">
-        {sides.map((side) => (
-          <div
-            key={side.title}
-            className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
-          >
-            <h2 className={`px-4 py-3 text-sm font-extrabold tracking-wide ${side.headerClass}`}>
-              {side.title}
-            </h2>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[420px] border-collapse text-left text-xs">
-                <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                  <tr className="border-b border-slate-200">
-                    <th className="px-3 py-2.5">Date</th>
-                    <th className="px-3 py-2.5">Particulars</th>
-                    <th className="px-3 py-2.5 text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {side.rows.length > 0 ? (
-                    side.rows.map((row, index) => (
-                      <tr key={`${row.date}-${row.particulars}-${index}`}>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{row.date}</td>
-                        <td className="px-3 py-2.5 text-slate-700">{row.particulars}</td>
-                        <td className={`whitespace-nowrap px-3 py-2.5 text-right font-bold tabular-nums ${side.amountClass}`}>
-                          {currency}{row.amount.toFixed(2)}
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan={3} className="px-3 py-8 text-center text-xs text-slate-500">
-                        No cash movements for this period.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-                <tfoot className={`${side.headerClass} font-extrabold`}>
-                  <tr>
-                    <td colSpan={2} className="px-3 py-3">Total {side.title.split(' ')[0]}</td>
-                    <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">
-                      {currency}{side.total.toFixed(2)}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-        ))}
-      </section>
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {[
-          {
-            label: 'Opening Balance',
-            value: `${currency}${openingBalance.toFixed(2)}`,
-            color: 'text-blue-700',
-          },
-          {
-            label: netBalanceLabel,
-            value: `${currency}${netBalance >= 0 ? '+' : '-'}${Math.abs(netBalance).toFixed(2)}`,
-            color: netBalance > 0
-              ? 'text-emerald-700'
-              : netBalance < 0
-                ? 'text-rose-700'
-                : 'text-slate-700',
-          },
-          {
-            label: 'Closing Balance',
-            value: `${currency}${closingBalance.toFixed(2)}`,
-            color: 'text-blue-700',
-          },
-        ].map((metric) => (
-          <article key={metric.label} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:p-4">
-            <p className="text-xs font-semibold text-slate-500">{metric.label}</p>
-            <p className={`mt-1 font-mono text-lg font-extrabold tabular-nums ${metric.color}`}>
-              {metric.value}
-            </p>
-          </article>
-        ))}
-      </section>
-    </div>
-  );
-}

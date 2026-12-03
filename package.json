@@ -1,7 +1,7 @@
 {
   "name": "counterline-pos",
   "private": true,
-  "version": "1.0.61",
+  "version": "1.0.62",
   "description": "aptPOS retail billing and inventory desktop application",
   "author": "aptPOS",
   "type": "module",
@@ -15,7 +15,7 @@
     "lint": "tsc --noEmit",
     "server:build": "node node_modules/esbuild/bin/esbuild server.ts --bundle --platform=node --format=esm --outfile=dist-electron/server.js --external:vite --external:sql.js --external:node:sqlite --packages=external",
     "electron:compile": "node -e \"const fs=require('fs'); fs.rmSync('dist-electron',{recursive:true,force:true})\" && tsc --project tsconfig.electron.json && npm run server:build",
-    "electron:dev": "concurrently -k -n SERVER,ELECTRON -c cyan,yellow \"cross-env NODE_OPTIONS=--experimental-sqlite tsx server.ts\" \"wait-on http://localhost:3000 && cross-env ELECTRON_START_URL=http://localhost:3000 electron dist-electron/main.js\"",
+    "electron:dev": "concurrently -k -n SERVER,ELECTRON -c cyan,yellow \"cross-env NODE_OPTIONS=--experimental-sqlite tsx server.ts\" \"wait-on http://127.0.0.1:3000 && cross-env ELECTRON_START_URL=http://127.0.0.1:3000 electron dist-electron/main.js\"",
     "gen-assets": "node scripts/gen-installer-assets.cjs",
     "electron:build": "npm run gen-assets && npm run build && npm run electron:compile && electron-builder --win nsis --x64",
     "electron:preview": "npm run build && npm run electron:compile && electron dist-electron/main.js"

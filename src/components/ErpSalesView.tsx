@@ -7,6 +7,7 @@ import { calculateSalesTax, getTaxExcludedUnitPrice } from '../utils/salesTax';
 import { getSaleBalanceDue } from '../utils/saleBalances';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import { matchesSearchTerms, tokenizeSearchTerms } from '../utils/searchTerms';
+import { ERP_INVOICE_PREFERENCES_KEY } from '../utils/erpInvoiceDefaults';
 import { getPrintDocumentFormat } from '../printTemplates/catalog';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
 import { AppDateInput } from './AppDateInput';
@@ -83,7 +84,6 @@ interface ErpInvoicePreferences {
   columnWidths: Record<ErpInvoiceColumn, number>;
 }
 
-const ERP_INVOICE_PREFERENCES_KEY = 'aptpos_erp_invoice_preferences_v1';
 const ERP_INVOICE_COLUMNS: ErpInvoiceColumn[] = [
   'number',
   'barcode',
@@ -1081,45 +1081,89 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     };
   };
 
-  const rowDetails = useMemo(() => rows.map((row) => {
-    const product = row.productId === null ? undefined : productsById.get(row.productId);
-    const quantity = Number(row.quantity);
-    const unitPrice = Number(row.unitPrice);
-    const validLine =
-      product &&
-      Number.isFinite(quantity) &&
-      quantity > 0 &&
-      Number.isFinite(unitPrice) &&
-      unitPrice >= 0;
-    const amount = validLine ? quantity * unitPrice : 0;
-    const taxRate = product?.taxRate ?? settings.taxRate;
-    const tax = calculateSalesTax(
-      validLine ? [{ amount, taxRate }] : [],
-      0,
-      invoiceTaxType
-    );
-    const unit = product ? getUnitDetails(product, row.unitId) : null;
-    const stockInUnit = product && unit ? product.stock / unit.factor : 0;
-    const costInUnit = product && unit && product.costPrice > 0 ? product.costPrice * unit.factor : 0;
-    const sellingPriceBeforeTax = getTaxExcludedUnitPrice(
-      unitPrice,
-      1,
-      invoiceTaxType,
-      taxRate
-    );
+  const rowDetails = useMemo(() => {
+    const editingSale = ticket.editingSaleId
+      ? sales.find((sale) => sale.id === ticket.editingSaleId)
+      : undefined;
+    const previousInvoiceBaseUnits = new Map<number, number>();
+    if (
+      editingSale &&
+      editingSale.status === 'COMPLETED' &&
+      editingSale.appScreenMode !== 'flyerp'
+    ) {
+      for (const item of editingSale.items) {
+        previousInvoiceBaseUnits.set(
+          item.productId,
+          (previousInvoiceBaseUnits.get(item.productId) || 0) +
+            item.quantity * (item.unitsPerBase || 1)
+        );
+      }
+    }
+    const requestedBaseUnits = new Map<number, number>();
+    for (const row of rows) {
+      const product = row.productId === null ? undefined : productsById.get(row.productId);
+      const quantity = Number(row.quantity);
+      const unitPrice = Number(row.unitPrice);
+      if (
+        !product ||
+        !Number.isFinite(quantity) ||
+        quantity <= 0 ||
+        !Number.isFinite(unitPrice) ||
+        unitPrice < 0
+      ) {
+        continue;
+      }
+      const unit = getUnitDetails(product, row.unitId);
+      requestedBaseUnits.set(
+        product.id,
+        (requestedBaseUnits.get(product.id) || 0) + quantity * unit.factor
+      );
+    }
 
-    return {
-      product,
-      subtotal: tax.subtotal,
-      taxAmount: tax.taxAmount,
-      total: tax.total,
-      stockInUnit,
-      costInUnit,
-      unitName: unit?.name || '',
-      exceedsStock: Boolean(validLine && quantity > stockInUnit),
-      belowCost: Boolean(validLine && costInUnit > 0 && sellingPriceBeforeTax < costInUnit),
-    };
-  }), [invoiceTaxType, productsById, rows, settings.taxRate]);
+    return rows.map((row) => {
+      const product = row.productId === null ? undefined : productsById.get(row.productId);
+      const quantity = Number(row.quantity);
+      const unitPrice = Number(row.unitPrice);
+      const validLine =
+        product &&
+        Number.isFinite(quantity) &&
+        quantity > 0 &&
+        Number.isFinite(unitPrice) &&
+        unitPrice >= 0;
+      const amount = validLine ? quantity * unitPrice : 0;
+      const taxRate = product?.taxRate ?? settings.taxRate;
+      const tax = calculateSalesTax(
+        validLine ? [{ amount, taxRate }] : [],
+        0,
+        invoiceTaxType
+      );
+      const unit = product ? getUnitDetails(product, row.unitId) : null;
+      const effectiveBaseStock = product
+        ? product.stock + (previousInvoiceBaseUnits.get(product.id) || 0)
+        : 0;
+      const stockInUnit = product && unit ? effectiveBaseStock / unit.factor : 0;
+      const costInUnit = product && unit && product.costPrice > 0 ? product.costPrice * unit.factor : 0;
+      const sellingPriceBeforeTax = getTaxExcludedUnitPrice(
+        unitPrice,
+        1,
+        invoiceTaxType,
+        taxRate
+      );
+      const totalRequestedBase = product ? requestedBaseUnits.get(product.id) || 0 : 0;
+
+      return {
+        product,
+        subtotal: tax.subtotal,
+        taxAmount: tax.taxAmount,
+        total: tax.total,
+        stockInUnit,
+        costInUnit,
+        unitName: unit?.name || '',
+        exceedsStock: Boolean(validLine && totalRequestedBase > effectiveBaseStock),
+        belowCost: Boolean(validLine && costInUnit > 0 && sellingPriceBeforeTax < costInUnit),
+      };
+    });
+  }, [invoiceTaxType, productsById, rows, sales, settings.taxRate, ticket.editingSaleId]);
   const totals = useMemo(() => {
     const grossItems = rows.flatMap((row, index) => {
       const detail = rowDetails[index];
@@ -1548,7 +1592,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
           productSearch: isRtl ? product.nameAr || product.name : product.name,
           unitId,
           quantity: String((Number.isFinite(currentQuantity) ? currentQuantity : 0) + 1),
-          unitPrice: unitRate,
+          unitPrice: currentDuplicate.unitPrice || unitRate,
         };
         const remainingRows = current.rows.filter(
           (entry) => entry.id !== currentDuplicate.id && entry.id !== scannedRow.id
@@ -1703,6 +1747,28 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       return;
     }
 
+    const parsedCashTendered =
+      cashTendered.trim() === '' ? totals.total : Number(cashTendered);
+    if (
+      paymentMethod === 'Cash' &&
+      (!Number.isFinite(parsedCashTendered) || parsedCashTendered < 0)
+    ) {
+      setError(
+        isRtl
+          ? 'أدخل مبلغاً نقدياً مستلماً صالحاً.'
+          : 'Enter a valid non-negative cash received amount.'
+      );
+      return;
+    }
+    if (paymentMethod === 'Cash' && parsedCashTendered < totals.total && !customer) {
+      setError(
+        isRtl
+          ? 'اختر عميلاً للفاتورة ذات الرصيد المتبقي.'
+          : 'Select a customer for an invoice with an outstanding balance.'
+      );
+      return;
+    }
+
     setSaving(true);
     setSavingAsDraft(asDraft);
     try {
@@ -1729,7 +1795,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             paymentMethod === 'Credit'
               ? 0
               : paymentMethod === 'Cash'
-                ? Math.max(totals.total, Number(cashTendered || totals.total))
+                ? parsedCashTendered
                 : totals.total,
           items: billableRows.map((row) => ({
             productId: row.productId,

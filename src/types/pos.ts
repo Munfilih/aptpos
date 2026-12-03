@@ -126,6 +126,7 @@ export type UserRole = 'admin' | 'cashier' | 'custom';
 export type TaxType = 'inclusive' | 'exclusive';
 
 export type AppScreenMode = 'pos' | 'rpos' | 'erp' | 'flyerp';
+export type AppMenuType = 'launcher' | 'sidebar-icons' | 'sidebar-flyerp';
 
 export type PosScreenLayout = 'pos' | 'rpos';
 
@@ -446,6 +447,132 @@ export interface CashbookOpeningBalance {
   amount: number;
 }
 
+export interface BankAccount {
+  id: number;
+  name: string;
+  bankName: string;
+  accountNumber: string;
+  createdAt: string;
+}
+
+export interface CreateBankAccountInput {
+  name: string;
+  bankName: string;
+  accountNumber: string;
+}
+
+export interface LedgerOpeningBalance {
+  accountKey: string;
+  entryDate: string;
+  amount: number;
+}
+
+export type ChartAccountType = 'ASSET' | 'LIABILITY' | 'EQUITY' | 'INCOME' | 'EXPENSE';
+
+export interface ChartAccount {
+  id: number;
+  code: string;
+  name: string;
+  nameAr: string;
+  accountType: ChartAccountType;
+  subType: string;
+  parentId: number | null;
+  normalBalance: 'DEBIT' | 'CREDIT';
+  description: string;
+  isSystem: boolean;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface CreateChartAccountInput {
+  code: string;
+  name: string;
+  nameAr: string;
+  accountType: ChartAccountType;
+  subType: string;
+  parentId: number | null;
+  normalBalance: 'DEBIT' | 'CREDIT';
+  description: string;
+  isActive: boolean;
+}
+
+export interface BankTerminal {
+  id: number;
+  name: string;
+  terminalId: string;
+  bankName: string;
+  bankAccountId: number | null;
+  status: 'active' | 'inactive';
+  createdAt: string;
+}
+
+export interface CreateBankTerminalInput {
+  name: string;
+  terminalId: string;
+  bankName: string;
+  bankAccountId: number | null;
+  status: BankTerminal['status'];
+}
+
+export interface TerminalSettlement {
+  id: number;
+  settlementDate: string;
+  terminalId: number | null;
+  terminalName: string;
+  bankAccountId: number | null;
+  bankAccountName: string;
+  madaAmount: number;
+  visaAmount: number;
+  mastercardAmount: number;
+  otherAmount: number;
+  grossAmount: number;
+  feeAmount: number;
+  netAmount: number;
+  reference: string;
+  notes: string;
+  status: 'PENDING' | 'CREDITED';
+  creditedDate: string | null;
+  cashbookEntryId: number | null;
+  statementEntryId: number | null;
+  createdAt: string;
+}
+
+export interface CreateTerminalSettlementInput {
+  settlementDate: string;
+  terminalId: number | null;
+  bankAccountId: number | null;
+  madaAmount: number;
+  visaAmount: number;
+  mastercardAmount: number;
+  otherAmount: number;
+  feeAmount: number;
+  reference: string;
+  notes: string;
+  creditImmediately?: boolean;
+  creditedDate?: string;
+}
+
+export interface BankStatementEntry {
+  id: number;
+  bankAccountId: number;
+  transactionDate: string;
+  direction: 'IN' | 'OUT';
+  amount: number;
+  description: string;
+  reference: string;
+  matchedCashbookEntryId: number | null;
+  createdAt: string;
+}
+
+export interface CreateBankStatementEntryInput {
+  bankAccountId: number;
+  transactionDate: string;
+  direction: 'IN' | 'OUT';
+  amount: number;
+  description: string;
+  reference: string;
+}
+
 export interface CashierShift {
   id: number;
   cashierUsername: string;
@@ -636,6 +763,7 @@ export interface StoreSettings {
   categoryCardHeightIn?: number;
 
   // Operational & Sales Settings
+  menuType?: AppMenuType;
   barcodeScanBeep: boolean;
   allowNegativeStock: boolean;
   roundTotalToFiveCents: boolean;

@@ -15,7 +15,19 @@ import type {
   CashbookOpeningBalance,
   CashierShift,
   CashierShiftReport,
+  BankAccount,
+  ChartAccount,
+  ChartAccountType,
+  CreateChartAccountInput,
+  LedgerOpeningBalance,
+  BankTerminal,
+  BankStatementEntry,
+  CreateBankAccountInput,
+  CreateBankTerminalInput,
+  CreateBankStatementEntryInput,
   CreateCashbookEntryInput,
+  CreateTerminalSettlementInput,
+  TerminalSettlement,
   AppComponentId,
   AppScreenMode,
   InventoryOption,
@@ -54,6 +66,7 @@ import { calculateSaleReturnRefund } from '../src/utils/saleReturns';
 import { calculateSalesTax } from '../src/utils/salesTax';
 import { isFlyErpServiceCategory } from '../src/utils/flyErpServices';
 import { getKotNumberFromInvoice } from '../src/utils/documentNumbers';
+import { getCashbookAccountImpacts } from '../src/utils/cashbookAccounting';
 import { createFallbackSystemCode, readPersistentSystemCode } from './systemIdentity';
 
 const DATA_DIR = process.env.POS_DATA_DIR || path.resolve(process.cwd(), 'data');
@@ -376,6 +389,89 @@ function initSchema(database: Database): void {
       reference TEXT NOT NULL DEFAULT '',
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bank_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      bank_name TEXT NOT NULL DEFAULT '',
+      account_number TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ledger_opening_balances (
+      account_key TEXT PRIMARY KEY,
+      entry_date TEXT NOT NULL,
+      amount REAL NOT NULL CHECK (amount >= 0)
+    );
+
+    CREATE TABLE IF NOT EXISTS bank_terminals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      terminal_id TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      bank_name TEXT NOT NULL DEFAULT '',
+      bank_account_id INTEGER,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive')),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bank_statement_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bank_account_id INTEGER NOT NULL,
+      transaction_date TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK (direction IN ('IN', 'OUT')),
+      amount REAL NOT NULL CHECK (amount > 0),
+      description TEXT NOT NULL DEFAULT '',
+      reference TEXT NOT NULL DEFAULT '',
+      matched_cashbook_entry_id INTEGER UNIQUE,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id),
+      FOREIGN KEY (matched_cashbook_entry_id) REFERENCES cashbook_entries(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bank_statement_account_date
+      ON bank_statement_entries(bank_account_id, transaction_date DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS chart_of_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      name TEXT NOT NULL COLLATE NOCASE,
+      name_ar TEXT NOT NULL DEFAULT '',
+      account_type TEXT NOT NULL CHECK (account_type IN ('ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE')),
+      sub_type TEXT NOT NULL DEFAULT '',
+      parent_id INTEGER,
+      normal_balance TEXT NOT NULL CHECK (normal_balance IN ('DEBIT', 'CREDIT')),
+      description TEXT NOT NULL DEFAULT '',
+      is_system INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (parent_id) REFERENCES chart_of_accounts(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pos_terminal_settlements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      settlement_date TEXT NOT NULL,
+      terminal_id INTEGER,
+      terminal_name TEXT NOT NULL DEFAULT '',
+      bank_account_id INTEGER,
+      bank_account_name TEXT NOT NULL DEFAULT '',
+      mada_amount REAL NOT NULL DEFAULT 0,
+      visa_amount REAL NOT NULL DEFAULT 0,
+      mastercard_amount REAL NOT NULL DEFAULT 0,
+      other_amount REAL NOT NULL DEFAULT 0,
+      gross_amount REAL NOT NULL CHECK (gross_amount > 0),
+      fee_amount REAL NOT NULL DEFAULT 0 CHECK (fee_amount >= 0),
+      net_amount REAL NOT NULL CHECK (net_amount > 0),
+      reference TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CREDITED')),
+      credited_date TEXT,
+      cashbook_entry_id INTEGER,
+      statement_entry_id INTEGER,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (terminal_id) REFERENCES bank_terminals(id) ON DELETE SET NULL,
+      FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL
     );
 
     CREATE TABLE IF NOT EXISTS cashbook_opening_balance (
@@ -1955,6 +2051,13 @@ export async function getSettings(): Promise<StoreSettings> {
     categoryCardWidthIn: positiveDimension('categoryCardWidthIn', 2),
     categoryCardHeightIn: positiveDimension('categoryCardHeightIn', 3),
     barcodeScanBeep: map.barcodeScanBeep !== 'false',
+    menuType: (
+      map.menuType === 'launcher' ||
+      map.menuType === 'sidebar-icons' ||
+      map.menuType === 'sidebar-flyerp'
+        ? map.menuType
+        : undefined
+    ) as 'launcher' | 'sidebar-icons' | 'sidebar-flyerp' | undefined,
     allowNegativeStock: map.allowNegativeStock === 'true',
     roundTotalToFiveCents: map.roundTotalToFiveCents === 'true',
     autoPrintReceiptOnSale: map.autoPrintReceiptOnSale !== 'false',
@@ -3412,9 +3515,7 @@ export async function getCashbookData(): Promise<{
   };
 }
 
-export async function createCashbookEntry(
-  input: CreateCashbookEntryInput
-): Promise<CashbookEntry> {
+function validateCashbookEntryInput(input: CreateCashbookEntryInput): number {
   if (!input || !isValidCashbookDate(input.entryDate)) {
     throw new Error('A valid cashbook entry date is required.');
   }
@@ -3424,8 +3525,8 @@ export async function createCashbookEntry(
   if (typeof input.category !== 'string' || !input.category.trim()) {
     throw new Error('Cashbook category is required.');
   }
-  if (typeof input.description !== 'string' || !input.description.trim()) {
-    throw new Error('Cashbook description is required.');
+  if (typeof input.description !== 'string') {
+    throw new Error('Cashbook description must be text.');
   }
   if (!Number.isFinite(input.amount) || input.amount <= 0) {
     throw new Error('Cashbook amount must be greater than zero.');
@@ -3440,7 +3541,13 @@ export async function createCashbookEntry(
   if (typeof input.createdBy !== 'string' || !input.createdBy.trim()) {
     throw new Error('Cashbook user is required.');
   }
+  return amount;
+}
 
+export async function createCashbookEntry(
+  input: CreateCashbookEntryInput
+): Promise<CashbookEntry> {
+  const amount = validateCashbookEntryInput(input);
   const database = await getDb();
   const createdAt = new Date().toISOString();
   database.run(
@@ -3477,6 +3584,122 @@ export async function createCashbookEntry(
   };
 }
 
+export async function updateCashbookEntry(
+  entryId: number,
+  input: Omit<CreateCashbookEntryInput, 'createdBy'>
+): Promise<CashbookEntry | null> {
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    throw new Error('Invalid cashbook entry ID.');
+  }
+  const data = await getCashbookData();
+  const existing = data.entries.find((entry) => entry.id === entryId);
+  if (!existing) return null;
+
+  const amount = validateCashbookEntryInput({
+    ...input,
+    createdBy: existing.createdBy,
+  });
+  const database = await getDb();
+  database.run(
+    `UPDATE cashbook_entries
+     SET entry_date = ?, direction = ?, category = ?, payment_type = ?, account_name = ?,
+         description = ?, amount = ?, reference = ?
+     WHERE id = ?`,
+    [
+      input.entryDate,
+      input.direction,
+      input.category.trim(),
+      input.paymentType || null,
+      input.accountName || null,
+      input.description.trim(),
+      amount,
+      (input.reference || '').trim(),
+      entryId,
+    ]
+  );
+  saveDatabase();
+  return {
+    ...existing,
+    ...input,
+    category: input.category.trim(),
+    description: input.description.trim(),
+    amount,
+    reference: (input.reference || '').trim(),
+  };
+}
+
+export async function deleteCashbookEntry(entryId: number): Promise<boolean> {
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    throw new Error('Invalid cashbook entry ID.');
+  }
+  const database = await getDb();
+  const existing = database.exec(
+    'SELECT id, created_by, created_at FROM cashbook_entries WHERE id = ?',
+    [entryId]
+  );
+  const row = existing[0]?.values[0];
+  if (!row) return false;
+  const createdBy = String(row[1] || '');
+  const createdAt = String(row[2] || '');
+
+  // If this cashbook entry came from a Terminal Settlement credit, revert the settlement back to PENDING
+  // and remove all linked statement & cashbook entries from that credit batch.
+  let settlementRow = database.exec(
+    'SELECT id, cashbook_entry_id, statement_entry_id FROM pos_terminal_settlements WHERE cashbook_entry_id = ?',
+    [entryId]
+  )[0]?.values[0];
+  if (!settlementRow && createdBy === 'Terminal Settlement' && createdAt) {
+    settlementRow = database.exec(
+      `SELECT p.id, p.cashbook_entry_id, p.statement_entry_id
+       FROM pos_terminal_settlements p
+       JOIN cashbook_entries c ON c.id = p.cashbook_entry_id
+       WHERE c.created_at = ? AND c.created_by = 'Terminal Settlement'`,
+      [createdAt]
+    )[0]?.values[0];
+  }
+
+  if (settlementRow) {
+    const settlementId = Number(settlementRow[0]);
+    const mainCashbookId = settlementRow[1] ? Number(settlementRow[1]) : null;
+    const mainStatementId = settlementRow[2] ? Number(settlementRow[2]) : null;
+    const batchCreatedAt =
+      (mainCashbookId
+        ? String(
+            database.exec('SELECT created_at FROM cashbook_entries WHERE id = ?', [mainCashbookId])[0]
+              ?.values[0]?.[0] || createdAt
+          )
+        : createdAt) || '';
+
+    database.run(
+      `UPDATE pos_terminal_settlements
+       SET status = 'PENDING', credited_date = NULL, cashbook_entry_id = NULL, statement_entry_id = NULL
+       WHERE id = ?`,
+      [settlementId]
+    );
+    if (mainStatementId) {
+      database.run('DELETE FROM bank_statement_entries WHERE id = ?', [mainStatementId]);
+    }
+    if (batchCreatedAt) {
+      database.run(
+        `DELETE FROM bank_statement_entries
+         WHERE matched_cashbook_entry_id IN (
+           SELECT id FROM cashbook_entries WHERE created_at = ? AND created_by = 'Terminal Settlement'
+         )`,
+        [batchCreatedAt]
+      );
+      database.run(
+        `DELETE FROM cashbook_entries WHERE created_at = ? AND created_by = 'Terminal Settlement'`,
+        [batchCreatedAt]
+      );
+    }
+  }
+
+  database.run('DELETE FROM bank_statement_entries WHERE matched_cashbook_entry_id = ?', [entryId]);
+  database.run('DELETE FROM cashbook_entries WHERE id = ?', [entryId]);
+  saveDatabase();
+  return true;
+}
+
 export async function setCashbookOpeningBalance(
   openingBalance: CashbookOpeningBalance
 ): Promise<CashbookOpeningBalance> {
@@ -3497,6 +3720,1134 @@ export async function setCashbookOpeningBalance(
   );
   saveDatabase();
   return { entryDate: openingBalance.entryDate, amount };
+}
+
+function mapBankAccount(row: unknown[]): BankAccount {
+  return {
+    id: Number(row[0]),
+    name: String(row[1]),
+    bankName: String(row[2] || ''),
+    accountNumber: String(row[3] || ''),
+    createdAt: String(row[4]),
+  };
+}
+
+function validateBankAccountInput(input: CreateBankAccountInput): CreateBankAccountInput {
+  if (!input || typeof input.name !== 'string' || !input.name.trim()) {
+    throw new Error('A bank account name is required.');
+  }
+  if (typeof input.bankName !== 'string' || typeof input.accountNumber !== 'string') {
+    throw new Error('Bank name and account number must be text.');
+  }
+  return {
+    name: input.name.trim(),
+    bankName: input.bankName.trim(),
+    accountNumber: input.accountNumber.trim(),
+  };
+}
+
+export async function listBankAccounts(): Promise<BankAccount[]> {
+  const database = await getDb();
+  const result = database.exec(
+    `SELECT id, name, bank_name, account_number, created_at
+     FROM bank_accounts ORDER BY name COLLATE NOCASE, id`
+  );
+  return (result[0]?.values || []).map(mapBankAccount);
+}
+
+export async function createBankAccount(input: CreateBankAccountInput): Promise<BankAccount> {
+  const account = validateBankAccountInput(input);
+  const database = await getDb();
+  const createdAt = new Date().toISOString();
+  database.run(
+    `INSERT INTO bank_accounts (name, bank_name, account_number, created_at)
+     VALUES (?, ?, ?, ?)`,
+    [account.name, account.bankName, account.accountNumber, createdAt]
+  );
+  const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  saveDatabase();
+  return { id, ...account, createdAt };
+}
+
+export async function updateBankAccount(
+  accountId: number,
+  input: CreateBankAccountInput
+): Promise<BankAccount | null> {
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error('Invalid bank account ID.');
+  }
+  const account = validateBankAccountInput(input);
+  const database = await getDb();
+  const existingResult = database.exec(
+    'SELECT id, name, bank_name, account_number, created_at FROM bank_accounts WHERE id = ?',
+    [accountId]
+  );
+  const existingRow = existingResult[0]?.values[0];
+  if (!existingRow) return null;
+  const existingName = String(existingRow[1]);
+  database.run(
+    `UPDATE bank_accounts SET name = ?, bank_name = ?, account_number = ? WHERE id = ?`,
+    [account.name, account.bankName, account.accountNumber, accountId]
+  );
+  if (existingName !== account.name) {
+    database.run(
+      `UPDATE cashbook_entries SET account_name = ?
+       WHERE payment_type = 'BANK' AND account_name = ?`,
+      [account.name, existingName]
+    );
+  }
+  saveDatabase();
+  return {
+    id: accountId,
+    ...account,
+    createdAt: String(existingRow[4]),
+  };
+}
+
+export async function deleteBankAccount(accountId: number): Promise<boolean> {
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error('Invalid bank account ID.');
+  }
+  const database = await getDb();
+  const accountResult = database.exec(
+    'SELECT name FROM bank_accounts WHERE id = ?',
+    [accountId]
+  );
+  const accountName = accountResult[0]?.values[0]?.[0];
+  if (accountName === undefined) return false;
+  const hasStatementEntries = database.exec(
+    'SELECT id FROM bank_statement_entries WHERE bank_account_id = ? LIMIT 1',
+    [accountId]
+  )[0]?.values.length;
+  const hasCashbookEntries = database.exec(
+    `SELECT id FROM cashbook_entries
+     WHERE payment_type = 'BANK' AND LOWER(TRIM(COALESCE(account_name, category))) = LOWER(TRIM(?))
+     LIMIT 1`,
+    [String(accountName)]
+  )[0]?.values.length;
+  if (hasStatementEntries || hasCashbookEntries) {
+    throw new Error('This bank account has transactions and cannot be deleted.');
+  }
+  database.run('UPDATE bank_terminals SET bank_account_id = NULL WHERE bank_account_id = ?', [accountId]);
+  database.run('DELETE FROM bank_accounts WHERE id = ?', [accountId]);
+  saveDatabase();
+  return true;
+}
+
+function mapTerminalSettlement(row: unknown[]): TerminalSettlement {
+  return {
+    id: Number(row[0]),
+    settlementDate: String(row[1]),
+    terminalId: row[2] === null || row[2] === undefined ? null : Number(row[2]),
+    terminalName: String(row[3] || ''),
+    bankAccountId: row[4] === null || row[4] === undefined ? null : Number(row[4]),
+    bankAccountName: String(row[5] || ''),
+    madaAmount: Number(row[6] || 0),
+    visaAmount: Number(row[7] || 0),
+    mastercardAmount: Number(row[8] || 0),
+    otherAmount: Number(row[9] || 0),
+    grossAmount: Number(row[10] || 0),
+    feeAmount: Number(row[11] || 0),
+    netAmount: Number(row[12] || 0),
+    reference: String(row[13] || ''),
+    notes: String(row[14] || ''),
+    status: String(row[15]) === 'CREDITED' ? 'CREDITED' : 'PENDING',
+    creditedDate: row[16] === null || row[16] === undefined ? null : String(row[16]),
+    cashbookEntryId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
+    statementEntryId: row[18] === null || row[18] === undefined ? null : Number(row[18]),
+    createdAt: String(row[19]),
+  };
+}
+
+export async function listTerminalSettlements(): Promise<TerminalSettlement[]> {
+  const database = await getDb();
+  const result = database.exec(
+    `SELECT id, settlement_date, terminal_id, terminal_name, bank_account_id, bank_account_name,
+            mada_amount, visa_amount, mastercard_amount, other_amount, gross_amount, fee_amount,
+            net_amount, reference, notes, status, credited_date, cashbook_entry_id, statement_entry_id, created_at
+     FROM pos_terminal_settlements
+     ORDER BY settlement_date DESC, id DESC`
+  );
+  return (result[0]?.values || []).map(mapTerminalSettlement);
+}
+
+export async function createTerminalSettlement(
+  input: CreateTerminalSettlementInput
+): Promise<TerminalSettlement> {
+  if (!input || !isValidCashbookDate(input.settlementDate)) {
+    throw new Error('A valid settlement date is required.');
+  }
+  const madaAmount = Math.max(0, Number(Number(input.madaAmount || 0).toFixed(2)));
+  const visaAmount = Math.max(0, Number(Number(input.visaAmount || 0).toFixed(2)));
+  const mastercardAmount = Math.max(0, Number(Number(input.mastercardAmount || 0).toFixed(2)));
+  const otherAmount = Math.max(0, Number(Number(input.otherAmount || 0).toFixed(2)));
+  const grossAmount = Number((madaAmount + visaAmount + mastercardAmount + otherAmount).toFixed(2));
+  if (!Number.isFinite(grossAmount) || grossAmount <= 0) {
+    throw new Error('Total card settlement amount must be greater than zero.');
+  }
+  const feeAmount = Math.max(0, Number(Number(input.feeAmount || 0).toFixed(2)));
+  const netAmount = Number((grossAmount - feeAmount).toFixed(2));
+  if (!Number.isFinite(netAmount) || netAmount <= 0) {
+    throw new Error('Net amount must be greater than zero after bank charge.');
+  }
+
+  const database = await getDb();
+  let terminalName = '';
+  if (input.terminalId !== null && input.terminalId !== undefined) {
+    const tRow = database.exec('SELECT name FROM bank_terminals WHERE id = ?', [Number(input.terminalId)]);
+    if (!tRow[0]?.values.length) throw new Error('Selected POS terminal not found.');
+    terminalName = String(tRow[0].values[0][0] || '');
+  }
+
+  let bankAccountName = '';
+  if (input.bankAccountId !== null && input.bankAccountId !== undefined) {
+    const bRow = database.exec('SELECT name FROM bank_accounts WHERE id = ?', [Number(input.bankAccountId)]);
+    if (!bRow[0]?.values.length) throw new Error('Selected bank account not found.');
+    bankAccountName = String(bRow[0].values[0][0] || '');
+  }
+
+  const createdAt = new Date().toISOString();
+  const reference = String(input.reference || '').trim();
+  const notes = String(input.notes || '').trim();
+
+  database.run(
+    `INSERT INTO pos_terminal_settlements
+       (settlement_date, terminal_id, terminal_name, bank_account_id, bank_account_name,
+        mada_amount, visa_amount, mastercard_amount, other_amount, gross_amount, fee_amount,
+        net_amount, reference, notes, status, credited_date, cashbook_entry_id, statement_entry_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, NULL, NULL, ?)`,
+    [
+      input.settlementDate,
+      input.terminalId ?? null,
+      terminalName,
+      input.bankAccountId ?? null,
+      bankAccountName,
+      madaAmount,
+      visaAmount,
+      mastercardAmount,
+      otherAmount,
+      grossAmount,
+      feeAmount,
+      netAmount,
+      reference,
+      notes,
+      createdAt,
+    ]
+  );
+  const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  saveDatabase();
+
+  if (input.creditImmediately) {
+    if (!input.bankAccountId) {
+      throw new Error('Select a Bank Account to credit immediately.');
+    }
+    const credited = await creditTerminalSettlement(id, {
+      bankAccountId: input.bankAccountId,
+      creditedDate: input.creditedDate && isValidCashbookDate(input.creditedDate)
+        ? input.creditedDate
+        : input.settlementDate,
+    });
+    if (credited) return credited;
+  }
+
+  const row = database.exec(
+    `SELECT id, settlement_date, terminal_id, terminal_name, bank_account_id, bank_account_name,
+            mada_amount, visa_amount, mastercard_amount, other_amount, gross_amount, fee_amount,
+            net_amount, reference, notes, status, credited_date, cashbook_entry_id, statement_entry_id, created_at
+     FROM pos_terminal_settlements WHERE id = ?`,
+    [id]
+  );
+  return mapTerminalSettlement(row[0].values[0]);
+}
+
+export async function creditTerminalSettlement(
+  settlementId: number,
+  options: { bankAccountId?: number; creditedDate?: string; feeAmount?: number; customAmount?: number }
+): Promise<TerminalSettlement | null> {
+  if (!Number.isInteger(settlementId) || settlementId <= 0) {
+    throw new Error('Invalid settlement ID.');
+  }
+  const database = await getDb();
+  const existing = database.exec(
+    `SELECT id, settlement_date, terminal_id, terminal_name, bank_account_id, bank_account_name,
+            mada_amount, visa_amount, mastercard_amount, other_amount, gross_amount, fee_amount,
+            net_amount, reference, notes, status, credited_date, cashbook_entry_id, statement_entry_id, created_at
+     FROM pos_terminal_settlements WHERE id = ?`,
+    [settlementId]
+  );
+  const row = existing[0]?.values[0];
+  if (!row) return null;
+  const current = mapTerminalSettlement(row);
+  if (current.status === 'CREDITED') {
+    throw new Error('This terminal settlement is already credited to bank.');
+  }
+
+  const targetBankAccountId = Number(options.bankAccountId || current.bankAccountId || 0);
+  if (!Number.isInteger(targetBankAccountId) || targetBankAccountId <= 0) {
+    throw new Error('Please select a target Bank Account before crediting.');
+  }
+  const bRow = database.exec('SELECT name FROM bank_accounts WHERE id = ?', [targetBankAccountId]);
+  if (!bRow[0]?.values.length) throw new Error('Target bank account not found.');
+  const bankAccountName = String(bRow[0].values[0][0]);
+
+  const creditedDate =
+    options.creditedDate && isValidCashbookDate(options.creditedDate)
+      ? options.creditedDate
+      : current.settlementDate;
+  const finalFeeAmount =
+    options.feeAmount !== undefined && Number.isFinite(Number(options.feeAmount))
+      ? Math.max(0, Number(Number(options.feeAmount).toFixed(2)))
+      : current.feeAmount;
+  const slipGross = Number(
+    (current.madaAmount + current.visaAmount + current.mastercardAmount + current.otherAmount).toFixed(2)
+  );
+  const finalGrossAmount =
+    options.customAmount !== undefined &&
+    Number.isFinite(Number(options.customAmount)) &&
+    Number(options.customAmount) > 0
+      ? Number(Number(options.customAmount).toFixed(2))
+      : slipGross;
+  const finalNetAmount = Number((finalGrossAmount - finalFeeAmount).toFixed(2));
+  if (!Number.isFinite(finalNetAmount) || finalNetAmount <= 0) {
+    throw new Error('Net amount must be greater than zero after bank charge.');
+  }
+  const createdAt = new Date().toISOString();
+  const descParts = [
+    'POS Terminal Settlement',
+    current.terminalName ? `(${current.terminalName})` : '',
+    `Mada:${current.madaAmount.toFixed(2)} Visa:${current.visaAmount.toFixed(2)} MC:${current.mastercardAmount.toFixed(2)} Other:${current.otherAmount.toFixed(2)}`,
+  ].filter(Boolean);
+  const description = descParts.join(' · ');
+
+  // 1. Credit (IN) the entered card Amount to Cashbook & Bank Statement
+  database.run(
+    `INSERT INTO cashbook_entries
+       (entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at)
+     VALUES (?, 'IN', 'POS Terminal Settlement', 'BANK', ?, ?, ?, ?, 'Terminal Settlement', ?)`,
+    [creditedDate, bankAccountName, description, finalGrossAmount, current.reference, createdAt]
+  );
+  const cashbookEntryId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+
+  database.run(
+    `INSERT INTO bank_statement_entries
+       (bank_account_id, transaction_date, direction, amount, description, reference, matched_cashbook_entry_id, created_at)
+     VALUES (?, ?, 'IN', ?, ?, ?, ?, ?)`,
+    [
+      targetBankAccountId,
+      creditedDate,
+      finalGrossAmount,
+      description,
+      current.reference,
+      cashbookEntryId,
+      createdAt,
+    ]
+  );
+  const statementEntryId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+
+  // 2. Debit (OUT) the Bank Charge from Cashbook & Bank Statement
+  if (finalFeeAmount > 0) {
+    const feeDesc = `Bank Charge · ${current.terminalName || 'POS Terminal Settlement'}`;
+    database.run(
+      `INSERT INTO cashbook_entries
+         (entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at)
+       VALUES (?, 'OUT', 'Bank Charges', ?, 'Bank Charges', ?, ?, ?, 'Terminal Settlement', ?)`,
+      [creditedDate, bankAccountName, feeDesc, finalFeeAmount, current.reference, createdAt]
+    );
+    const feeCashbookId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+
+    database.run(
+      `INSERT INTO bank_statement_entries
+         (bank_account_id, transaction_date, direction, amount, description, reference, matched_cashbook_entry_id, created_at)
+       VALUES (?, ?, 'OUT', ?, ?, ?, ?, ?)`,
+      [
+        targetBankAccountId,
+        creditedDate,
+        finalFeeAmount,
+        feeDesc,
+        current.reference,
+        feeCashbookId,
+        createdAt,
+      ]
+    );
+  }
+
+  database.run(
+    `UPDATE pos_terminal_settlements
+     SET bank_account_id = ?, bank_account_name = ?, gross_amount = ?, fee_amount = ?, net_amount = ?, status = 'CREDITED',
+         credited_date = ?, cashbook_entry_id = ?, statement_entry_id = ?
+     WHERE id = ?`,
+    [
+      targetBankAccountId,
+      bankAccountName,
+      finalGrossAmount,
+      finalFeeAmount,
+      finalNetAmount,
+      creditedDate,
+      cashbookEntryId,
+      statementEntryId,
+      settlementId,
+    ]
+  );
+  saveDatabase();
+
+  const updated = database.exec(
+    `SELECT id, settlement_date, terminal_id, terminal_name, bank_account_id, bank_account_name,
+            mada_amount, visa_amount, mastercard_amount, other_amount, gross_amount, fee_amount,
+            net_amount, reference, notes, status, credited_date, cashbook_entry_id, statement_entry_id, created_at
+     FROM pos_terminal_settlements WHERE id = ?`,
+    [settlementId]
+  );
+  return mapTerminalSettlement(updated[0].values[0]);
+}
+
+export async function createCustomTerminalCredit(input: {
+  bankAccountId: number;
+  creditedDate: string;
+  amount: number;
+  feeAmount?: number;
+  terminalId?: number | null;
+  reference?: string;
+  notes?: string;
+}): Promise<TerminalSettlement> {
+  const amount = Number(Number(input.amount || 0).toFixed(2));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Credited amount must be greater than zero.');
+  }
+  const feeAmount = Math.max(0, Number(Number(input.feeAmount || 0).toFixed(2)));
+  if (amount - feeAmount <= 0) {
+    throw new Error('Net amount must be greater than zero after bank charge.');
+  }
+  const created = await createTerminalSettlement({
+    settlementDate: input.creditedDate,
+    terminalId: input.terminalId ?? null,
+    bankAccountId: input.bankAccountId,
+    madaAmount: amount,
+    visaAmount: 0,
+    mastercardAmount: 0,
+    otherAmount: 0,
+    feeAmount,
+    reference: input.reference || '',
+    notes: input.notes || 'Custom terminal transaction',
+    creditImmediately: true,
+    creditedDate: input.creditedDate,
+  });
+  return created;
+}
+
+export async function deleteTerminalSettlement(settlementId: number): Promise<boolean> {
+  if (!Number.isInteger(settlementId) || settlementId <= 0) {
+    throw new Error('Invalid settlement ID.');
+  }
+  const database = await getDb();
+  const existing = database.exec(
+    'SELECT cashbook_entry_id, statement_entry_id FROM pos_terminal_settlements WHERE id = ?',
+    [settlementId]
+  );
+  const row = existing[0]?.values[0];
+  if (!row) return false;
+  const cashbookId = row[0] === null || row[0] === undefined ? null : Number(row[0]);
+  const statementId = row[1] === null || row[1] === undefined ? null : Number(row[1]);
+  const batchCreatedAt = cashbookId
+    ? String(
+        database.exec('SELECT created_at FROM cashbook_entries WHERE id = ?', [cashbookId])[0]
+          ?.values[0]?.[0] || ''
+      )
+    : '';
+  if (statementId) {
+    database.run('DELETE FROM bank_statement_entries WHERE id = ?', [statementId]);
+  }
+  if (batchCreatedAt) {
+    database.run(
+      `DELETE FROM bank_statement_entries
+       WHERE matched_cashbook_entry_id IN (
+         SELECT id FROM cashbook_entries WHERE created_at = ? AND created_by = 'Terminal Settlement'
+       )`,
+      [batchCreatedAt]
+    );
+    database.run(
+      `DELETE FROM cashbook_entries WHERE created_at = ? AND created_by = 'Terminal Settlement'`,
+      [batchCreatedAt]
+    );
+  }
+  if (cashbookId) {
+    database.run('DELETE FROM bank_statement_entries WHERE matched_cashbook_entry_id = ?', [cashbookId]);
+    database.run('DELETE FROM cashbook_entries WHERE id = ?', [cashbookId]);
+  }
+  database.run('DELETE FROM pos_terminal_settlements WHERE id = ?', [settlementId]);
+  saveDatabase();
+  return true;
+}
+
+const DEFAULT_CHART_ACCOUNTS: Array<{
+  code: string;
+  name: string;
+  nameAr: string;
+  accountType: ChartAccountType;
+  subType: string;
+  normalBalance: 'DEBIT' | 'CREDIT';
+  description: string;
+  isSystem: number;
+}> = [
+  { code: '1010', name: 'Cash in Hand', nameAr: 'النقد في الصندوق', accountType: 'ASSET', subType: 'Cash & Bank', normalBalance: 'DEBIT', description: 'Physical cash drawer and petty cash', isSystem: 1 },
+  { code: '1020', name: 'Bank Accounts', nameAr: 'الحسابات البنكية', accountType: 'ASSET', subType: 'Cash & Bank', normalBalance: 'DEBIT', description: 'Connected business bank accounts', isSystem: 1 },
+  { code: '1100', name: 'Accounts Receivable', nameAr: 'ذمم العملاء المدينة', accountType: 'ASSET', subType: 'Current Asset', normalBalance: 'DEBIT', description: 'Amounts owed by credit customers', isSystem: 1 },
+  { code: '1200', name: 'Inventory', nameAr: 'المخزون', accountType: 'ASSET', subType: 'Current Asset', normalBalance: 'DEBIT', description: 'Stock on hand valued at cost', isSystem: 1 },
+  { code: '2010', name: 'Accounts Payable', nameAr: 'ذمم الموردين الدائنة', accountType: 'LIABILITY', subType: 'Current Liability', normalBalance: 'CREDIT', description: 'Amounts owed to suppliers/vendors', isSystem: 1 },
+  { code: '2100', name: 'VAT / Tax Payable', nameAr: 'ضريبة القيمة المضافة المستحقة', accountType: 'LIABILITY', subType: 'Current Liability', normalBalance: 'CREDIT', description: 'Output VAT less input VAT', isSystem: 1 },
+  { code: '3010', name: 'Owner Capital', nameAr: 'رأس المال', accountType: 'EQUITY', subType: 'Equity', normalBalance: 'CREDIT', description: 'Owner equity and opening capital', isSystem: 1 },
+  { code: '3020', name: 'Retained Earnings', nameAr: 'الأرباح المبقاة', accountType: 'EQUITY', subType: 'Equity', normalBalance: 'CREDIT', description: 'Accumulated net profit/loss', isSystem: 1 },
+  { code: '4010', name: 'Sales Revenue', nameAr: 'إيرادات المبيعات', accountType: 'INCOME', subType: 'Operating Revenue', normalBalance: 'CREDIT', description: 'POS and invoice sales revenue', isSystem: 1 },
+  { code: '4020', name: 'Sales Returns', nameAr: 'مرتجعات المبيعات', accountType: 'INCOME', subType: 'Contra Revenue', normalBalance: 'DEBIT', description: 'Customer sales returns and credit notes', isSystem: 1 },
+  { code: '5010', name: 'Cost of Goods Sold', nameAr: 'تكلفة البضاعة المباعة', accountType: 'EXPENSE', subType: 'Direct Cost', normalBalance: 'DEBIT', description: 'Direct cost of inventory sold / purchases', isSystem: 1 },
+  { code: '6010', name: 'Rent & Utilities', nameAr: 'الإيجار والمرافق', accountType: 'EXPENSE', subType: 'Operating Expense', normalBalance: 'DEBIT', description: 'Store rent, electricity, water, internet', isSystem: 0 },
+  { code: '6020', name: 'Salaries & Wages', nameAr: 'الرواتب والأجور', accountType: 'EXPENSE', subType: 'Operating Expense', normalBalance: 'DEBIT', description: 'Staff payroll and allowances', isSystem: 0 },
+  { code: '6030', name: 'Bank Charges', nameAr: 'رسوم بنكية', accountType: 'EXPENSE', subType: 'Financial Expense', normalBalance: 'DEBIT', description: 'Bank fees, POS terminal charges, transfer fees', isSystem: 0 },
+  { code: '6040', name: 'General & Admin Expenses', nameAr: 'مصاريف إدارية وعمومية', accountType: 'EXPENSE', subType: 'Operating Expense', normalBalance: 'DEBIT', description: 'Office supplies, maintenance, miscellaneous', isSystem: 0 },
+];
+
+function mapChartAccount(row: unknown[]): ChartAccount {
+  return {
+    id: Number(row[0]),
+    code: String(row[1]),
+    name: String(row[2]),
+    nameAr: String(row[3] || ''),
+    accountType: String(row[4]) as ChartAccountType,
+    subType: String(row[5] || ''),
+    parentId: row[6] === null || row[6] === undefined ? null : Number(row[6]),
+    normalBalance: String(row[7]) === 'CREDIT' ? 'CREDIT' : 'DEBIT',
+    description: String(row[8] || ''),
+    isSystem: Number(row[9]) === 1,
+    isActive: Number(row[10]) !== 0,
+    createdAt: String(row[11]),
+  };
+}
+
+function validateChartAccountInput(input: CreateChartAccountInput): CreateChartAccountInput {
+  const code = String(input?.code || '').trim();
+  const name = String(input?.name || '').trim();
+  if (!code) throw new Error('Account code is required.');
+  if (!name) throw new Error('Account name is required.');
+  const validTypes: ChartAccountType[] = ['ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE'];
+  if (!validTypes.includes(input.accountType)) {
+    throw new Error('Invalid account type.');
+  }
+  const normalBalance =
+    input.normalBalance === 'CREDIT' || input.normalBalance === 'DEBIT'
+      ? input.normalBalance
+      : input.accountType === 'ASSET' || input.accountType === 'EXPENSE'
+        ? 'DEBIT'
+        : 'CREDIT';
+  return {
+    code,
+    name,
+    nameAr: String(input.nameAr || '').trim(),
+    accountType: input.accountType,
+    subType: String(input.subType || '').trim(),
+    parentId:
+      input.parentId !== null && input.parentId !== undefined && Number(input.parentId) > 0
+        ? Number(input.parentId)
+        : null,
+    normalBalance,
+    description: String(input.description || '').trim(),
+    isActive: input.isActive !== false,
+  };
+}
+
+function seedDefaultChartAccountsIfEmpty(database: Awaited<ReturnType<typeof getDb>>): void {
+  const countRow = database.exec('SELECT COUNT(*) FROM chart_of_accounts');
+  const count = Number(countRow[0]?.values[0]?.[0] || 0);
+  if (count > 0) return;
+  const createdAt = new Date().toISOString();
+  for (const item of DEFAULT_CHART_ACCOUNTS) {
+    database.run(
+      `INSERT INTO chart_of_accounts
+         (code, name, name_ar, account_type, sub_type, parent_id, normal_balance, description, is_system, is_active, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, ?)`,
+      [
+        item.code,
+        item.name,
+        item.nameAr,
+        item.accountType,
+        item.subType,
+        item.normalBalance,
+        item.description,
+        item.isSystem,
+        createdAt,
+      ]
+    );
+  }
+  saveDatabase();
+}
+
+export async function listChartAccounts(): Promise<ChartAccount[]> {
+  const database = await getDb();
+  seedDefaultChartAccountsIfEmpty(database);
+  const result = database.exec(
+    `SELECT id, code, name, name_ar, account_type, sub_type, parent_id, normal_balance,
+            description, is_system, is_active, created_at
+     FROM chart_of_accounts
+     ORDER BY code COLLATE NOCASE, id`
+  );
+  return (result[0]?.values || []).map(mapChartAccount);
+}
+
+export async function createChartAccount(input: CreateChartAccountInput): Promise<ChartAccount> {
+  const data = validateChartAccountInput(input);
+  const database = await getDb();
+  seedDefaultChartAccountsIfEmpty(database);
+  const dupCode = database.exec('SELECT id FROM chart_of_accounts WHERE code = ?', [data.code]);
+  if (dupCode[0]?.values.length) {
+    throw new Error(`Account code "${data.code}" already exists.`);
+  }
+  if (data.parentId !== null) {
+    const parent = database.exec('SELECT id FROM chart_of_accounts WHERE id = ?', [data.parentId]);
+    if (!parent[0]?.values.length) throw new Error('Parent account not found.');
+  }
+  const createdAt = new Date().toISOString();
+  database.run(
+    `INSERT INTO chart_of_accounts
+       (code, name, name_ar, account_type, sub_type, parent_id, normal_balance, description, is_system, is_active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+    [
+      data.code,
+      data.name,
+      data.nameAr,
+      data.accountType,
+      data.subType,
+      data.parentId,
+      data.normalBalance,
+      data.description,
+      data.isActive ? 1 : 0,
+      createdAt,
+    ]
+  );
+  const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  saveDatabase();
+  return {
+    id,
+    ...data,
+    isSystem: false,
+    createdAt,
+  };
+}
+
+export async function updateChartAccount(
+  accountId: number,
+  input: CreateChartAccountInput
+): Promise<ChartAccount | null> {
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error('Invalid chart account ID.');
+  }
+  const data = validateChartAccountInput(input);
+  const database = await getDb();
+  const existing = database.exec(
+    'SELECT id, is_system, created_at FROM chart_of_accounts WHERE id = ?',
+    [accountId]
+  );
+  const row = existing[0]?.values[0];
+  if (!row) return null;
+  const dupCode = database.exec(
+    'SELECT id FROM chart_of_accounts WHERE code = ? AND id != ?',
+    [data.code, accountId]
+  );
+  if (dupCode[0]?.values.length) {
+    throw new Error(`Account code "${data.code}" already exists.`);
+  }
+  if (data.parentId !== null) {
+    if (data.parentId === accountId) {
+      throw new Error('An account cannot be its own parent.');
+    }
+    const parent = database.exec('SELECT id FROM chart_of_accounts WHERE id = ?', [data.parentId]);
+    if (!parent[0]?.values.length) throw new Error('Parent account not found.');
+  }
+  database.run(
+    `UPDATE chart_of_accounts
+     SET code = ?, name = ?, name_ar = ?, account_type = ?, sub_type = ?,
+         parent_id = ?, normal_balance = ?, description = ?, is_active = ?
+     WHERE id = ?`,
+    [
+      data.code,
+      data.name,
+      data.nameAr,
+      data.accountType,
+      data.subType,
+      data.parentId,
+      data.normalBalance,
+      data.description,
+      data.isActive ? 1 : 0,
+      accountId,
+    ]
+  );
+  saveDatabase();
+  return {
+    id: accountId,
+    ...data,
+    isSystem: Number(row[1]) === 1,
+    createdAt: String(row[2]),
+  };
+}
+
+export async function deleteChartAccount(accountId: number): Promise<boolean> {
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error('Invalid chart account ID.');
+  }
+  const database = await getDb();
+  const existing = database.exec(
+    'SELECT id, is_system FROM chart_of_accounts WHERE id = ?',
+    [accountId]
+  );
+  const row = existing[0]?.values[0];
+  if (!row) return false;
+  if (Number(row[1]) === 1) {
+    throw new Error('System default accounts cannot be deleted. You can deactivate or rename them instead.');
+  }
+  database.run('UPDATE chart_of_accounts SET parent_id = NULL WHERE parent_id = ?', [accountId]);
+  database.run('DELETE FROM chart_of_accounts WHERE id = ?', [accountId]);
+  saveDatabase();
+  return true;
+}
+
+export async function listLedgerOpeningBalances(): Promise<LedgerOpeningBalance[]> {
+  const database = await getDb();
+  const result = database.exec(
+    `SELECT account_key, entry_date, amount
+     FROM ledger_opening_balances
+     ORDER BY account_key`
+  );
+  return (result[0]?.values || []).map((row) => ({
+    accountKey: String(row[0]),
+    entryDate: String(row[1]),
+    amount: Number(row[2]),
+  }));
+}
+
+export async function setLedgerOpeningBalance(
+  openingBalance: LedgerOpeningBalance
+): Promise<LedgerOpeningBalance> {
+  if (
+    !openingBalance ||
+    typeof openingBalance.accountKey !== 'string'
+  ) {
+    throw new Error('A valid ledger account is required.');
+  }
+  if (!isValidCashbookDate(openingBalance.entryDate)) {
+    throw new Error('A valid opening balance date is required.');
+  }
+  if (!Number.isFinite(openingBalance.amount) || openingBalance.amount < 0) {
+    throw new Error('Opening balance cannot be negative.');
+  }
+
+  const database = await getDb();
+  const accountKey = openingBalance.accountKey.trim().toUpperCase();
+  const bankMatch = /^BANK:([1-9]\d*)$/.exec(accountKey);
+  const customerMatch = /^CUSTOMER:([1-9]\d*)$/.exec(accountKey);
+  const vendorMatch = /^VENDOR:([1-9]\d*)$/.exec(accountKey);
+  if (accountKey !== 'CASH' && accountKey !== 'BANK' && !bankMatch && !customerMatch && !vendorMatch) {
+    throw new Error('A valid ledger account is required.');
+  }
+  if (bankMatch || customerMatch || vendorMatch) {
+    const table = bankMatch ? 'bank_accounts' : customerMatch ? 'customers' : 'vendors';
+    const id = Number((bankMatch || customerMatch || vendorMatch)?.[1]);
+    const account = database.exec(`SELECT id FROM ${table} WHERE id = ?`, [id]);
+    if (!account[0]?.values.length) throw new Error('Ledger account not found.');
+  }
+  const amount = Number(openingBalance.amount.toFixed(2));
+  database.run(
+    `INSERT INTO ledger_opening_balances (account_key, entry_date, amount)
+     VALUES (?, ?, ?)
+     ON CONFLICT(account_key) DO UPDATE
+       SET entry_date = excluded.entry_date, amount = excluded.amount`,
+    [accountKey, openingBalance.entryDate, amount]
+  );
+  saveDatabase();
+  return {
+    accountKey,
+    entryDate: openingBalance.entryDate,
+    amount,
+  };
+}
+
+function mapBankTerminal(row: unknown[]): BankTerminal {
+  return {
+    id: Number(row[0]),
+    name: String(row[1]),
+    terminalId: String(row[2]),
+    bankName: String(row[3] || ''),
+    bankAccountId: row[4] === null ? null : Number(row[4]),
+    status: String(row[5]) === 'inactive' ? 'inactive' : 'active',
+    createdAt: String(row[6]),
+  };
+}
+
+function validateBankTerminalInput(input: CreateBankTerminalInput): CreateBankTerminalInput {
+  if (!input || typeof input.name !== 'string' || !input.name.trim()) {
+    throw new Error('A bank terminal name is required.');
+  }
+  if (!input || typeof input.terminalId !== 'string' || !input.terminalId.trim()) {
+    throw new Error('A bank terminal ID is required.');
+  }
+  if (typeof input.bankName !== 'string') {
+    throw new Error('Bank name must be text.');
+  }
+  if (
+    input.bankAccountId !== null &&
+    (!Number.isInteger(input.bankAccountId) || input.bankAccountId <= 0)
+  ) {
+    throw new Error('Invalid linked bank account.');
+  }
+  if (input.status !== 'active' && input.status !== 'inactive') {
+    throw new Error('Invalid bank terminal status.');
+  }
+  return {
+    name: input.name.trim(),
+    terminalId: input.terminalId.trim(),
+    bankName: input.bankName.trim(),
+    bankAccountId: input.bankAccountId,
+    status: input.status,
+  };
+}
+
+export async function listBankTerminals(): Promise<BankTerminal[]> {
+  const database = await getDb();
+  const result = database.exec(
+    `SELECT id, name, terminal_id, bank_name, bank_account_id, status, created_at
+     FROM bank_terminals ORDER BY name COLLATE NOCASE, id`
+  );
+  return (result[0]?.values || []).map(mapBankTerminal);
+}
+
+export async function createBankTerminal(input: CreateBankTerminalInput): Promise<BankTerminal> {
+  const terminal = validateBankTerminalInput(input);
+  const database = await getDb();
+  if (terminal.bankAccountId !== null) {
+    const account = database.exec('SELECT id FROM bank_accounts WHERE id = ?', [terminal.bankAccountId]);
+    if (!account[0]?.values.length) throw new Error('Linked bank account not found.');
+  }
+  const createdAt = new Date().toISOString();
+  database.run(
+    `INSERT INTO bank_terminals
+       (name, terminal_id, bank_name, bank_account_id, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [terminal.name, terminal.terminalId, terminal.bankName, terminal.bankAccountId, terminal.status, createdAt]
+  );
+  const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  saveDatabase();
+  return { id, ...terminal, createdAt };
+}
+
+export async function updateBankTerminal(
+  terminalId: number,
+  input: CreateBankTerminalInput
+): Promise<BankTerminal | null> {
+  if (!Number.isInteger(terminalId) || terminalId <= 0) {
+    throw new Error('Invalid bank terminal ID.');
+  }
+  const terminal = validateBankTerminalInput(input);
+  const database = await getDb();
+  const existing = database.exec(
+    'SELECT created_at FROM bank_terminals WHERE id = ?',
+    [terminalId]
+  )[0]?.values[0];
+  if (!existing) return null;
+  if (terminal.bankAccountId !== null) {
+    const account = database.exec('SELECT id FROM bank_accounts WHERE id = ?', [terminal.bankAccountId]);
+    if (!account[0]?.values.length) throw new Error('Linked bank account not found.');
+  }
+  database.run(
+    `UPDATE bank_terminals
+     SET name = ?, terminal_id = ?, bank_name = ?, bank_account_id = ?, status = ?
+     WHERE id = ?`,
+    [terminal.name, terminal.terminalId, terminal.bankName, terminal.bankAccountId, terminal.status, terminalId]
+  );
+  saveDatabase();
+  return { id: terminalId, ...terminal, createdAt: String(existing[0]) };
+}
+
+export async function deleteBankTerminal(terminalId: number): Promise<boolean> {
+  if (!Number.isInteger(terminalId) || terminalId <= 0) {
+    throw new Error('Invalid bank terminal ID.');
+  }
+  const database = await getDb();
+  const existing = database.exec('SELECT id FROM bank_terminals WHERE id = ?', [terminalId]);
+  if (!existing[0]?.values.length) return false;
+  database.run('DELETE FROM bank_terminals WHERE id = ?', [terminalId]);
+  saveDatabase();
+  return true;
+}
+
+function mapBankStatementEntry(row: unknown[]): BankStatementEntry {
+  return {
+    id: Number(row[0]),
+    bankAccountId: Number(row[1]),
+    transactionDate: String(row[2]),
+    direction: String(row[3]) as 'IN' | 'OUT',
+    amount: Number(row[4]),
+    description: String(row[5] || ''),
+    reference: String(row[6] || ''),
+    matchedCashbookEntryId: row[7] === null ? null : Number(row[7]),
+    createdAt: String(row[8]),
+  };
+}
+
+function validateBankStatementEntryInput(
+  input: CreateBankStatementEntryInput
+): CreateBankStatementEntryInput {
+  if (!input || !Number.isInteger(input.bankAccountId) || input.bankAccountId <= 0) {
+    throw new Error('A valid bank account is required.');
+  }
+  if (!isValidCashbookDate(input.transactionDate)) {
+    throw new Error('A valid statement transaction date is required.');
+  }
+  if (input.direction !== 'IN' && input.direction !== 'OUT') {
+    throw new Error('Statement direction must be IN or OUT.');
+  }
+  if (!Number.isFinite(input.amount) || input.amount <= 0) {
+    throw new Error('Statement amount must be greater than zero.');
+  }
+  if (typeof input.description !== 'string' || typeof input.reference !== 'string') {
+    throw new Error('Statement description and reference must be text.');
+  }
+  return {
+    ...input,
+    amount: Number(input.amount.toFixed(2)),
+    description: input.description.trim(),
+    reference: input.reference.trim(),
+  };
+}
+
+export async function listBankStatementEntries(
+  bankAccountId?: number
+): Promise<BankStatementEntry[]> {
+  const database = await getDb();
+  if (bankAccountId !== undefined) {
+    if (!Number.isInteger(bankAccountId) || bankAccountId <= 0) {
+      throw new Error('Invalid bank account ID.');
+    }
+    const result = database.exec(
+      `SELECT id, bank_account_id, transaction_date, direction, amount, description,
+              reference, matched_cashbook_entry_id, created_at
+       FROM bank_statement_entries WHERE bank_account_id = ?
+       ORDER BY transaction_date DESC, id DESC`,
+      [bankAccountId]
+    );
+    return (result[0]?.values || []).map(mapBankStatementEntry);
+  }
+  const result = database.exec(
+    `SELECT id, bank_account_id, transaction_date, direction, amount, description,
+            reference, matched_cashbook_entry_id, created_at
+     FROM bank_statement_entries ORDER BY transaction_date DESC, id DESC`
+  );
+  return (result[0]?.values || []).map(mapBankStatementEntry);
+}
+
+export async function createBankStatementEntry(
+  input: CreateBankStatementEntryInput
+): Promise<BankStatementEntry> {
+  const entry = validateBankStatementEntryInput(input);
+  const database = await getDb();
+  const account = database.exec('SELECT id FROM bank_accounts WHERE id = ?', [entry.bankAccountId]);
+  if (!account[0]?.values.length) throw new Error('Bank account not found.');
+  const createdAt = new Date().toISOString();
+  database.run(
+    `INSERT INTO bank_statement_entries
+       (bank_account_id, transaction_date, direction, amount, description, reference, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      entry.bankAccountId,
+      entry.transactionDate,
+      entry.direction,
+      entry.amount,
+      entry.description,
+      entry.reference,
+      createdAt,
+    ]
+  );
+  const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  saveDatabase();
+  return { id, ...entry, matchedCashbookEntryId: null, createdAt };
+}
+
+export async function deleteBankStatementEntry(statementEntryId: number): Promise<boolean> {
+  if (!Number.isInteger(statementEntryId) || statementEntryId <= 0) {
+    throw new Error('Invalid statement entry ID.');
+  }
+  const database = await getDb();
+  const result = database.exec(
+    'SELECT matched_cashbook_entry_id, created_at FROM bank_statement_entries WHERE id = ?',
+    [statementEntryId]
+  );
+  const row = result[0]?.values[0];
+  if (!row) return false;
+  const matchedCashbookId = row[0] === null || row[0] === undefined ? null : Number(row[0]);
+  const stmtCreatedAt = String(row[1] || '');
+
+  // Check if this statement entry belongs to a Terminal Settlement (either main credit or sibling Bank Charge)
+  let settlementRow = database.exec(
+    'SELECT id, cashbook_entry_id, statement_entry_id FROM pos_terminal_settlements WHERE statement_entry_id = ?',
+    [statementEntryId]
+  )[0]?.values[0];
+  if (!settlementRow && matchedCashbookId) {
+    const cbInfo = database.exec(
+      'SELECT created_by, created_at FROM cashbook_entries WHERE id = ?',
+      [matchedCashbookId]
+    )[0]?.values[0];
+    if (cbInfo && String(cbInfo[0] || '') === 'Terminal Settlement') {
+      const batchTs = String(cbInfo[1] || stmtCreatedAt);
+      settlementRow = database.exec(
+        `SELECT p.id, p.cashbook_entry_id, p.statement_entry_id
+         FROM pos_terminal_settlements p
+         JOIN cashbook_entries c ON c.id = p.cashbook_entry_id
+         WHERE c.created_at = ? AND c.created_by = 'Terminal Settlement'`,
+        [batchTs]
+      )[0]?.values[0];
+    }
+  }
+
+  if (settlementRow) {
+    const settlementId = Number(settlementRow[0]);
+    const mainCashbookId = settlementRow[1] ? Number(settlementRow[1]) : null;
+    const mainStatementId = settlementRow[2] ? Number(settlementRow[2]) : null;
+    const batchCreatedAt =
+      (mainCashbookId
+        ? String(
+            database.exec('SELECT created_at FROM cashbook_entries WHERE id = ?', [mainCashbookId])[0]
+              ?.values[0]?.[0] || stmtCreatedAt
+          )
+        : stmtCreatedAt) || '';
+
+    // Revert terminal slip back to PENDING so it remains pending in POS Terminals
+    database.run(
+      `UPDATE pos_terminal_settlements
+       SET status = 'PENDING', credited_date = NULL, cashbook_entry_id = NULL, statement_entry_id = NULL
+       WHERE id = ?`,
+      [settlementId]
+    );
+    if (mainStatementId) {
+      database.run('DELETE FROM bank_statement_entries WHERE id = ?', [mainStatementId]);
+    }
+    if (batchCreatedAt) {
+      database.run(
+        `DELETE FROM bank_statement_entries
+         WHERE matched_cashbook_entry_id IN (
+           SELECT id FROM cashbook_entries WHERE created_at = ? AND created_by = 'Terminal Settlement'
+         )`,
+        [batchCreatedAt]
+      );
+      database.run(
+        `DELETE FROM cashbook_entries WHERE created_at = ? AND created_by = 'Terminal Settlement'`,
+        [batchCreatedAt]
+      );
+    }
+  } else if (matchedCashbookId) {
+    database.run(
+      'UPDATE bank_statement_entries SET matched_cashbook_entry_id = NULL WHERE matched_cashbook_entry_id = ?',
+      [matchedCashbookId]
+    );
+    database.run('DELETE FROM cashbook_entries WHERE id = ?', [matchedCashbookId]);
+  }
+
+  database.run('DELETE FROM bank_statement_entries WHERE id = ?', [statementEntryId]);
+  saveDatabase();
+  return true;
+}
+
+export async function matchBankStatementEntry(
+  statementEntryId: number,
+  cashbookEntryId: number
+): Promise<BankStatementEntry | null> {
+  if (!Number.isInteger(statementEntryId) || statementEntryId <= 0) {
+    throw new Error('Invalid statement entry ID.');
+  }
+  if (!Number.isInteger(cashbookEntryId) || cashbookEntryId <= 0) {
+    throw new Error('Invalid cashbook entry ID.');
+  }
+  const database = await getDb();
+  const statementResult = database.exec(
+    `SELECT bank_account_id, transaction_date, direction, amount, matched_cashbook_entry_id
+     FROM bank_statement_entries WHERE id = ?`,
+    [statementEntryId]
+  );
+  const statement = statementResult[0]?.values[0];
+  if (!statement) return null;
+  if (statement[4] !== null) throw new Error('This statement entry is already reconciled.');
+  const accountResult = database.exec(
+    'SELECT name FROM bank_accounts WHERE id = ?',
+    [Number(statement[0])]
+  );
+  const accountName = accountResult[0]?.values[0]?.[0];
+  if (accountName === undefined) throw new Error('Bank account not found.');
+  const allBankAccounts = database.exec('SELECT name FROM bank_accounts');
+  const bankAccountNames = (allBankAccounts[0]?.values || []).map((row) => String(row[0] || ''));
+  const cashbookResult = database.exec(
+    `SELECT id, entry_date, direction, category, payment_type, account_name, amount
+     FROM cashbook_entries WHERE id = ?`,
+    [cashbookEntryId]
+  );
+  const cashbook = cashbookResult[0]?.values[0];
+  if (!cashbook) throw new Error('Cashbook entry not found.');
+  const accountEntryName = String(cashbook[5] || cashbook[3]).trim().toLocaleLowerCase();
+  const activeAccountNorm = String(accountName).trim().toLocaleLowerCase();
+  const belongsToOtherBankAccount = bankAccountNames.some(
+    (name) => name.trim().toLocaleLowerCase() === accountEntryName && accountEntryName !== activeAccountNorm
+  );
+  const impact = getCashbookAccountImpacts(
+    {
+      direction: String(cashbook[2]) as 'IN' | 'OUT',
+      category: String(cashbook[3]),
+      paymentType: cashbook[4] ? String(cashbook[4]) as 'CASH' | 'BANK' : undefined,
+      accountName: cashbook[5] ? String(cashbook[5]) : undefined,
+      amount: Number(cashbook[6]),
+    },
+    bankAccountNames
+  ).BANK;
+  const transactionDirection = impact > 0 ? 'IN' : 'OUT';
+  if (
+    belongsToOtherBankAccount ||
+    impact === 0 ||
+    transactionDirection !== String(statement[2]) ||
+    Math.round(Math.abs(impact) * 100) !== Math.round(Number(statement[3]) * 100)
+  ) {
+    throw new Error('The selected cashbook transaction does not match this statement row.');
+  }
+  const alreadyMatched = database.exec(
+    'SELECT id FROM bank_statement_entries WHERE matched_cashbook_entry_id = ? AND id != ?',
+    [cashbookEntryId, statementEntryId]
+  );
+  if (alreadyMatched[0]?.values.length) {
+    throw new Error('This cashbook transaction is already reconciled.');
+  }
+  database.run(
+    'UPDATE bank_statement_entries SET matched_cashbook_entry_id = ? WHERE id = ?',
+    [cashbookEntryId, statementEntryId]
+  );
+  saveDatabase();
+  const updated = database.exec(
+    `SELECT id, bank_account_id, transaction_date, direction, amount, description,
+            reference, matched_cashbook_entry_id, created_at
+     FROM bank_statement_entries WHERE id = ?`,
+    [statementEntryId]
+  );
+  return updated[0]?.values[0] ? mapBankStatementEntry(updated[0].values[0]) : null;
+}
+
+export async function unmatchBankStatementEntry(statementEntryId: number): Promise<boolean> {
+  if (!Number.isInteger(statementEntryId) || statementEntryId <= 0) {
+    throw new Error('Invalid statement entry ID.');
+  }
+  const database = await getDb();
+  const result = database.exec(
+    'UPDATE bank_statement_entries SET matched_cashbook_entry_id = NULL WHERE id = ?',
+    [statementEntryId]
+  );
+  if (result.length === 0) {
+    const existing = database.exec(
+      'SELECT id FROM bank_statement_entries WHERE id = ?',
+      [statementEntryId]
+    );
+    if (!existing[0]?.values.length) return false;
+  }
+  saveDatabase();
+  return true;
 }
 
 function mapCashierShift(row: unknown[]): CashierShift {
@@ -3579,17 +4930,28 @@ export async function assertCounterShiftOpen(): Promise<void> {
 async function buildShiftReportForRange(
   shiftId: number,
   from: string,
-  to: string
+  to: string,
+  dateRange?: { startDate: string; endDate: string }
 ): Promise<CashierShiftReport> {
   const database = await getDb();
   const range = [from, to];
-  const salesResult = database.exec(
-    `SELECT payment_method, COUNT(*), COALESCE(SUM(total), 0)
-     FROM sales
-     WHERE status = 'COMPLETED' AND created_at >= ? AND created_at <= ?
-     GROUP BY payment_method ORDER BY payment_method`,
-    range
-  );
+  const salesResult = dateRange
+    ? database.exec(
+        `SELECT payment_method, COUNT(*), COALESCE(SUM(total), 0)
+         FROM sales
+         WHERE status = 'COMPLETED'
+           AND COALESCE(invoice_date, substr(created_at, 1, 10)) >= ?
+           AND COALESCE(invoice_date, substr(created_at, 1, 10)) <= ?
+         GROUP BY payment_method ORDER BY payment_method`,
+        [dateRange.startDate, dateRange.endDate]
+      )
+    : database.exec(
+        `SELECT payment_method, COUNT(*), COALESCE(SUM(total), 0)
+         FROM sales
+         WHERE status = 'COMPLETED' AND created_at >= ? AND created_at <= ?
+         GROUP BY payment_method ORDER BY payment_method`,
+        range
+      );
   const returnsResult = database.exec(
     `SELECT payment_method, COUNT(*), COALESCE(SUM(refund_amount), 0)
      FROM sales_return_vouchers
@@ -3597,39 +4959,19 @@ async function buildShiftReportForRange(
      GROUP BY payment_method ORDER BY payment_method`,
     range
   );
-  const cashbookResult = database.exec(
-    `SELECT COUNT(*),
-            COALESCE(SUM(CASE WHEN direction = 'IN' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN direction = 'OUT' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN direction = 'IN' THEN amount ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN direction = 'OUT' THEN amount ELSE 0 END), 0)
-     FROM cashbook_entries
-     WHERE created_at >= ? AND created_at <= ?`,
-    range
-  );
-  const bankResult = database.exec(
-    `SELECT COUNT(*),
-            COALESCE(SUM(CASE WHEN direction = 'IN' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN direction = 'OUT' THEN 1 ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN direction = 'IN' THEN amount ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN direction = 'OUT' THEN amount ELSE 0 END), 0)
-     FROM cashbook_entries
-     WHERE UPPER(COALESCE(payment_type, '')) = 'BANK'
-       AND created_at >= ? AND created_at <= ?`,
-    range
-  );
-  const bankAccountsResult = database.exec(
-    `SELECT COALESCE(NULLIF(TRIM(account_name), ''), 'Unspecified account'),
-            COUNT(*),
-            COALESCE(SUM(CASE WHEN direction = 'IN' THEN amount ELSE 0 END), 0),
-            COALESCE(SUM(CASE WHEN direction = 'OUT' THEN amount ELSE 0 END), 0)
-     FROM cashbook_entries
-     WHERE UPPER(COALESCE(payment_type, '')) = 'BANK'
-       AND created_at >= ? AND created_at <= ?
-     GROUP BY COALESCE(NULLIF(TRIM(account_name), ''), 'Unspecified account')
-     ORDER BY 1`,
-    range
-  );
+  const cashbookEntriesResult = dateRange
+    ? database.exec(
+        `SELECT direction, category, payment_type, account_name, amount
+         FROM cashbook_entries
+         WHERE entry_date >= ? AND entry_date <= ?`,
+        [dateRange.startDate, dateRange.endDate]
+      )
+    : database.exec(
+        `SELECT direction, category, payment_type, account_name, amount
+         FROM cashbook_entries
+         WHERE created_at >= ? AND created_at <= ?`,
+        range
+      );
 
   const toPaymentSummary = (rows: unknown[][]) =>
     rows.map((row) => ({
@@ -3643,14 +4985,66 @@ async function buildShiftReportForRange(
   const salesAmount = salesByPaymentMethod.reduce((sum, item) => sum + item.amount, 0);
   const returnsCount = returnsByPaymentMethod.reduce((sum, item) => sum + item.count, 0);
   const returnsAmount = returnsByPaymentMethod.reduce((sum, item) => sum + item.amount, 0);
-  const cashbook = cashbookResult[0]?.values[0] || [];
-  const bank = bankResult[0]?.values[0] || [];
+  const cashbookEntries = (cashbookEntriesResult[0]?.values || []).map((row) => ({
+    direction: String(row[0]) as 'IN' | 'OUT',
+    category: String(row[1] || ''),
+    paymentType: row[2] ? String(row[2]).toUpperCase() as 'CASH' | 'BANK' : undefined,
+    accountName: row[3] ? String(row[3]) : undefined,
+    amount: Number(row[4]),
+  }));
+  const cashbook = {
+    count: cashbookEntries.length,
+    countIn: 0,
+    countOut: 0,
+    moneyIn: 0,
+    moneyOut: 0,
+  };
+  const bank = {
+    count: 0,
+    countIn: 0,
+    countOut: 0,
+    moneyIn: 0,
+    moneyOut: 0,
+  };
+  const bankAccounts = new Map<string, {
+    count: number;
+    moneyIn: number;
+    moneyOut: number;
+  }>();
+  for (const entry of cashbookEntries) {
+    const impacts = getCashbookAccountImpacts(entry);
+    if (impacts.CASH > 0) {
+      cashbook.countIn += 1;
+      cashbook.moneyIn += impacts.CASH;
+    } else if (impacts.CASH < 0) {
+      cashbook.countOut += 1;
+      cashbook.moneyOut -= impacts.CASH;
+    }
+
+    if (impacts.BANK === 0) continue;
+    const isBankIn = impacts.BANK > 0;
+    bank.count += 1;
+    if (isBankIn) {
+      bank.countIn += 1;
+      bank.moneyIn += impacts.BANK;
+    } else {
+      bank.countOut += 1;
+      bank.moneyOut -= impacts.BANK;
+    }
+
+    const accountName = entry.accountName?.trim() || entry.category || 'Unspecified account';
+    const account = bankAccounts.get(accountName) || { count: 0, moneyIn: 0, moneyOut: 0 };
+    account.count += 1;
+    if (isBankIn) account.moneyIn += impacts.BANK;
+    else account.moneyOut -= impacts.BANK;
+    bankAccounts.set(accountName, account);
+  }
 
   return {
     shiftId,
     from,
     to,
-    transactionCount: salesCount + returnsCount + Number(cashbook[0] || 0),
+    transactionCount: salesCount + returnsCount + cashbook.count,
     sales: {
       count: salesCount,
       amount: salesAmount,
@@ -3662,24 +5056,14 @@ async function buildShiftReportForRange(
       byPaymentMethod: returnsByPaymentMethod,
     },
     cashbook: {
-      count: Number(cashbook[0] || 0),
-      countIn: Number(cashbook[1] || 0),
-      countOut: Number(cashbook[2] || 0),
-      moneyIn: Number(cashbook[3] || 0),
-      moneyOut: Number(cashbook[4] || 0),
+      ...cashbook,
     },
     bank: {
-      count: Number(bank[0] || 0),
-      countIn: Number(bank[1] || 0),
-      countOut: Number(bank[2] || 0),
-      moneyIn: Number(bank[3] || 0),
-      moneyOut: Number(bank[4] || 0),
-      byAccount: (bankAccountsResult[0]?.values || []).map((row) => ({
-        accountName: String(row[0]),
-        count: Number(row[1]),
-        moneyIn: Number(row[2]),
-        moneyOut: Number(row[3]),
-      })),
+      ...bank,
+      byAccount: Array.from(bankAccounts, ([accountName, account]) => ({
+        accountName,
+        ...account,
+      })).sort((left, right) => left.accountName.localeCompare(right.accountName)),
     },
   };
 }
@@ -3709,7 +5093,16 @@ export async function getDailyCounterShiftReport(
     toDate.setDate(toDate.getDate() + 1);
   }
 
-  return buildShiftReportForRange(0, fromDate.toISOString(), toDate.toISOString());
+  const endDate = new Date(toDate);
+  const startDateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const endDateKey = `${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}-${String(endDate.getDate()).padStart(2, '0')}`;
+
+  return buildShiftReportForRange(
+    0,
+    fromDate.toISOString(),
+    toDate.toISOString(),
+    { startDate: startDateKey, endDate: endDateKey }
+  );
 }
 
 export async function getCashierShiftReport(
@@ -4613,6 +6006,7 @@ export async function updateCustomer(
 
 export async function deleteCustomer(id: number): Promise<boolean> {
   const database = await getDb();
+  database.run('DELETE FROM ledger_opening_balances WHERE account_key = ?', [`CUSTOMER:${id}`]);
   database.run('DELETE FROM customers WHERE id = ?', [id]);
   saveDatabase();
   return true;
@@ -4813,6 +6207,7 @@ export async function updateVendor(
 
 export async function deleteVendor(id: number): Promise<boolean> {
   const database = await getDb();
+  database.run('DELETE FROM ledger_opening_balances WHERE account_key = ?', [`VENDOR:${id}`]);
   database.run('DELETE FROM vendors WHERE id = ?', [id]);
   saveDatabase();
   return true;
@@ -5504,6 +6899,28 @@ export async function updateSaleInvoice(
     throw new Error('Invoice tax type must be inclusive or exclusive.');
   }
   const saleTaxType = input.taxType ?? settings.taxType;
+  const existingInvoiceDate = target.invoiceDate || target.createdAt.slice(0, 10);
+  let invoiceDate = existingInvoiceDate;
+  if (input.invoiceDate !== undefined) {
+    const parsedDate = new Date(`${input.invoiceDate}T00:00:00.000Z`);
+    if (
+      typeof input.invoiceDate !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(input.invoiceDate) ||
+      !Number.isFinite(parsedDate.getTime()) ||
+      parsedDate.toISOString().slice(0, 10) !== input.invoiceDate
+    ) {
+      throw new Error('Invoice date must be a valid calendar date.');
+    }
+    if (input.invoiceDate !== existingInvoiceDate) {
+      if (appScreenMode !== 'erp' && appScreenMode !== 'flyerp') {
+        throw new Error('Invoice date can only be edited in aptERP or aptFlyERP.');
+      }
+      if (!settings.allowInvoiceDateEdit) {
+        throw new Error('Invoice date editing is disabled in Settings → Vouchers.');
+      }
+      invoiceDate = input.invoiceDate;
+    }
+  }
   let customerName = (input.customerName || '').trim() || target.customerName;
   let customerId =
     input.customerId !== undefined
@@ -5724,7 +7141,7 @@ export async function updateSaleInvoice(
 
     database.run(
       `UPDATE sales
-       SET cashier_name = ?, customer_name = ?, customer_id = ?, subtotal = ?, discount_type = ?, discount_value = ?,
+       SET cashier_name = ?, customer_name = ?, customer_id = ?, invoice_date = ?, subtotal = ?, discount_type = ?, discount_value = ?,
            discount_amount = ?, tax_rate = ?, tax_type = ?, tax_amount = ?, total = ?, payment_method = ?,
            amount_tendered = ?, change_due = ?, status = ?, app_screen_mode = ?
        WHERE id = ?`,
@@ -5732,6 +7149,7 @@ export async function updateSaleInvoice(
         target.cashierName,
         customerName,
         customerId,
+        invoiceDate,
         subtotal,
         input.discountType,
         discountValue,

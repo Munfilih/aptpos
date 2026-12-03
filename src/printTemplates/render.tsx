@@ -57,6 +57,13 @@ function isSheetFormat(format: PaperWidth): boolean {
   return format === 'A4' || format === 'A5' || format === 'Custom';
 }
 
+function usesBasicSystemFonts(documentType: PrintDocumentType): boolean {
+  return documentType === 'sales-invoice' ||
+    documentType === 'sales-return' ||
+    documentType === 'purchase-invoice' ||
+    documentType === 'purchase-return';
+}
+
 function resolveSheetDimensionsMm(
   format: PaperWidth,
   customWidthMm?: number,
@@ -380,7 +387,9 @@ export async function createPrintTemplateJob(
     : undefined;
   // Thermal 80mm/58mm templates use native hinted system fonts so they print razor-sharp
   // on 203-DPI thermal printheads with zero network font fetch delay.
-  const sheetFontStyleTag = sheet ? await resolveSheetFontStyleTag() : '';
+  const sheetFontStyleTag = sheet && !usesBasicSystemFonts(data.documentType)
+    ? await resolveSheetFontStyleTag()
+    : '';
   const initialPageSize = template.format === 'A4'
     ? A4_PAGE_SIZE
     : template.format === 'A5'

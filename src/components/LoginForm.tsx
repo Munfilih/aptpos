@@ -502,7 +502,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({
             </h1>
             <p className="text-sm sm:text-base font-medium text-slate-400 max-w-xs">
               {appScreenMode === 'flyerp'
-                ? isRtl ? 'نظام فواتير السفر وتذاكر الطيران' : 'Flight Ticket & Travel Billing'
+                ? isRtl ? 'نظام مبيعات تذاكر الطيران والفواتير' : 'Flight Ticketing & Sales Invoicing'
                 : isRtl ? 'نظام نقاط البيع وإدارة المخزون والتجزئة' : 'Retail Point-of-Sale & Inventory Management'}
             </p>
 

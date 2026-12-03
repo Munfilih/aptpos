@@ -1,0 +1,180 @@
+import type React from 'react';
+import type {
+  CashbookEntry,
+  CashbookOpeningBalance,
+  CreateCashbookEntryInput,
+  Customer,
+  LedgerOpeningBalance,
+  Product,
+  PurchaseEntry,
+  Sale,
+  SalesReturnVoucher,
+  StoreSettings,
+  Vendor,
+} from '../../types/pos';
+
+export type ReportTab =
+  | 'DAILY_SUMMARY'
+  | 'MONTHWISE_SUMMARY'
+  | 'DETAILED_SALES'
+  | 'SALES_BREAKDOWN'
+  | 'PURCHASE_SUMMARY'
+  | 'TAX'
+  | 'ZATCA_SUBMISSIONS'
+  | 'TRIAL_BALANCE'
+  | 'PROFIT_AND_LOSS'
+  | 'BALANCE_SHEET'
+  | 'LEDGER'
+  | 'CASHBOOK';
+
+export type ReportCategoryId =
+  | 'OVERVIEW'
+  | 'SALES'
+  | 'PURCHASES'
+  | 'TAX'
+  | 'ACCOUNTING';
+
+export type CashbookTab = 'PAYMENT' | 'RECEIPT' | 'HISTORY';
+
+export interface ReportsViewProps {
+  mode: 'reports' | 'cashbook';
+  sales: Sale[];
+  returnVouchers: SalesReturnVoucher[];
+  purchases: PurchaseEntry[];
+  customers?: Customer[];
+  vendors?: Vendor[];
+  products?: Product[];
+  ledgerOpeningBalances?: LedgerOpeningBalance[];
+  cashbookEntries: CashbookEntry[];
+  cashbookOpeningBalance: CashbookOpeningBalance | null;
+  canManageCashbook: boolean;
+  accountOptions?: string[];
+  bankAccountNames?: string[];
+  onCreateCashbookEntry: (
+    input: Omit<CreateCashbookEntryInput, 'createdBy'>
+  ) => Promise<void>;
+  onUpdateCashbookEntry?: (
+    entryId: number,
+    input: Omit<CreateCashbookEntryInput, 'createdBy'>
+  ) => Promise<void>;
+  onDeleteCashbookEntry?: (entryId: number) => Promise<void>;
+  cashbookTab?: CashbookTab;
+  onCashbookTabChange?: (tab: CashbookTab) => void;
+  showCashbookTabs?: boolean;
+  initialReport?: ReportTab;
+  ledgerView?: React.ReactNode;
+  settings: StoreSettings;
+}
+
+export interface CashMovement {
+  date: string;
+  direction: 'IN' | 'OUT';
+  source: string;
+  description: string;
+  reference: string;
+  amount: number;
+  createdBy: string;
+}
+
+export interface DailyCashSummary {
+  date: string;
+  cashSales: number;
+  cashRefunds: number;
+  manualIn: number;
+  manualOut: number;
+  netBalance: number;
+  openingBalance: number | null;
+  closingBalance: number | null;
+}
+
+export interface LedgerLine {
+  date: string;
+  particulars: string;
+  amount: number;
+}
+
+export interface PaymentBreakdownRow {
+  method: string;
+  transactions: number;
+  total: number;
+  tax: number;
+}
+
+export interface CashierBreakdownRow {
+  cashier: string;
+  transactions: number;
+  total: number;
+  tax: number;
+}
+
+export interface ProductBreakdownRow {
+  sku: string;
+  product: string;
+  sold: number;
+  returned: number;
+  gross: number;
+  refund: number;
+}
+
+export interface TaxSummaryRow {
+  date: string;
+  collected: number;
+  refunded: number;
+  net: number;
+}
+
+export interface DatewiseActivityRow {
+  date: string;
+  sales: number;
+  transactions: number;
+  returns: number;
+  returnVouchers: number;
+  purchases: number;
+  purchaseInvoices: number;
+  cashIn: number;
+  cashOut: number;
+  taxCollected: number;
+  taxRefunded: number;
+  cashInTransactions: number;
+  cashOutTransactions: number;
+  netSales: number;
+}
+
+export interface MonthwiseActivityRow {
+  month: string;
+  sales: number;
+  transactions: number;
+  returns: number;
+  returnVouchers: number;
+  purchases: number;
+  purchaseInvoices: number;
+  cashIn: number;
+  cashOut: number;
+  taxCollected: number;
+  taxRefunded: number;
+  cashInTransactions: number;
+  cashOutTransactions: number;
+  openingBalance: number;
+  netSales: number;
+}
+
+export interface PurchaseVendorRow {
+  vendor: string;
+  invoices: number;
+  subtotal: number;
+  tax: number;
+  total: number;
+  paid: number;
+  balanceDue: number;
+}
+
+export interface ReportMetric {
+  label: string;
+  value: string;
+  valueClassName?: string;
+}
+
+export interface AccountBalanceOption {
+  amount: number;
+  label: string;
+}

@@ -26,11 +26,14 @@ import { VendorsView } from './components/VendorsView';
 import { SalesHistoryView } from './components/SalesHistoryView';
 import { SalesReturnRegisterView } from './components/SalesReturnRegisterView';
 import { SalesReturnHistoryView } from './components/SalesReturnHistoryView';
-import { ReportsView } from './components/ReportsView';
+import { ReportsView, type CashbookTab, type ReportTab } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { ZatcaView } from './components/ZatcaView';
 import { FilesView } from './components/FilesView';
 import { LedgerView } from './components/LedgerView';
+import { OpeningBalanceView } from './components/OpeningBalanceView';
+import { AccountsHubView } from './components/AccountsHubView';
+import { BankingView } from './components/BankingView';
 import { ShiftView } from './components/ShiftView';
 import { ThermalReceiptModal } from './components/ThermalReceiptModal';
 import { FlyErpSaleCompletionModal } from './components/FlyErpSaleCompletionModal';
@@ -59,10 +62,14 @@ import {
 import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
 import type {
   AppComponentId,
+  AppMenuType,
   AppScreenMode,
   AppVersion,
+  BankAccount,
   CashbookEntry,
   CashbookOpeningBalance,
+  ChartAccount,
+  LedgerOpeningBalance,
   Customer,
   DemoActivationResult,
   DemoAccessStatus,
@@ -89,8 +96,13 @@ import {
   getAppProductName,
   getAppScreenModeFromLocation,
 } from './utils/appScreenMode';
-import { getSaleBalanceDue } from './utils/saleBalances';
+import { getSaleAppliedPayment, getSaleBalanceDue } from './utils/saleBalances';
 import { getInvoiceDateTime, toLocalDateKey } from './utils/dateFilters';
+import {
+  getCashbookAccountImpacts,
+  getPaymentAccountKind,
+  isCashbookOpeningBalanceInitial,
+} from './utils/cashbookAccounting';
 import { hasAnyModuleAccess, hasModuleAction } from './utils/permissions';
 
 const RPOS_TICKET_WIDTH_KEY = 'counterline_rpos_ticket_width';
@@ -161,7 +173,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   disabledAppComponents: [],
 };
 
-async function readCashbookResponse(response: Response, operation: string): Promise<unknown> {
+async function readApiResponse(response: Response, operation: string): Promise<unknown> {
   const body = await response.text();
   let payload: unknown;
   try {
@@ -210,6 +222,26 @@ function isCashbookOpeningBalance(value: unknown): value is CashbookOpeningBalan
   return (
     'entryDate' in value && typeof value.entryDate === 'string' &&
     'amount' in value && typeof value.amount === 'number'
+  );
+}
+
+function isLedgerOpeningBalance(value: unknown): value is LedgerOpeningBalance {
+  if (typeof value !== 'object' || value === null) return false;
+  return (
+    'accountKey' in value && typeof value.accountKey === 'string' &&
+    'entryDate' in value && typeof value.entryDate === 'string' &&
+    'amount' in value && typeof value.amount === 'number'
+  );
+}
+
+function isBankAccount(value: unknown): value is BankAccount {
+  if (typeof value !== 'object' || value === null) return false;
+  return (
+    'id' in value && typeof value.id === 'number' &&
+    'name' in value && typeof value.name === 'string' &&
+    'bankName' in value && typeof value.bankName === 'string' &&
+    'accountNumber' in value && typeof value.accountNumber === 'string' &&
+    'createdAt' in value && typeof value.createdAt === 'string'
   );
 }
 
@@ -328,8 +360,11 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
   const [showSettingsWorkspace, setShowSettingsWorkspace] = useState(false);
   const [showSettingsComponent, setShowSettingsComponent] = useState(false);
-  const [accountsSubtab, setAccountsSubtab] = useState<'ledger' | 'customers' | 'vendors' | 'payments'>('ledger');
+  const [accountsSubtab, setAccountsSubtab] = useState<
+    'overview' | 'chart-of-accounts' | 'ledger' | 'opening-balance' | 'customers' | 'vendors'
+  >('overview');
   const [selectedLedgerCustomerId, setSelectedLedgerCustomerId] = useState<number | null>(null);
+  const [reportsInitialReport, setReportsInitialReport] = useState<ReportTab | null>(null);
   const [openLauncherAfterLogin, setOpenLauncherAfterLogin] = useState(false);
   const [flyErpSideNavOpen, setFlyErpSideNavOpen] = useState(
     () => typeof window !== 'undefined' && window.innerWidth >= 1280
@@ -373,7 +408,11 @@ export function App() {
   const [cashbookEntries, setCashbookEntries] = useState<CashbookEntry[]>([]);
   const [cashbookOpeningBalance, setCashbookOpeningBalance] =
     useState<CashbookOpeningBalance | null>(null);
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
+  const [chartAccounts, setChartAccounts] = useState<ChartAccount[]>([]);
+  const [ledgerOpeningBalances, setLedgerOpeningBalances] = useState<LedgerOpeningBalance[]>([]);
   const [cashbookModalOpen, setCashbookModalOpen] = useState(false);
+  const [cashbookModalTab, setCashbookModalTab] = useState<CashbookTab>('RECEIPT');
   const [salesInvoicePrintSettingsOpen, setSalesInvoicePrintSettingsOpen] = useState(false);
   const [initialReturnSales, setInitialReturnSales] = useState<Sale[]>([]);
   const [editingReturnVoucher, setEditingReturnVoucher] = useState<SalesReturnVoucher | null>(null);
@@ -800,6 +839,66 @@ export function App() {
     return () => window.removeEventListener('keydown', handleProductShortcut);
   }, [currentUser]);
 
+  // Global Enter-to-next-field navigation across entry forms and inputs
+  useEffect(() => {
+    const handleEnterNextField = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Enter' ||
+        event.defaultPrevented ||
+        event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey ||
+        event.isComposing
+      ) {
+        return;
+      }
+
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      const tag = target.tagName;
+      if (tag !== 'INPUT' && tag !== 'SELECT') return;
+
+      if (tag === 'INPUT') {
+        const inputType = ((target as HTMLInputElement).type || 'text').toLowerCase();
+        if (['submit', 'button', 'reset', 'file'].includes(inputType)) return;
+      }
+      if (target.closest('[data-enter-ignore="true"]')) return;
+
+      const form = (target as HTMLInputElement | HTMLSelectElement).form;
+      const scope: ParentNode =
+        form ||
+        target.closest('[role="dialog"], section, main') ||
+        document;
+
+      const focusable = Array.from(
+        scope.querySelectorAll<HTMLElement>(
+          'input:not([type="hidden"]):not(:disabled):not([readonly]), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)'
+        )
+      ).filter((el) => {
+        if (el.tabIndex < 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+
+      const currentIdx = focusable.indexOf(target);
+      if (currentIdx < 0 || currentIdx + 1 >= focusable.length) return;
+
+      event.preventDefault();
+      const nextEl = focusable[currentIdx + 1];
+      nextEl.focus();
+      if (nextEl instanceof HTMLInputElement && typeof nextEl.select === 'function') {
+        const nextType = (nextEl.type || 'text').toLowerCase();
+        if (['text', 'number', 'search', 'tel', 'url', 'email'].includes(nextType)) {
+          nextEl.select();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleEnterNextField);
+    return () => window.removeEventListener('keydown', handleEnterNextField);
+  }, []);
+
   const checkTerminalAuthorization = useCallback(async () => {
     try {
       const response = await fetch('/api/terminals/status', { cache: 'no-store' });
@@ -861,6 +960,9 @@ export function App() {
         purchaseReturnsRes,
         returnsRes,
         cashbookRes,
+        bankAccountsRes,
+        chartAccountsRes,
+        ledgerOpeningBalancesRes,
       ] = await Promise.all([
         fetch('/api/products'),
         fetch('/api/sales'),
@@ -871,6 +973,9 @@ export function App() {
         fetch('/api/purchase-returns'),
         fetch('/api/sales-returns'),
         fetch('/api/cashbook'),
+        fetch('/api/banking/accounts'),
+        fetch('/api/accounts/chart'),
+        fetch('/api/ledger/opening-balances'),
       ]);
 
       if (setRes.status === 403 || prodRes.status === 403) {
@@ -912,8 +1017,33 @@ export function App() {
       if (purchRes.ok) setPurchases(await purchRes.json());
       if (purchaseReturnsRes.ok) setPurchaseReturnVouchers(await purchaseReturnsRes.json());
       if (returnsRes.ok) setSalesReturnVouchers(await returnsRes.json());
+      if (!bankAccountsRes.ok) {
+        throw new Error(`Loading bank accounts failed (HTTP ${bankAccountsRes.status}).`);
+      }
+      const bankAccountsPayload: unknown = await bankAccountsRes.json();
+      if (!Array.isArray(bankAccountsPayload) || !bankAccountsPayload.every(isBankAccount)) {
+        throw new Error('Bank accounts API returned an invalid data format.');
+      }
+      setBankAccounts(bankAccountsPayload);
+      const ledgerOpeningBalancesPayload = await readApiResponse(
+        ledgerOpeningBalancesRes,
+        'Loading ledger opening balances'
+      );
+      if (
+        !Array.isArray(ledgerOpeningBalancesPayload) ||
+        !ledgerOpeningBalancesPayload.every(isLedgerOpeningBalance)
+      ) {
+        throw new Error('Ledger opening balances API returned an invalid data format.');
+      }
+      setLedgerOpeningBalances(ledgerOpeningBalancesPayload);
+      if (chartAccountsRes.ok) {
+        const chartPayload = await readApiResponse(chartAccountsRes, 'Loading chart of accounts');
+        if (Array.isArray(chartPayload)) {
+          setChartAccounts(chartPayload as ChartAccount[]);
+        }
+      }
       if (cashbookRes.ok) {
-        const cashbookData = await readCashbookResponse(cashbookRes, 'Loading cashbook');
+        const cashbookData = await readApiResponse(cashbookRes, 'Loading cashbook');
         if (
           typeof cashbookData !== 'object' ||
           cashbookData === null ||
@@ -933,6 +1063,23 @@ export function App() {
       setLoading(false);
     }
   }, [isClientTerminal]);
+
+  const refreshLedgerOpeningBalances = useCallback(async () => {
+    const response = await fetch('/api/ledger/opening-balances');
+    const payload = await readApiResponse(response, 'Refreshing ledger opening balances');
+    if (!Array.isArray(payload) || !payload.every(isLedgerOpeningBalance)) {
+      throw new Error('Ledger opening balances API returned an invalid data format.');
+    }
+    setLedgerOpeningBalances(payload);
+  }, []);
+
+  const refreshChartAccounts = useCallback(async () => {
+    const response = await fetch('/api/accounts/chart');
+    const payload = await readApiResponse(response, 'Refreshing chart of accounts');
+    if (Array.isArray(payload)) {
+      setChartAccounts(payload as ChartAccount[]);
+    }
+  }, []);
 
   useEffect(() => {
     if (currentUser && !terminalBlockInfo) {
@@ -990,14 +1137,23 @@ export function App() {
           if (r.ok) setVendors(await r.json());
         }
         if (batch.has('cashbook')) {
-          const r = await fetch('/api/cashbook');
+          const [r, bankAccountsResponse] = await Promise.all([
+            fetch('/api/cashbook'),
+            fetch('/api/banking/accounts'),
+          ]);
           if (r.ok) {
-            const cb = await readCashbookResponse(r, 'Syncing cashbook');
+            const cb = await readApiResponse(r, 'Syncing cashbook');
             if (typeof cb === 'object' && cb !== null && 'entries' in cb && Array.isArray(cb.entries)) {
               setCashbookEntries(cb.entries as CashbookEntry[]);
               if ('openingBalance' in cb) {
                 setCashbookOpeningBalance(cb.openingBalance as CashbookOpeningBalance | null);
               }
+            }
+          }
+          if (bankAccountsResponse.ok) {
+            const bankAccountsPayload: unknown = await bankAccountsResponse.json();
+            if (Array.isArray(bankAccountsPayload) && bankAccountsPayload.every(isBankAccount)) {
+              setBankAccounts(bankAccountsPayload);
             }
           }
         }
@@ -1082,7 +1238,7 @@ export function App() {
       setSettingsSection('general');
       setShowSettingsWorkspace(false);
       setShowSettingsComponent(false);
-      setAccountsSubtab('ledger');
+      setAccountsSubtab('opening-balance');
     }
     setOpenLauncherAfterLogin(true);
     setLoading(true);
@@ -1463,14 +1619,42 @@ export function App() {
     await fetchAll();
   };
 
-  const handleCreateCashbookEntry = async (input: Omit<CreateCashbookEntryInput, 'createdBy'>) => {
+  const handleCreateCashbookEntryAndReturn = async (
+    input: Omit<CreateCashbookEntryInput, 'createdBy'>
+  ): Promise<CashbookEntry> => {
     const res = await fetch('/api/cashbook/entries', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...input, createdBy: currentUser?.displayName || '' }),
     });
-    await readCashbookResponse(res, 'Saving cashbook entry');
+    const created = await readApiResponse(res, 'Saving cashbook entry');
     await fetchAll();
+    return created as CashbookEntry;
+  };
+
+  const handleCreateCashbookEntry = async (input: Omit<CreateCashbookEntryInput, 'createdBy'>) => {
+    await handleCreateCashbookEntryAndReturn(input);
+  };
+
+  const handleUpdateCashbookEntry = async (
+    entryId: number,
+    input: Omit<CreateCashbookEntryInput, 'createdBy'>
+  ) => {
+    const res = await fetch(`/api/cashbook/entries/${entryId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const updated = (await readApiResponse(res, 'Updating cashbook entry')) as CashbookEntry;
+    setCashbookEntries((prev) => prev.map((e) => (e.id === entryId ? updated : e)));
+    void fetchAll();
+  };
+
+  const handleDeleteCashbookEntry = async (entryId: number) => {
+    const res = await fetch(`/api/cashbook/entries/${entryId}`, { method: 'DELETE' });
+    await readApiResponse(res, 'Deleting cashbook entry');
+    setCashbookEntries((prev) => prev.filter((e) => e.id !== entryId));
+    void fetchAll();
   };
 
   const handleEditReturnVoucher = (voucher: SalesReturnVoucher) => {
@@ -1772,6 +1956,16 @@ export function App() {
   const isErpMode = effectiveScreenMode === 'erp';
   const isFlyErpMode = effectiveScreenMode === 'flyerp';
   const isSalesEntryMode = isErpMode || isFlyErpMode;
+  const effectiveMenuType: AppMenuType =
+    settings.menuType ?? (isFlyErpMode ? 'sidebar-flyerp' : 'launcher');
+  const usesSideNav =
+    effectiveMenuType === 'sidebar-icons' || effectiveMenuType === 'sidebar-flyerp';
+
+  useEffect(() => {
+    if (usesSideNav && typeof window !== 'undefined' && window.innerWidth >= 1280) {
+      setFlyErpSideNavOpen(true);
+    }
+  }, [usesSideNav]);
   const appName = getAppProductName(effectiveScreenMode);
   const loginScreenMode =
     runtimeScreenMode || launchScreenMode || (settings.posScreenLayout === 'rpos' ? 'rpos' : 'pos');
@@ -1780,7 +1974,7 @@ export function App() {
     const titleAppName = currentUser ? appName : getAppProductName(loginScreenMode);
     const titleMode = currentUser ? effectiveScreenMode : loginScreenMode;
     const descriptor = titleMode === 'flyerp'
-      ? 'Flight & Travel Billing'
+      ? 'Flight & Sales Invoicing'
       : 'Retail Billing & Inventory';
     document.title = `${titleAppName} — ${descriptor}`;
   }, [appName, currentUser, effectiveScreenMode, loginScreenMode]);
@@ -1832,10 +2026,11 @@ export function App() {
 
   const hasPermission = (tabId: NavTab) => {
     if (!currentUser) return false;
+    const componentId = tabId === 'banking' || tabId === 'ledger' ? 'accounts' : tabId;
     if (
       tabId !== 'unavailable' &&
       (!isAppAdmin || settings.registeredSystem === true) &&
-      settings.disabledAppComponents?.some((component) => component === tabId)
+      settings.disabledAppComponents?.some((component) => component === componentId)
     ) return false;
     if (isAdmin || isAppAdmin) return true;
     switch (tabId) {
@@ -1866,6 +2061,9 @@ export function App() {
       case 'vendors':
         return hasAnyModuleAccess(currentUser, 'vendors');
       case 'accounts':
+        return hasAnyModuleAccess(currentUser, 'accounts');
+      case 'banking':
+      case 'ledger':
         return hasAnyModuleAccess(currentUser, 'accounts');
       case 'reports':
         return hasAnyModuleAccess(currentUser, 'reports');
@@ -2006,12 +2204,57 @@ export function App() {
 
     let cashbookInTotal = 0;
     let cashbookOutTotal = 0;
+    let bankInTotal = 0;
+    let bankOutTotal = 0;
+    let bankTransactionsCount = 0;
+    const cashActivityDates: string[] = [];
     for (const entry of cashbookEntries) {
-      const amt = Number(entry.amount || 0);
-      if (entry.direction === 'IN') cashbookInTotal += amt;
-      else cashbookOutTotal += amt;
+      const cashImpact = getCashbookAccountImpacts(entry).CASH;
+      if (cashImpact > 0) cashbookInTotal += cashImpact;
+      else if (cashImpact < 0) cashbookOutTotal -= cashImpact;
+      const bankImpact = getCashbookAccountImpacts(entry).BANK;
+      if (bankImpact > 0) {
+        bankInTotal += bankImpact;
+        bankTransactionsCount += 1;
+      } else if (bankImpact < 0) {
+        bankOutTotal -= bankImpact;
+        bankTransactionsCount += 1;
+      }
+      if (cashImpact !== 0) cashActivityDates.push(entry.entryDate);
     }
-    const openingBal = Number(cashbookOpeningBalance?.amount || 0);
+    for (const sale of completedSales) {
+      const amountReceived = getSaleAppliedPayment(sale);
+      if (amountReceived <= 0) continue;
+      const paymentAccount = getPaymentAccountKind(sale.paymentMethod);
+      if (paymentAccount === 'CASH') {
+        cashbookInTotal += amountReceived;
+        cashActivityDates.push(
+          toLocalDateKey(getInvoiceDateTime(sale.invoiceDate, sale.createdAt))
+        );
+      } else if (paymentAccount === 'BANK') {
+        bankInTotal += amountReceived;
+        bankTransactionsCount += 1;
+      }
+    }
+    for (const voucher of salesReturnVouchers) {
+      if (voucher.refundAmount <= 0) continue;
+      const paymentAccount = getPaymentAccountKind(voucher.paymentMethod);
+      if (paymentAccount === 'CASH') {
+        cashbookOutTotal += voucher.refundAmount;
+        cashActivityDates.push(toLocalDateKey(new Date(voucher.createdAt)));
+      } else if (paymentAccount === 'BANK') {
+        bankOutTotal += voucher.refundAmount;
+        bankTransactionsCount += 1;
+      }
+    }
+    const openingBalanceIsInitial = isCashbookOpeningBalanceInitial(
+      cashbookOpeningBalance,
+      cashActivityDates
+    );
+    const openingBal = openingBalanceIsInitial && cashbookOpeningBalance
+      && cashbookOpeningBalance.entryDate <= todayKey
+      ? Number(cashbookOpeningBalance.amount || 0)
+      : 0;
     const cashbookBalance = openingBal + cashbookInTotal - cashbookOutTotal;
 
     const shiftMode: 'daily' | 'manual' | 'off' =
@@ -2055,6 +2298,11 @@ export function App() {
       cashbookInTotal,
       cashbookOutTotal,
       cashbookEntriesCount: cashbookEntries.length,
+      bankBalance: bankInTotal - bankOutTotal,
+      bankInTotal,
+      bankOutTotal,
+      bankTransactionsCount,
+      bankAccountsCount: bankAccounts.length,
       taxRate: settings.taxRate ?? 15,
       eInvoiceEnabled: Boolean(settings.enableZatcaEinvoice),
       paperWidth: settings.paperWidth || '80mm',
@@ -2062,6 +2310,7 @@ export function App() {
     };
   }, [
     appName,
+    bankAccounts,
     cashbookEntries,
     cashbookOpeningBalance,
     customers.length,
@@ -2116,11 +2365,19 @@ export function App() {
           <TopBar
             appName={appName}
             appScreenMode={effectiveScreenMode}
+            menuType={effectiveMenuType}
             activeTab={effectiveTab}
             activeSettingsSection={settingsSection}
             showSettingsComponent={showSettingsComponent}
             isAppAdmin={isAppAdmin}
-            onSelectTab={setActiveTab}
+            onSelectTab={(tab) => {
+              if (tab === 'reports') setReportsInitialReport(null);
+              setActiveTab(tab);
+            }}
+            onSelectReport={(report) => {
+              setReportsInitialReport(report);
+              setActiveTab('reports');
+            }}
             onSettingsSectionChange={setSettingsSection}
             onSettingsComponentChange={setShowSettingsComponent}
             settingsWorkspace={settingsWorkspace}
@@ -2161,18 +2418,25 @@ export function App() {
             </main>
           ) : (
             <main className="win11-app-content flex-1 flex min-h-0 overflow-hidden">
-          {isFlyErpMode && (
+          {usesSideNav && (
             <FlyErpSideNav
               isOpen={flyErpSideNavOpen}
+              variant={effectiveMenuType === 'sidebar-icons' ? 'icons' : 'flyerp'}
+              appScreenMode={effectiveScreenMode}
               activeTab={effectiveTab}
               accountsSubtab={accountsSubtab}
               hasPermission={hasPermission}
               onSelectTab={(tab) => {
                 setShowSettingsWorkspace(false);
                 setShowSettingsComponent(false);
+                if (tab === 'reports') setReportsInitialReport(null);
                 setActiveTab(tab);
               }}
               onSelectAccountsSubtab={setAccountsSubtab}
+              onOpenLedger={() => {
+                setReportsInitialReport('LEDGER');
+                setActiveTab('reports');
+              }}
               onOpenCashbook={() => setCashbookModalOpen(true)}
               onCloseMobile={() => {
                 if (typeof window !== 'undefined' && window.innerWidth < 1280) {
@@ -2247,11 +2511,11 @@ export function App() {
                   hasPermission('sales') ? () => setActiveTab('sales') : undefined
                 }
                 onOpenCustomerLedger={
-                  hasPermission('accounts')
+                  hasPermission('reports')
                     ? (customerId) => {
                         setSelectedLedgerCustomerId(customerId);
-                        setAccountsSubtab('ledger');
-                        setActiveTab('accounts');
+                        setReportsInitialReport('LEDGER');
+                        setActiveTab('reports');
                       }
                     : undefined
                 }
@@ -2470,55 +2734,109 @@ export function App() {
                 aria-label={settings.appLanguage === 'ar' ? 'أقسام الحسابات' : 'Accounts sections'}
                 role="tablist"
               >
-                <div className="settings-section-tabs">
-                  {[
-                    { subtab: 'ledger' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'دفتر الحسابات' : 'Ledger' },
-                    { subtab: 'customers' as const, id: 'customers' as NavTab, label: settings.appLanguage === 'ar' ? 'العملاء' : 'Customers' },
-                    { subtab: 'vendors' as const, id: 'vendors' as NavTab, label: settings.appLanguage === 'ar' ? 'الموردون' : 'Vendors' },
-                    { subtab: 'payments' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'المدفوعات والمقبوضات' : 'Payments & Receipts' },
-                  ].filter((tab) => hasPermission(tab.id)).map((tab) => (
-                    <button
-                      key={tab.subtab}
-                      type="button"
-                      role="tab"
-                      aria-selected={
-                        tab.subtab === 'customers'
-                          ? effectiveTab === 'customers'
-                          : tab.subtab === 'vendors'
-                            ? effectiveTab === 'vendors'
-                            : effectiveTab === 'accounts' && accountsSubtab === tab.subtab
-                      }
-                      onClick={() => {
-                        setAccountsSubtab(tab.subtab);
-                        setActiveTab(tab.id);
-                      }}
-                      className={`settings-section-tab${
-                        (tab.subtab === 'customers'
-                          ? effectiveTab === 'customers'
-                          : tab.subtab === 'vendors'
-                            ? effectiveTab === 'vendors'
-                            : effectiveTab === 'accounts' && accountsSubtab === tab.subtab)
-                          ? ' is-active'
-                          : ''
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+                <div className="settings-section-tabs flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[
+                      { subtab: 'overview' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'نظرة عامة' : 'Overview' },
+                      { subtab: 'chart-of-accounts' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'دليل الحسابات' : 'Chart of Accounts' },
+                      { subtab: 'ledger' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'دفتر الأستاذ' : 'Ledger' },
+                      { subtab: 'opening-balance' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'الرصيد الافتتاحي' : 'Opening Balance' },
+                      { subtab: 'customers' as const, id: 'customers' as NavTab, label: settings.appLanguage === 'ar' ? 'العملاء' : 'Customers' },
+                      { subtab: 'vendors' as const, id: 'vendors' as NavTab, label: settings.appLanguage === 'ar' ? 'الموردون' : 'Vendors' },
+                    ].filter((tab) => hasPermission(tab.id)).map((tab) => (
+                      <button
+                        key={tab.subtab}
+                        type="button"
+                        role="tab"
+                        aria-selected={
+                          tab.subtab === 'customers'
+                            ? effectiveTab === 'customers'
+                            : tab.subtab === 'vendors'
+                              ? effectiveTab === 'vendors'
+                              : effectiveTab === 'accounts' && accountsSubtab === tab.subtab
+                        }
+                        onClick={() => {
+                          setAccountsSubtab(tab.subtab);
+                          setActiveTab(tab.id);
+                        }}
+                        className={`settings-section-tab${
+                          (tab.subtab === 'customers'
+                            ? effectiveTab === 'customers'
+                            : tab.subtab === 'vendors'
+                              ? effectiveTab === 'vendors'
+                              : effectiveTab === 'accounts' && accountsSubtab === tab.subtab)
+                            ? ' is-active'
+                            : ''
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCashbookModalOpen(true)}
+                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-800"
+                  >
+                    {settings.appLanguage === 'ar' ? 'المدفوعات والمقبوضات' : 'Payment & Receipts'}
+                  </button>
                 </div>
               </nav>
               <div className="settings-content-scroll min-h-0 flex-1 overflow-y-auto">
-                {effectiveTab === 'accounts' && accountsSubtab === 'ledger' && (
-                  <LedgerView
+                {effectiveTab === 'accounts' && (accountsSubtab === 'overview' || accountsSubtab === 'chart-of-accounts') && (
+                  <AccountsHubView
+                    section={accountsSubtab === 'chart-of-accounts' ? 'chart' : 'overview'}
+                    chartAccounts={chartAccounts}
+                    bankAccounts={bankAccounts}
                     customers={customers}
                     vendors={vendors}
+                    products={products}
                     sales={sales}
-                    purchases={purchases}
                     returnVouchers={salesReturnVouchers}
+                    purchases={purchases}
+                    purchaseReturnVouchers={purchaseReturnVouchers}
                     cashbookEntries={cashbookEntries}
+                    cashbookOpeningBalance={cashbookOpeningBalance}
+                    ledgerOpeningBalances={ledgerOpeningBalances}
                     settings={settings}
-                    initialCustomerId={selectedLedgerCustomerId}
-                    onInitialCustomerSelectionHandled={() => setSelectedLedgerCustomerId(null)}
+                    canManage={hasPermission('accounts')}
+                    onRefreshChart={refreshChartAccounts}
+                    onNavigate={(target) => {
+                      if (target.openCashbook) {
+                        setCashbookModalOpen(true);
+                        return;
+                      }
+                      if (target.subtab) setAccountsSubtab(target.subtab);
+                      setActiveTab(target.tab);
+                    }}
+                  />
+                )}
+
+                {effectiveTab === 'accounts' && accountsSubtab === 'ledger' && (
+                  <LedgerView
+                    sales={sales}
+                    returnVouchers={salesReturnVouchers}
+                    purchases={purchases}
+                    customers={customers}
+                    vendors={vendors}
+                    cashbookEntries={cashbookEntries}
+                    cashbookOpeningBalance={cashbookOpeningBalance}
+                    ledgerOpeningBalances={ledgerOpeningBalances}
+                    bankAccountNames={bankAccounts.map((account) => account.name)}
+                    settings={settings}
+                  />
+                )}
+
+                {effectiveTab === 'accounts' && accountsSubtab === 'opening-balance' && (
+                  <OpeningBalanceView
+                    bankAccounts={bankAccounts}
+                    customers={customers}
+                    vendors={vendors}
+                    openingBalances={ledgerOpeningBalances}
+                    cashbookOpeningBalance={cashbookOpeningBalance}
+                    currency={settings.currencySymbol || 'SAR'}
+                    canManage={hasPermission('accounts')}
+                    onRefresh={refreshLedgerOpeningBalances}
                   />
                 )}
 
@@ -2538,26 +2856,6 @@ export function App() {
                   />
                 )}
 
-                {effectiveTab === 'accounts' && accountsSubtab === 'payments' && hasPermission('accounts') && (
-                  <ReportsView
-                    key="cashbook"
-                    mode="cashbook"
-                    sales={sales}
-                    returnVouchers={salesReturnVouchers}
-                    purchases={purchases}
-                    cashbookEntries={cashbookEntries}
-                    cashbookOpeningBalance={null}
-                    canManageCashbook
-                    onCreateCashbookEntry={handleCreateCashbookEntry}
-                    accountOptions={[
-                      'Cash',
-                      'Bank',
-                      ...customers.map((customer) => customer.name),
-                      ...vendors.map((vendor) => vendor.name),
-                    ]}
-                    settings={settings}
-                  />
-                )}
               </div>
             </div>
           )}
@@ -2641,10 +2939,34 @@ export function App() {
               sales={sales}
               returnVouchers={salesReturnVouchers}
               purchases={purchases}
+              customers={customers}
+              vendors={vendors}
+              products={products}
+              ledgerOpeningBalances={ledgerOpeningBalances}
+              initialReport={reportsInitialReport ?? undefined}
+              ledgerView={
+                <LedgerView
+                  customers={customers}
+                  vendors={vendors}
+                  sales={sales}
+                  purchases={purchases}
+                  returnVouchers={salesReturnVouchers}
+                  cashbookEntries={cashbookEntries}
+                  cashbookOpeningBalance={cashbookOpeningBalance}
+                  settings={settings}
+                  initialCustomerId={selectedLedgerCustomerId}
+                  onInitialCustomerSelectionHandled={() => setSelectedLedgerCustomerId(null)}
+                  ledgerOpeningBalances={ledgerOpeningBalances}
+                  bankAccountNames={bankAccounts.map((account) => account.name)}
+                />
+              }
               cashbookEntries={cashbookEntries}
               cashbookOpeningBalance={cashbookOpeningBalance}
+              bankAccountNames={bankAccounts.map((account) => account.name)}
               canManageCashbook={isAdmin}
               onCreateCashbookEntry={handleCreateCashbookEntry}
+              onUpdateCashbookEntry={handleUpdateCashbookEntry}
+              onDeleteCashbookEntry={handleDeleteCashbookEntry}
               settings={settings}
             />
           )}
@@ -2670,6 +2992,40 @@ export function App() {
                   : undefined
               }
             />
+          )}
+
+          {effectiveTab === 'banking' && hasPermission('banking') && (
+            <BankingView
+              cashbookEntries={cashbookEntries}
+              sales={sales}
+              returnVouchers={salesReturnVouchers}
+              ledgerOpeningBalances={ledgerOpeningBalances}
+              customers={customers}
+              vendors={vendors}
+              settings={settings}
+              canManage={hasPermission('accounts')}
+              onCreateCashbookEntry={handleCreateCashbookEntryAndReturn}
+              onRefreshAppData={fetchAll}
+            />
+          )}
+
+          {effectiveTab === 'ledger' && hasPermission('ledger') && (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <LedgerView
+                sales={sales}
+                returnVouchers={salesReturnVouchers}
+                purchases={purchases}
+                customers={customers}
+                vendors={vendors}
+                cashbookEntries={cashbookEntries}
+                cashbookOpeningBalance={cashbookOpeningBalance}
+                ledgerOpeningBalances={ledgerOpeningBalances}
+                bankAccountNames={bankAccounts.map((account) => account.name)}
+                settings={settings}
+                initialCustomerId={selectedLedgerCustomerId}
+                onInitialCustomerSelectionHandled={() => setSelectedLedgerCustomerId(null)}
+              />
+            </div>
           )}
 
           {effectiveTab === 'settings' && !showSettingsWorkspace && settingsWorkspace}
@@ -2781,15 +3137,53 @@ export function App() {
                 }
               }}
             >
-              <section className="pos-app-shell flex max-h-[calc(100dvh-1rem)] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
-                <header className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
-                  <h2 id="cashbook-modal-title" className="text-sm font-bold text-slate-900">
-                    {settings.appLanguage === 'ar' ? 'دفتر النقدية' : 'Cash Book'}
+              <section className="pos-app-shell flex h-[calc(100dvh-128px)] max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl sm:max-h-[calc(100dvh-2rem)]">
+                <header className="flex shrink-0 items-end justify-between gap-2 border-b border-slate-200 bg-slate-200/75 px-3 pt-2 sm:px-4">
+                  <h2 id="cashbook-modal-title" className="sr-only">
+                    {settings.appLanguage === 'ar' ? 'المدفوعات والمقبوضات' : 'Payment & Receipts'}
                   </h2>
+                  <nav
+                    className="flex min-w-0 flex-1 items-end justify-start gap-1 overflow-x-auto"
+                    role="tablist"
+                    aria-label={settings.appLanguage === 'ar' ? 'المدفوعات والمقبوضات' : 'Payment & Receipts'}
+                  >
+                    {([
+                      {
+                        id: 'PAYMENT' as const,
+                        label: settings.appLanguage === 'ar' ? 'دفعة (صرف)' : 'Payment',
+                      },
+                      {
+                        id: 'RECEIPT' as const,
+                        label: settings.appLanguage === 'ar' ? 'إيصال (قبض)' : 'Receipt',
+                      },
+                      {
+                        id: 'HISTORY' as const,
+                        label: settings.appLanguage === 'ar' ? 'المعاملات' : 'Transactions',
+                      },
+                    ]).map((tab) => {
+                      const active = cashbookModalTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setCashbookModalTab(tab.id)}
+                          className={`relative -mb-px flex h-9 shrink-0 items-center rounded-t-lg px-4 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'z-10 border border-b-0 border-slate-200 bg-white text-slate-900 shadow-[0_-1px_2px_rgba(0,0,0,0.03)]'
+                              : 'border border-transparent text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </nav>
                   <button
                     type="button"
                     onClick={() => setCashbookModalOpen(false)}
-                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    className="mb-1.5 shrink-0 rounded-lg border border-slate-300/80 bg-white/90 px-3 py-1 text-xs font-semibold text-slate-600 transition hover:bg-white hover:text-slate-900"
                   >
                     {settings.appLanguage === 'ar' ? 'إغلاق' : 'Close'}
                   </button>
@@ -2797,19 +3191,34 @@ export function App() {
                 <ReportsView
                   key="cashbook-modal"
                   mode="cashbook"
+                  cashbookTab={cashbookModalTab}
+                  showCashbookTabs={false}
                   sales={sales}
                   returnVouchers={salesReturnVouchers}
                   purchases={purchases}
+                  customers={customers}
+                  vendors={vendors}
                   cashbookEntries={cashbookEntries}
                   cashbookOpeningBalance={cashbookOpeningBalance}
+                  ledgerOpeningBalances={ledgerOpeningBalances}
                   canManageCashbook={hasPermission('accounts')}
                   onCreateCashbookEntry={handleCreateCashbookEntry}
-                  accountOptions={[
-                    'Cash',
-                    'Bank',
-                    ...customers.map((customer) => customer.name),
-                    ...vendors.map((vendor) => vendor.name),
-                  ]}
+                  onUpdateCashbookEntry={handleUpdateCashbookEntry}
+                  onDeleteCashbookEntry={handleDeleteCashbookEntry}
+                  accountOptions={Array.from(
+                    new Set([
+                      'Cash',
+                      ...(bankAccounts.length === 0
+                        ? ['Bank']
+                        : bankAccounts.map((account) => account.name)),
+                      ...chartAccounts
+                        .filter((account) => account.isActive)
+                        .map((account) => account.name),
+                      ...customers.map((customer) => customer.name),
+                      ...vendors.map((vendor) => vendor.name),
+                    ])
+                  )}
+                  bankAccountNames={bankAccounts.map((account) => account.name)}
                   settings={settings}
                 />
               </section>

@@ -15,15 +15,18 @@ import {
   Barcode,
   Files,
   QrCode,
+  Landmark,
+  BookOpen,
   Plus,
   X,
 } from 'lucide-react';
 import { APP_COMPONENTS } from '../types/pos';
-import type { AppComponentId, AppScreenMode, SettingsSectionId, UserSession } from '../types/pos';
+import type { AppComponentId, AppMenuType, AppScreenMode, SettingsSectionId, UserSession } from '../types/pos';
 import type { ErpTicketTabSummary } from '../utils/erpTickets';
 import { useLanguage } from '../i18n/LanguageContext';
 import { SettingsSectionTabs } from './SettingsView';
 import { LauncherAppArt } from './LauncherAppArt';
+import type { ReportTab } from './ReportsView';
 import { hasAnyModuleAccess, hasModuleAction } from '../utils/permissions';
 
 export type NavTab =
@@ -41,6 +44,8 @@ export type NavTab =
   | 'return-register'
   | 'return-history'
   | 'accounts'
+  | 'banking'
+  | 'ledger'
   | 'reports'
   | 'shift'
   | 'settings'
@@ -82,6 +87,11 @@ export interface LauncherSummaryData {
   cashbookInTotal: number;
   cashbookOutTotal: number;
   cashbookEntriesCount: number;
+  bankBalance: number;
+  bankInTotal: number;
+  bankOutTotal: number;
+  bankTransactionsCount: number;
+  bankAccountsCount: number;
   taxRate: number;
   eInvoiceEnabled: boolean;
   paperWidth: string;
@@ -91,11 +101,13 @@ export interface LauncherSummaryData {
 interface TopBarProps {
   appName: string;
   appScreenMode: AppScreenMode;
+  menuType?: AppMenuType;
   activeTab: NavTab;
   activeSettingsSection: SettingsSectionId;
   showSettingsComponent: boolean;
   isAppAdmin: boolean;
   onSelectTab: (tab: NavTab) => void;
+  onSelectReport?: (report: ReportTab) => void;
   onSettingsSectionChange: (section: SettingsSectionId) => void;
   onSettingsComponentChange: (open: boolean) => void;
   settingsWorkspace: React.ReactNode;
@@ -165,7 +177,9 @@ interface HubDestination {
   labelAr: string;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
   tab?: NavTab;
+  reportTab?: ReportTab;
   comingSoon?: boolean;
+  action?: 'open-cashbook';
 }
 
 interface HubModule {
@@ -180,11 +194,13 @@ interface HubModule {
 export const TopBar: React.FC<TopBarProps> = ({
   appName,
   appScreenMode,
+  menuType = 'launcher',
   activeTab,
   activeSettingsSection,
   showSettingsComponent,
   isAppAdmin,
   onSelectTab,
+  onSelectReport,
   onSettingsSectionChange,
   onSettingsComponentChange,
   settingsWorkspace,
@@ -317,6 +333,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   })();
 
   const isFlyErpMode = appScreenMode === 'flyerp';
+  const usesSideNav = menuType === 'sidebar-icons' || menuType === 'sidebar-flyerp';
 
   useEffect(() => {
     if (!openLauncherOnMount) return;
@@ -331,7 +348,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       ? [{
           id: 'sales-entry' as const,
           label: appScreenMode === 'flyerp'
-            ? language === 'ar' ? 'فواتير السفر' : 'Travel Billing'
+            ? language === 'ar' ? 'فاتورة المبيعات' : 'Sales Invoice'
             : language === 'ar' ? 'إدخال المبيعات' : 'Sales Entry',
           icon: FileText,
         }]
@@ -381,9 +398,10 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const hasTabPermission = (tabId: NavTab) => {
     if (!currentUser) return false;
+    const componentId = tabId === 'banking' || tabId === 'ledger' ? 'accounts' : tabId;
     if (
       (!isAppAdmin || currentUser.registeredSystem === true) &&
-      disabledAppComponents.some((component) => component === tabId)
+      disabledAppComponents.some((component) => component === componentId)
     ) return false;
     if (isAppAdmin || currentUser.role === 'admin') return true;
     switch (tabId) {
@@ -413,6 +431,9 @@ export const TopBar: React.FC<TopBarProps> = ({
       case 'vendors':
         return hasAnyModuleAccess(currentUser, 'vendors');
       case 'accounts':
+        return hasAnyModuleAccess(currentUser, 'accounts');
+      case 'banking':
+      case 'ledger':
         return hasAnyModuleAccess(currentUser, 'accounts');
       case 'reports':
         return hasAnyModuleAccess(currentUser, 'reports');
@@ -482,11 +503,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       icon: BarChart3,
       tab: 'reports',
       destinations: [
-        { label: 'Daily Reports', labelAr: 'التقارير اليومية', icon: BarChart3, tab: 'reports' },
-        { label: 'Sales Reports', labelAr: 'تقارير المبيعات', icon: Receipt, tab: 'reports' },
-        { label: 'Purchase Reports', labelAr: 'تقارير المشتريات', icon: FileText, tab: 'reports' },
-        { label: 'Tax Reports', labelAr: 'تقارير الضرائب', icon: Wallet, tab: 'reports' },
-        { label: 'Other Reports', labelAr: 'تقارير أخرى', icon: BarChart3, tab: 'reports' },
+        { label: 'Daily Summary', labelAr: 'الملخص اليومي', icon: BarChart3, tab: 'reports', reportTab: 'DAILY_SUMMARY' },
+        { label: 'Sales Reports', labelAr: 'تقارير المبيعات', icon: Receipt, tab: 'reports', reportTab: 'DETAILED_SALES' },
+        { label: 'Purchase Reports', labelAr: 'تقارير المشتريات', icon: FileText, tab: 'reports', reportTab: 'PURCHASE_SUMMARY' },
+        { label: 'Tax Reports', labelAr: 'تقارير الضرائب', icon: Wallet, tab: 'reports', reportTab: 'TAX' },
+        { label: 'Monthly Summary', labelAr: 'الملخص الشهري', icon: BarChart3, tab: 'reports', reportTab: 'MONTHWISE_SUMMARY' },
       ],
     },
     {
@@ -496,10 +517,8 @@ export const TopBar: React.FC<TopBarProps> = ({
       icon: Wallet,
       tab: 'accounts',
       destinations: [
-        { label: 'Ledger', labelAr: 'دفتر الحسابات', icon: Wallet, tab: 'accounts' },
         { label: 'Customers', labelAr: 'العملاء', icon: Users, tab: 'customers' },
         { label: 'Vendors', labelAr: 'الموردون', icon: Users, tab: 'vendors' },
-        { label: 'Payments & Receipts', labelAr: 'المدفوعات والمقبوضات', icon: Receipt, tab: 'accounts' },
       ],
     },
     {
@@ -522,8 +541,8 @@ export const TopBar: React.FC<TopBarProps> = ({
       destinations: ((appScreenMode === 'erp' || appScreenMode === 'flyerp') && module.id === 'sales'
         ? [{
             ...module.destinations[0],
-            label: appScreenMode === 'flyerp' ? 'Travel Billing' : 'Sales Entry',
-            labelAr: appScreenMode === 'flyerp' ? 'فواتير السفر' : 'إدخال المبيعات',
+            label: appScreenMode === 'flyerp' ? 'Sales Invoice' : 'Sales Entry',
+            labelAr: appScreenMode === 'flyerp' ? 'فاتورة المبيعات' : 'إدخال المبيعات',
             tab: 'sales-entry' as NavTab,
           }]
         : module.destinations).filter(
@@ -553,7 +572,9 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'organization-hr', label: 'HR', labelAr: 'الموارد البشرية', icon: Users, componentId: 'organization-hr', comingSoon: true },
     { id: 'salary-process', label: 'Salary Process', labelAr: 'معالجة الرواتب', icon: Wallet, componentId: 'salary-process', comingSoon: true },
     { id: 'organization-shift', label: 'Shift', labelAr: 'الورديات', icon: Wallet, tab: 'shift' },
-    { id: 'cashbook', label: 'Cash Book', labelAr: 'دفتر النقدية', icon: Wallet, tab: 'accounts', action: 'open-cashbook' },
+    { id: 'cashbook', label: 'Payment & Receipts', labelAr: 'المدفوعات والمقبوضات', icon: Wallet, tab: 'accounts', action: 'open-cashbook' },
+    { id: 'banking', label: 'Banking', labelAr: 'الخدمات المصرفية', icon: Landmark, tab: 'banking' },
+    { id: 'ledger', label: 'Ledger', labelAr: 'دفتر الأستاذ', icon: BookOpen, tab: 'ledger' },
     { id: 'barcode-print', label: 'Barcode Printing', labelAr: 'طباعة الباركود', icon: Barcode, tab: 'barcode-print' },
     { id: 'zatca', label: 'E-Invoicing', labelAr: 'الفوترة الإلكترونية', icon: QrCode, tab: 'zatca' },
   ];
@@ -574,6 +595,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     tab?: NavTab;
     comingSoon?: boolean;
     moduleId?: HubModuleId;
+    reportTab?: ReportTab;
     action?: 'logout' | 'open-cashbook';
   }> = selectedHubModule
     ? selectedHubModule.destinations.map((destination, index) => ({
@@ -640,7 +662,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       ? language === 'ar' ? 'سجل المشتريات' : 'Purchase History'
       : activeTab === 'purchase-return-history'
         ? language === 'ar' ? 'سجل مرتجعات المشتريات' : 'Purchase Return History'
-        : undefined);
+        : activeTab === 'banking'
+          ? language === 'ar' ? 'الخدمات المصرفية' : 'Banking'
+          : activeTab === 'ledger'
+            ? language === 'ar' ? 'دفتر الأستاذ' : 'Ledger'
+            : undefined);
 
   const handleSelectNavigationTab = (tab: NavTab) => {
     onSelectTab(tab);
@@ -733,7 +759,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         };
       case 'accounts':
         return {
-          subtitle: isAr ? 'دفتر الحسابات والعملاء والموردين' : 'Ledger, Customers & Vendors',
+          subtitle: isAr ? 'العملاء والموردون' : 'Customers & Vendors',
           headline: formatMoney(s.pendingReceivables),
           headlineCaption: isAr ? 'ذمم العملاء المستحقة' : 'Customer Receivables',
           badge: {
@@ -794,6 +820,36 @@ export const TopBar: React.FC<TopBarProps> = ({
             { label: isAr ? 'المقبوضات' : 'Cash In', value: formatMoney(s.cashbookInTotal), tone: 'emerald' },
             { label: isAr ? 'المدفوعات' : 'Cash Out', value: formatMoney(s.cashbookOutTotal), tone: 'red' },
             { label: isAr ? 'القيود' : 'Entries', value: String(s.cashbookEntriesCount) },
+          ],
+        };
+      case 'banking':
+        return {
+          subtitle: isAr ? 'الحسابات البنكية وكشوف الحساب والتسوية' : 'Bank Accounts, Statements & Reconciliation',
+          headline: formatMoney(s.bankBalance),
+          headlineCaption: isAr ? 'صافي حركة البنك' : 'Net Bank Activity',
+          badge: {
+            label: isAr ? `${s.bankAccountsCount} حساب` : `${s.bankAccountsCount} Accounts`,
+            tone: 'blue',
+          },
+          metrics: [
+            { label: isAr ? 'إيداعات' : 'Bank In', value: formatMoney(s.bankInTotal), tone: 'emerald' },
+            { label: isAr ? 'سحوبات' : 'Bank Out', value: formatMoney(s.bankOutTotal), tone: 'red' },
+            { label: isAr ? 'الحركات' : 'Transactions', value: String(s.bankTransactionsCount) },
+          ],
+        };
+      case 'ledger':
+        return {
+          subtitle: isAr ? 'دفتر الأستاذ العام وحسابات الأطراف والبنوك' : 'General, Party & Bank Account Ledgers',
+          headline: formatMoney(s.pendingReceivables),
+          headlineCaption: isAr ? 'ذمم العملاء المدينة' : 'Customer Receivables',
+          badge: {
+            label: isAr ? 'دفتر الأستاذ' : 'General Ledger',
+            tone: 'blue',
+          },
+          metrics: [
+            { label: isAr ? 'الذمم المدينة' : 'Receivables', value: formatMoney(s.pendingReceivables), tone: 'blue' },
+            { label: isAr ? 'الذمم الدائنة' : 'Payables', value: formatMoney(s.pendingPayables), tone: 'amber' },
+            { label: isAr ? 'رصيد البنوك' : 'Bank Net', value: formatMoney(s.bankBalance), tone: 'emerald' },
           ],
         };
       case 'sales-return':
@@ -919,7 +975,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (isFlyErpMode) {
+              if (usesSideNav) {
                 onToggleSideNav?.();
                 return;
               }
@@ -933,11 +989,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             }}
             className="p-1.5 -ml-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
             aria-label={
-              isFlyErpMode
+              usesSideNav
                 ? (language === 'ar' ? 'تبديل قائمة التنقل' : 'Toggle navigation panel')
                 : (language === 'ar' ? 'فتح مشغل التطبيقات' : 'Open app launcher')
             }
-            aria-expanded={isFlyErpMode ? sideNavOpen : showLauncher}
+            aria-expanded={usesSideNav ? sideNavOpen : showLauncher}
           >
             <Menu className="w-5 h-5" />
           </button>
@@ -1175,7 +1231,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       </header>
 
-      {!isFlyErpMode && showLauncher && (
+      {!usesSideNav && showLauncher && (
         <div
           className="app-launcher-backdrop fixed inset-x-0 bottom-0 top-14 z-[60] flex items-start justify-center bg-white p-2 sm:p-4"
           onClick={(event) => {
@@ -1288,7 +1344,13 @@ export const TopBar: React.FC<TopBarProps> = ({
                           aria-selected={isActive}
                           disabled={Boolean(destination.comingSoon)}
                           onClick={() => {
-                            if (destination.tab) handleSelectNavigationTab(destination.tab);
+                            if (destination.reportTab && onSelectReport) {
+                              onSelectReport(destination.reportTab);
+                              setShowLauncher(false);
+                              setOpenNavigationGroup(null);
+                            } else if (destination.tab) {
+                              handleSelectNavigationTab(destination.tab);
+                            }
                           }}
                           className={`settings-section-tab${isActive ? ' is-active' : ''}`}
                           title={destination.comingSoon
@@ -1369,6 +1431,10 @@ export const TopBar: React.FC<TopBarProps> = ({
                             onLogout();
                           } else if (entry.action === 'open-cashbook') {
                             onOpenCashbook();
+                            setShowLauncher(false);
+                            setOpenNavigationGroup(null);
+                          } else if (entry.reportTab && onSelectReport) {
+                            onSelectReport(entry.reportTab);
                             setShowLauncher(false);
                             setOpenNavigationGroup(null);
                           } else if (entry.tab) {

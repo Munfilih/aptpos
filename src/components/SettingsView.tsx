@@ -41,6 +41,7 @@ import {
   Moon,
   FileText,
   Globe,
+  LayoutGrid,
   Printer,
   Sun,
   Image as ImageIcon,
@@ -1919,6 +1920,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <option value="en">{t.english}</option>
                 <option value="ar">{t.arabic}</option>
+              </select>
+            </section>
+          )}
+
+          {activeSettingsSection === 'general' && (
+            <section className="settings-item-list settings-item-row settings-input-row">
+              <div className="settings-item-copy">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <LayoutGrid className="h-4 w-4" />
+                  {isRtl ? 'نوع القائمة' : 'Menu Type'}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {isRtl
+                    ? 'اختر طريقة عرض قائمة التنقل الرئيسية في التطبيق.'
+                    : 'Choose how the main navigation menu is displayed.'}
+                </p>
+              </div>
+              <select
+                aria-label={isRtl ? 'نوع القائمة' : 'Menu Type'}
+                value={form.menuType || 'launcher'}
+                onChange={(event) => {
+                  const val = event.currentTarget.value;
+                  const nextMenuType =
+                    val === 'sidebar-icons' || val === 'sidebar-flyerp'
+                      ? val
+                      : 'launcher';
+                  setForm((current) => ({ ...current, menuType: nextMenuType }));
+                }}
+                className="settings-item-control rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              >
+                <option value="launcher">
+                  {isRtl ? 'المشغّل (الافتراضي)' : 'Launcher (Current)'}
+                </option>
+                <option value="sidebar-icons">
+                  {isRtl ? 'شريط جانبي بالأيقونات' : 'Side Bar With Icons'}
+                </option>
+                <option value="sidebar-flyerp">
+                  {isRtl ? 'شريط جانبي (مثل flyERP)' : 'Side Bar (Like flyERP)'}
+                </option>
               </select>
             </section>
           )}

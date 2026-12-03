@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeftRight, ChevronDown, ChevronUp, Copy, FileText, Loader2, Plane, Plus, Printer, Save, Search, Ticket, Trash2, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, ChevronUp, Copy, FileText, Loader2, Plane, Plus, Printer, Save, Search, Settings, Ticket, Trash2, X } from 'lucide-react';
 import type {
   Customer,
   PaymentMethod,
@@ -20,6 +20,11 @@ import { CustomerFormModal } from './CustomerFormModal';
 import { ProductImage } from './ProductImage';
 import { getPrintDocumentFormat } from '../printTemplates/catalog';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
+import {
+  loadErpInvoiceDefaults,
+  saveErpInvoiceDefaults,
+  type ErpDefaultPaymentMethod,
+} from '../utils/erpInvoiceDefaults';
 import {
   CUSTOMER_DISPLAY_CHANNEL,
   getScreenSaverConfigFromSettings,
@@ -155,7 +160,28 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
     }
   }, []);
 
-  const [customerId, setCustomerId] = useState<number | null>(() => savedInitialState?.customerId ?? null);
+  const [invoiceDefaultsLoad] = useState(loadErpInvoiceDefaults);
+  const [defaultCustomerId, setDefaultCustomerId] = useState<number | null>(() =>
+    customers.some((customer) => customer.id === invoiceDefaultsLoad.defaultCustomerId)
+      ? invoiceDefaultsLoad.defaultCustomerId
+      : null
+  );
+  const [defaultPaymentMethod, setDefaultPaymentMethod] = useState<ErpDefaultPaymentMethod>(
+    invoiceDefaultsLoad.defaultPaymentMethod
+  );
+  const [invoiceSettingsOpen, setInvoiceSettingsOpen] = useState(false);
+  const [invoiceSettingsError, setInvoiceSettingsError] = useState<string | null>(
+    invoiceDefaultsLoad.error
+  );
+  const [customerId, setCustomerId] = useState<number | null>(() => {
+    if (savedInitialState && Object.prototype.hasOwnProperty.call(savedInitialState, 'customerId')) {
+      const savedCustomerId = savedInitialState.customerId ?? null;
+      return savedCustomerId !== null && customers.some((customer) => customer.id === savedCustomerId)
+        ? savedCustomerId
+        : null;
+    }
+    return defaultCustomerId;
+  });
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [invoiceDate, setInvoiceDate] = useState(() => savedInitialState?.invoiceDate || getTodayDate());
   const [discountType, setDiscountType] = useState<'fixed' | 'percent'>(
@@ -163,7 +189,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   );
   const [discountValue, setDiscountValue] = useState(() => savedInitialState?.discountValue ?? '0');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
-    () => savedInitialState?.paymentMethod || 'Cash'
+    () => savedInitialState?.paymentMethod || defaultPaymentMethod
   );
   const [cashTendered, setCashTendered] = useState<string | null>(() => savedInitialState?.cashTendered ?? null);
   const [rows, setRows] = useState<TravelSaleRow[]>(
@@ -216,6 +242,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   const methods = useMemo(
     () => [...new Set([
       'Cash',
+      'Card',
       ...(settings.paymentMethods || []).filter((method) => method.toUpperCase() !== 'CREDIT'),
       ...(editingSale ? [editingSale.paymentMethod] : []),
       'Credit',
@@ -233,6 +260,45 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
     [sales]
   );
+  const openInvoiceSettings = () => {
+    const savedDefaults = loadErpInvoiceDefaults();
+    const validCustomerId = customers.some(
+      (customer) => customer.id === savedDefaults.defaultCustomerId
+    )
+      ? savedDefaults.defaultCustomerId
+      : null;
+    setDefaultCustomerId(validCustomerId);
+    setDefaultPaymentMethod(savedDefaults.defaultPaymentMethod);
+    setInvoiceSettingsError(savedDefaults.error);
+    setInvoiceSettingsOpen(true);
+  };
+  const saveInvoiceDefaults = (patch: {
+    defaultCustomerId?: number | null;
+    defaultPaymentMethod?: ErpDefaultPaymentMethod;
+  }) => {
+    try {
+      saveErpInvoiceDefaults(patch);
+      setInvoiceSettingsError(null);
+    } catch (saveError) {
+      setInvoiceSettingsError(
+        saveError instanceof Error
+          ? saveError.message
+          : text('Could not save invoice defaults.', 'تعذر حفظ إعدادات الفاتورة الافتراضية.')
+      );
+    }
+  };
+  const updateDefaultCustomer = (nextCustomerId: number | null) => {
+    setDefaultCustomerId(nextCustomerId);
+    setCustomerId(nextCustomerId);
+    setCustomerSearch('');
+    setCustomerDropdownOpen(false);
+    saveInvoiceDefaults({ defaultCustomerId: nextCustomerId });
+  };
+  const updateDefaultPaymentMethod = (nextMethod: ErpDefaultPaymentMethod) => {
+    setDefaultPaymentMethod(nextMethod);
+    setPaymentMethod(nextMethod);
+    saveInvoiceDefaults({ defaultPaymentMethod: nextMethod });
+  };
   const filteredDraftSales = useMemo(() => {
     const query = draftsSearch.trim();
     if (!query) return draftSales;
@@ -813,11 +879,11 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
     } catch {
       // Ignore storage errors
     }
-    setCustomerId(null);
+    setCustomerId(defaultCustomerId);
     setInvoiceDate(getTodayDate());
     setDiscountType('fixed');
     setDiscountValue('0');
-    setPaymentMethod('Cash');
+    setPaymentMethod(defaultPaymentMethod);
     setCashTendered(null);
     setRows([]);
     setServiceModalRowId(null);
@@ -1008,6 +1074,15 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                 <span className="rounded-full bg-emerald-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                   {draftSales.length}
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={openInvoiceSettings}
+                title={text('Sales invoice settings', 'إعدادات فاتورة المبيعات')}
+                aria-label={text('Sales invoice settings', 'إعدادات فاتورة المبيعات')}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                <Settings className="h-4 w-4" />
               </button>
             </div>
           </div>
@@ -2159,7 +2234,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                   {text('Saved Drafts', 'المسودات المحفوظة')}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  {text('Select a draft invoice to load it into Travel Billing.', 'اختر مسودة فاتورة لتحميلها في شاشة فواتير السفر.')}
+                  {text('Select a draft invoice to load it into Sales Invoice.', 'اختر مسودة فاتورة لتحميلها في شاشة فاتورة المبيعات.')}
                 </p>
               </div>
               <button
@@ -2333,6 +2408,92 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                   })}
                 </div>
               )}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+      {invoiceSettingsOpen && createPortal(
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/50 p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="flyerp-invoice-settings-title"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setInvoiceSettingsOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setInvoiceSettingsOpen(false);
+            }
+          }}
+        >
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="flex max-h-[min(82dvh,620px)] w-full max-w-md flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <header className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <h2 id="flyerp-invoice-settings-title" className="text-sm font-bold text-slate-900">
+                {text('Sales Invoice Settings', 'إعدادات فاتورة المبيعات')}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setInvoiceSettingsOpen(false)}
+                aria-label={text('Close', 'إغلاق')}
+                className="rounded p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+            <div className="space-y-3 overflow-y-auto p-4">
+              {invoiceSettingsError && (
+                <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {invoiceSettingsError}
+                </p>
+              )}
+              <label className="block text-xs font-medium text-slate-700">
+                <span className="mb-1.5 block">{text('Default Customer', 'العميل الافتراضي')}</span>
+                <select
+                  value={
+                    customers.some((customer) => customer.id === defaultCustomerId)
+                      ? String(defaultCustomerId)
+                      : ''
+                  }
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    updateDefaultCustomer(value ? Number(value) : null);
+                  }}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-emerald-600 focus:outline-none"
+                >
+                  <option value="">{text('Walk-in Customer', 'عميل نقدي')}</option>
+                  {customers.map((entry) => (
+                    <option key={entry.id} value={entry.id}>
+                      {isRtl ? entry.nameAr || entry.name : entry.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                <span className="mb-1.5 block">{text('Default Payment Method', 'طريقة الدفع الافتراضية')}</span>
+                <select
+                  value={defaultPaymentMethod}
+                  onChange={(event) => {
+                    const nextMethod =
+                      event.target.value === 'Card'
+                        ? 'Card'
+                        : event.target.value === 'Credit'
+                          ? 'Credit'
+                          : 'Cash';
+                    updateDefaultPaymentMethod(nextMethod);
+                  }}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-emerald-600 focus:outline-none"
+                >
+                  <option value="Cash">{text('Cash', 'نقداً')}</option>
+                  <option value="Card">{text('Card', 'بطاقة')}</option>
+                  <option value="Credit">{text('Credit', 'آجل')}</option>
+                </select>
+              </label>
             </div>
           </div>
         </div>,
