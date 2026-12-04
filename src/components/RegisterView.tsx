@@ -678,6 +678,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     return () => window.cancelAnimationFrame(frame);
   }, [isCancelConfirmationOpen]);
   const [isTenderModalOpen, setIsTenderModalOpen] = useState(false);
+  const tenderCompleteButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!isTenderModalOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      tenderCompleteButtonRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [isTenderModalOpen]);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
   const [isPrintingKot, setIsPrintingKot] = useState(false);
   const [isPreparingKotPreview, setIsPreparingKotPreview] = useState(false);
@@ -1241,7 +1250,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       } else if (e.key === 'F6') {
         e.preventDefault();
         handleHoldCurrentTab();
-      } else if (e.key === 'F9' || e.key === 'F10') {
+      } else if (
+        e.key === 'F9' ||
+        e.key === 'F10' ||
+        (e.altKey && !e.ctrlKey && !e.metaKey && (e.key.toLowerCase() === 's' || e.code === 'KeyS'))
+      ) {
         e.preventDefault();
         if (isTenderModalOpen) {
           const completeSale = completeSaleRef.current;
@@ -3790,8 +3803,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <span className="font-mono font-semibold">{c} {taxAmount.toFixed(2)}</span>
                 </div>
                 <div className="flex items-baseline justify-between border-t border-slate-200 pt-2">
-                  <span className="font-bold text-slate-900">{isRtl ? 'الإجمالي' : 'Total'}</span>
-                  <strong className="checkout-total-value font-mono text-xl font-black text-red-600">{c} {total.toFixed(2)}</strong>
+                  <span className="text-sm sm:text-base font-bold text-slate-900">{isRtl ? 'الإجمالي' : 'Total'}</span>
+                  <strong className="checkout-total-value font-mono text-2xl sm:text-3xl font-black tabular-nums text-red-600">{c} {total.toFixed(2)}</strong>
                 </div>
               </div>
               <div className="mt-2 grid grid-cols-2 gap-2">
@@ -4228,7 +4241,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
                     {isRtl ? 'الإجمالي المستحق' : 'Amount Due'}
                   </span>
-                  <strong className="font-mono text-lg font-extrabold tabular-nums text-blue-800">
+                  <strong className="font-mono text-2xl font-black tabular-nums text-blue-800">
                     {c} {total.toFixed(2)}
                   </strong>
                 </div>
@@ -4381,7 +4394,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       <button
                         key={method}
                         type="button"
-                        onClick={() => handlePaymentMethodSelection(method)}
+                        onClick={() => {
+                          handlePaymentMethodSelection(method);
+                          window.requestAnimationFrame(() => tenderCompleteButtonRef.current?.focus());
+                        }}
                         className={`flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-md border px-2 text-xs font-bold transition-colors ${
                           selected
                             ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
@@ -4445,7 +4461,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       <button
                         key={preset.label}
                         type="button"
-                        onClick={() => setCashTendered(preset.value.toFixed(2))}
+                        onClick={() => {
+                          setCashTendered(preset.value.toFixed(2));
+                          window.requestAnimationFrame(() => tenderCompleteButtonRef.current?.focus());
+                        }}
                         className="rounded border border-slate-200 bg-white py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700"
                       >
                         {preset.label === (isRtl ? 'بالضبط' : 'Exact') ? preset.label : `${c}${preset.label}`}
@@ -4511,10 +4530,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 {isRtl ? 'رجوع' : 'Back'}
               </button>
               <button
+                ref={tenderCompleteButtonRef}
                 type="button"
                 onClick={() => void handleCompleteSale(true)}
                 disabled={!canCompleteSale || isPrintingKot || isPreparingKotPreview || isKotPreviewOpen}
-                className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-700 px-3 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-700 px-3 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 {isSubmitting

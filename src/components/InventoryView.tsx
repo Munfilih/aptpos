@@ -1343,6 +1343,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const [togglingFastMovingId, setTogglingFastMovingId] = useState<number | null>(null);
 
+  const handleToggleFastMovingShowImages = (enabled: boolean) => {
+    if (onSaveFastMovingShowImages) {
+      void onSaveFastMovingShowImages(enabled);
+    } else if (onSaveSettings) {
+      void onSaveSettings({ ...settings, fastMovingShowImages: enabled });
+    }
+  };
+
   const handleToggleFastMoving = async (product: Product) => {
     if (togglingFastMovingId === product.id) return;
     setTogglingFastMovingId(product.id);
@@ -2306,10 +2314,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     : 'Click any card to choose which product displays in that slot on the POS screen.'}
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 sm:self-auto">
-                <Zap className="h-3.5 w-3.5" />
-                {totalAssigned} / 45 {isRtl ? 'مُعيّن' : 'assigned'}
-              </span>
+              <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={isRtl ? 'عرض صور المنتجات في البطاقات سريعة الحركة' : 'Show Product Images'}
+                    checked={Boolean(settings.fastMovingShowImages)}
+                    onChange={(e) => handleToggleFastMovingShowImages(e.target.checked)}
+                    className="h-4 w-4 shrink-0 accent-blue-700"
+                  />
+                  <span>{isRtl ? 'عرض صور المنتجات' : 'Show Product Images'}</span>
+                </label>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
+                  <Zap className="h-3.5 w-3.5" />
+                  {totalAssigned} / 45 {isRtl ? 'مُعيّن' : 'assigned'}
+                </span>
+              </div>
             </div>
 
             {/* 5 Tabs Bar */}
@@ -2601,14 +2622,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               role="switch"
               aria-label={isRtl ? 'عرض صور المنتجات في البطاقات سريعة الحركة' : 'Show Product Images on Fast Moving Cards'}
               checked={Boolean(settings.fastMovingShowImages)}
-              onChange={(e) => {
-                const enabled = e.target.checked;
-                if (onSaveFastMovingShowImages) {
-                  void onSaveFastMovingShowImages(enabled);
-                } else if (onSaveSettings) {
-                  void onSaveSettings({ ...settings, fastMovingShowImages: enabled });
-                }
-              }}
+              onChange={(e) => handleToggleFastMovingShowImages(e.target.checked)}
               className="h-4 w-4 shrink-0 accent-blue-700"
             />
           </div>

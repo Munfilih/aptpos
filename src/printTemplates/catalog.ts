@@ -50,6 +50,13 @@ function createDesignEntries(
         format,
         label: `Compact · ${format}`,
         variant: 'minimal',
+      },
+      {
+        id: `${documentType}-${format.toLowerCase()}-tax-oriented`,
+        documentType,
+        format,
+        label: `Tax Oriented · ${format}`,
+        variant: 'tax-oriented',
       }
     );
   }

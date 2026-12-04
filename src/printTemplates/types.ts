@@ -13,6 +13,7 @@ export type PrintTemplateVariant =
   | 'ledger-detailed'
   | 'tax-standard'
   | 'tax-compact'
+  | 'tax-oriented'
   | 'shift-summary'
   | 'shift-detailed'
   | 'flyerp';

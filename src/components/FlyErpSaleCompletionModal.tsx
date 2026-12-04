@@ -73,9 +73,10 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     Partial<Record<SaleDocument, OneTimeDocumentOverride>>
   >({});
   useEffect(() => {
+    if (busy || showTemplateModal) return;
     const frame = window.requestAnimationFrame(() => doneButtonRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
-  }, [sale.id]);
+  }, [sale.id, busy, showTemplateModal]);
   const isDraftSale = sale.status === 'DRAFT';
   const isFlyErpSale = sale.appScreenMode === 'flyerp';
   const defaultFormatFallback = isFlyErpSale ? 'A4' : (settings.paperWidth || '80mm');
@@ -222,7 +223,27 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
       configuredDecimalPlaces <= 4
       ? configuredDecimalPlaces
       : 2;
-    const currency = settings.currencySymbol || 'SAR';
+    const handleDirectPrintRef = useRef<((docType: SaleDocument) => void) | null>(null);
+  handleDirectPrintRef.current = handleDirectPrint;
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'F12' ||
+        (event.altKey && !event.ctrlKey && !event.metaKey && (event.key.toLowerCase() === 'p' || event.code === 'KeyP'))
+      ) {
+        if (busy || showTemplateModal) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void handleDirectPrintRef.current?.('sales-invoice');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [busy, showTemplateModal]);
+
+  const currency = settings.currencySymbol || 'SAR';
     const formatMoney = (amount: number) =>
       `${currency} ${Number(amount || 0).toFixed(decimalPlaces)}`;
     const date = getInvoiceDateTime(sale.invoiceDate, sale.createdAt)
@@ -442,33 +463,15 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
     }
   }, [sale.id, oneTimeOverrides, settings, canPrintKot]);
 
-  const handleDirectPrint = async (docType: SaleDocument) => {
-    if (busy) return;
+  const handleDirectPrint = (docType: SaleDocument) => {
     setError(null);
     setNotice(null);
-    setBusy(true);
-    setPrintingDirectDoc(docType);
-    try {
-      const job = await getCachedOrCreateJob(docType);
-      const isElectronRuntime = Boolean(window.electronAPI?.isElectron);
-      const printed = await printTemplateJob({ ...job, silent: isElectronRuntime });
-      setNotice(
-        printed
-          ? isElectronRuntime
-            ? text('Sent to printer.', 'تم الإرسال إلى الطابعة.')
-            : text('Print dialog opened.', 'تم فتح نافذة الطباعة.')
-          : text('Printing was cancelled.', 'تم إلغاء الطباعة.')
-      );
-    } catch (printError) {
-      setError(
-        printError instanceof Error
-          ? printError.message
-          : text('Could not print this document.', 'تعذرت طباعة المستند.')
-      );
-    } finally {
-      setBusy(false);
-      setPrintingDirectDoc(null);
-    }
+    const isElectronRuntime = Boolean(window.electronAPI?.isElectron);
+    void getCachedOrCreateJob(docType)
+      .then((job) => printTemplateJob({ ...job, silent: isElectronRuntime }))
+      .catch((printError) => {
+        console.error('Background print failed:', printError);
+      });
   };
 
   const handleSavePdf = async (docTypeOverride: SaleDocument = 'sales-invoice') => {
@@ -516,6 +519,26 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
       setSavingPdfDirectDoc(null);
     }
   };
+
+  const handleDirectPrintRef = useRef<((docType: SaleDocument) => void) | null>(null);
+  handleDirectPrintRef.current = handleDirectPrint;
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'F12' ||
+        (event.altKey && !event.ctrlKey && !event.metaKey && (event.key.toLowerCase() === 'p' || event.code === 'KeyP'))
+      ) {
+        if (busy || showTemplateModal) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void handleDirectPrintRef.current?.('sales-invoice');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [busy, showTemplateModal]);
 
   const currency = settings.currencySymbol || 'SAR';
   const decimals = settings.decimalPoints ?? 2;

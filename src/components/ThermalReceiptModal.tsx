@@ -167,24 +167,42 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
       await openPrintPreview();
       return;
     }
-    const success = await handlePrint();
-    if (success) {
-      onClose();
-    }
+    const usePreviewJob = showPrintPreview && previewHtml && previewPageSize;
+    const previewOverrideHtml = previewHtml;
+    const previewOverridePageSize = previewPageSize;
+    void getOrBuildInvoiceJob()
+      .then((job) =>
+        printTemplateJob(
+          usePreviewJob && previewOverrideHtml && previewOverridePageSize
+            ? { ...job, html: previewOverrideHtml, pageSize: previewOverridePageSize }
+            : job
+        )
+      )
+      .catch((error) => {
+        console.error('Background receipt print failed:', error);
+      });
+    onClose();
   };
 
   useEffect(() => {
+    if (isPrintingReceipt || showPrintPreview) return;
     const timer = setTimeout(() => {
       primaryActionBtnRef.current?.focus();
     }, 50);
     return () => clearTimeout(timer);
-  }, []);
+  }, [isPrintingReceipt, showPrintPreview]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'F12') {
+      if (
+        e.key === 'F12' ||
+        (e.altKey && !e.ctrlKey && !e.metaKey && (e.key.toLowerCase() === 'p' || e.code === 'KeyP'))
+      ) {
         e.preventDefault();
-        void handlePrintAndClose();
+        e.stopPropagation();
+        if (canPrint && !isPrintingReceipt) {
+          void handlePrintAndClose();
+        }
         return;
       }
       if (e.key === 'Enter') {
@@ -209,7 +227,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [onClose, handlePrintAndClose, showPrintPreview]);
+  }, [onClose, handlePrintAndClose, showPrintPreview, canPrint, isPrintingReceipt]);
 
   const returnDetails = returnVouchers
     .map((voucher) => {

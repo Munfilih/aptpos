@@ -31,8 +31,8 @@ const THERMAL_PALETTE = {
 
 const MODERN_TEXT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const MODERN_DIGIT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-const THERMAL_TEXT_FONT = '"Segoe UI", "Tahoma", "Cairo", Arial, sans-serif';
-const THERMAL_DIGIT_FONT = '"Segoe UI", "Tahoma", Arial, sans-serif';
+const THERMAL_TEXT_FONT = 'Arial, Tahoma, sans-serif';
+const THERMAL_DIGIT_FONT = 'Arial, Helvetica, sans-serif';
 const RECEIPT_80MM_FONT = THERMAL_TEXT_FONT;
 
 function stripItemCurrencyPrefix(value: string): string {
@@ -405,6 +405,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
 }) => {
   const isThermal = format === '58mm' || format === '80mm';
   const isCompact = variant === 'minimal';
+  const isTaxOriented = variant === 'tax-oriented';
   const isModern80mm = format === '80mm' && !isCompact;
   const isKot = data.documentType === 'kot';
   const palette = isThermal ? THERMAL_PALETTE : A4_PALETTE;
@@ -614,13 +615,13 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           {data.number && (
             <div style={{ display: 'flex', gap: '4px', fontWeight: isKot ? 800 : 500, fontSize: isKot ? '1.35em' : '1em' }}>
               <span>{isKot ? lbl('Order No', 'رقم الطلب') : lbl('Bill No', 'رقم الفاتورة')} :</span>
-              <span style={{ fontFamily: MODERN_DIGIT_FONT, fontWeight: 700 }}>{data.number}</span>
+              <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontWeight: 700 }}>{data.number}</span>
             </div>
           )}
           {data.date && (
             <div style={{ display: 'flex', gap: '4px', marginTop: '1px' }}>
               <span>{lbl('Date', 'التاريخ')} :</span>
-              <span style={{ fontFamily: MODERN_DIGIT_FONT }}>{data.date}</span>
+              <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{data.date}</span>
             </div>
           )}
           {extraFields.map((field, idx) => (
@@ -790,7 +791,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 }}
               >
                 <span>{lbl('SUM', 'المجموع')}</span>
-                <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
                   {(beforeDiscountTotal || grandTotal)!.value}
                 </span>
               </div>
@@ -802,7 +803,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   {totalQty > 0 ? (
                     <>
                       {lbl('Total Qty', 'إجمالي الكمية')} :{' '}
-                      <span style={{ fontFamily: MODERN_DIGIT_FONT }}>{totalQty.toFixed(2)}</span>
+                      <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{totalQty.toFixed(2)}</span>
                     </>
                   ) : (
                     subtotalTotal ? `${subtotalTotal.label} : ${subtotalTotal.value}` : ''
@@ -814,14 +815,14 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   {beforeDiscountTotal && (
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
                       <span>{lbl('Before Discount', 'الإجمالي قبل الخصم')}</span>
-                      <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                      <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
                         {beforeDiscountTotal.value}
                       </span>
                     </div>
                   )}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
                     <span>{lbl('Discount', 'الخصم')}</span>
-                    <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>
+                    <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>
                       {discountTotal.value.startsWith('−') || discountTotal.value.startsWith('-')
                         ? discountTotal.value
                         : `−${discountTotal.value}`}
@@ -863,7 +864,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               {otherTotals.map((t, idx) => (
                 <div key={`${t.label}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1px' }}>
                   <span><bdi dir="auto">{t.label}</bdi></span>
-                  <span style={{ fontFamily: MODERN_DIGIT_FONT }}>{t.value}</span>
+                  <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{t.value}</span>
                 </div>
               ))}
             </section>
@@ -879,27 +880,27 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
               <span>{paymentField?.value || lbl('Cash', 'نقدي')}</span>
-              <span style={{ fontFamily: MODERN_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
+              <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
                 {paidTotal?.value || grandTotal?.value || '—'}
               </span>
             </div>
             {changeTotal && (
               <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1px', fontSize: '0.94em' }}>
                 <span><bdi dir="auto">{changeTotal.label}</bdi></span>
-                <span style={{ fontFamily: MODERN_DIGIT_FONT }}>{changeTotal.value}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{changeTotal.value}</span>
               </div>
             )}
             {balanceTotal && (
               <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1px', fontWeight: 700, fontSize: '0.94em' }}>
                 <span><bdi dir="auto">{balanceTotal.label}</bdi></span>
-                <span style={{ fontFamily: MODERN_DIGIT_FONT }}>{balanceTotal.value}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{balanceTotal.value}</span>
               </div>
             )}
           </section>
         )}
 
-        {/* ── 7. TAX DETAILS SUMMARY TABLE ─────────────────────────────────── */}
-        {subtotalTotal && taxTotal && grandTotal && (
+        {/* ── 7. TAX DETAILS SUMMARY TABLE (TAX ORIENTED DESIGN) ───────────── */}
+        {isTaxOriented && subtotalTotal && taxTotal && grandTotal && (
           <section style={{ padding: '5px 0', borderBottom: rule, fontSize: '0.9em' }}>
             <div style={{ fontWeight: 700, marginBottom: '3px' }}>
               {lbl('Tax Details', 'تفاصيل الضريبة')} :
@@ -924,11 +925,11 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 gridTemplateColumns: '1.1fr 1fr 1fr 1fr',
                 gap: '4px',
                 padding: '2px 0',
-                fontFamily: MODERN_DIGIT_FONT,
+                fontFamily: THERMAL_DIGIT_FONT,
                 fontVariantNumeric: 'tabular-nums',
               }}
             >
-              <span style={{ fontFamily: MODERN_TEXT_FONT }}>{lbl('VAT', 'ق.م')}</span>
+              <span style={{ fontFamily: THERMAL_TEXT_FONT }}>{lbl('VAT', 'ق.م')}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{subtotalTotal.value}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{taxTotal.value}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{grandTotal.value}</span>
@@ -942,11 +943,11 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 paddingTop: '3px',
                 borderTop: rule,
                 fontWeight: 800,
-                fontFamily: MODERN_DIGIT_FONT,
+                fontFamily: THERMAL_DIGIT_FONT,
                 fontVariantNumeric: 'tabular-nums',
               }}
             >
-              <span style={{ fontFamily: MODERN_TEXT_FONT }}>{lbl('Total', 'الإجمالي')}</span>
+              <span style={{ fontFamily: THERMAL_TEXT_FONT }}>{lbl('Total', 'الإجمالي')}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{subtotalTotal.value}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{taxTotal.value}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{grandTotal.value}</span>
