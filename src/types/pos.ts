@@ -125,8 +125,13 @@ export type UserRole = 'admin' | 'cashier' | 'custom';
 
 export type TaxType = 'inclusive' | 'exclusive';
 
+export interface FastMovingTabConfig {
+  name: string;
+  productIds: Array<number | null>;
+}
+
 export type AppScreenMode = 'pos' | 'rpos' | 'erp' | 'flyerp';
-export type AppMenuType = 'launcher' | 'sidebar-icons' | 'sidebar-flyerp';
+export type AppMenuType = 'launcher' | 'sidebar-flyerp';
 
 export type PosScreenLayout = 'pos' | 'rpos';
 
@@ -231,6 +236,9 @@ export interface ProductFlavor {
   price?: number | null;
 }
 
+export type WarrantyUnit = 'days' | 'months' | 'years';
+export type WarrantyClaimStatus = 'open' | 'in_progress' | 'resolved' | 'replaced' | 'rejected';
+
 export interface Product {
   id: number;
   sku: string;
@@ -247,6 +255,11 @@ export interface Product {
   requiresItinerary?: boolean;
   enableFlavors?: boolean;
   flavors?: ProductFlavor[];
+  warrantyEnabled?: boolean;
+  warrantyDuration?: number;
+  warrantyUnit?: WarrantyUnit;
+  warrantyTerms?: string;
+  fastMoving?: boolean;
   stock: number;
   reorderLevel: number;
   unit: string;
@@ -265,6 +278,9 @@ export interface CartItem {
   lineId?: string;
   scannedBarcode?: string;
   flavor?: string;
+  serialNumber?: string;
+  warrantyDuration?: number;
+  warrantyUnit?: WarrantyUnit;
 }
 
 export type PaymentMethod = 'Cash' | 'Card' | 'Split' | (string & {});
@@ -288,6 +304,37 @@ export interface SaleItem {
   taxRate?: number;
   taxAmount?: number;
   discountAmount?: number;
+  warrantyDuration?: number;
+  warrantyUnit?: WarrantyUnit;
+  warrantyExpiresAt?: string;
+  warrantyTerms?: string;
+  serialNumber?: string;
+}
+
+export interface WarrantyClaim {
+  id: number;
+  claimNumber: string;
+  saleId: number;
+  saleItemId: number;
+  receiptNumber: string;
+  productId: number;
+  productName: string;
+  productNameAr?: string;
+  sku: string;
+  serialNumber?: string;
+  customerId?: number;
+  customerName: string;
+  customerPhone?: string;
+  warrantyDuration?: number;
+  warrantyUnit?: WarrantyUnit;
+  warrantyExpiresAt?: string;
+  issueDescription: string;
+  resolutionNotes?: string;
+  status: WarrantyClaimStatus;
+  claimDate: string;
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Sale {
@@ -362,6 +409,90 @@ export interface SalesReturnVoucher {
   taxRefundAmount: number;
   sourceInvoices: string[];
   items: SalesReturnVoucherItem[];
+}
+
+export type SalesOrderStatus =
+  | 'draft'
+  | 'confirmed'
+  | 'partially_invoiced'
+  | 'invoiced'
+  | 'cancelled';
+
+export interface SalesOrderItem {
+  id: number;
+  orderId: number;
+  productId: number;
+  sku: string;
+  productName: string;
+  nameAr?: string;
+  quantity: number;
+  invoicedQuantity: number;
+  unitPrice: number;
+  discountAmount: number;
+  taxAmount: number;
+  lineTotal: number;
+  unitName?: string;
+}
+
+export interface SalesOrder {
+  id: number;
+  orderNumber: string;
+  createdAt: string;
+  updatedAt: string;
+  orderDate: string;
+  expectedDeliveryDate?: string;
+  status: SalesOrderStatus;
+  customerId?: number;
+  customerName: string;
+  customerPhone?: string;
+  customerTaxNumber?: string;
+  invoiceType: 'b2c' | 'b2b';
+  taxType: 'inclusive' | 'exclusive';
+  subtotal: number;
+  discountAmount: number;
+  taxAmount: number;
+  total: number;
+  advancePaid: number;
+  paymentMethod: PaymentMethod;
+  notes?: string;
+  cashierName: string;
+  convertedSaleId?: number;
+  convertedReceiptNumber?: string;
+  items: SalesOrderItem[];
+}
+
+export interface CreateSalesOrderItemInput {
+  productId: number;
+  sku: string;
+  productName: string;
+  nameAr?: string;
+  quantity: number;
+  unitPrice: number;
+  discountAmount: number;
+  taxAmount: number;
+  lineTotal: number;
+  unitName?: string;
+}
+
+export interface CreateSalesOrderInput {
+  orderDate: string;
+  expectedDeliveryDate?: string;
+  status: 'draft' | 'confirmed';
+  customerId?: number;
+  customerName: string;
+  customerPhone?: string;
+  customerTaxNumber?: string;
+  invoiceType: 'b2c' | 'b2b';
+  taxType: 'inclusive' | 'exclusive';
+  subtotal: number;
+  discountAmount: number;
+  taxAmount: number;
+  total: number;
+  advancePaid: number;
+  paymentMethod: PaymentMethod;
+  notes?: string;
+  cashierName: string;
+  items: CreateSalesOrderItemInput[];
 }
 
 export interface PurchaseItem {
@@ -780,6 +911,8 @@ export interface StoreSettings {
   enableCashReceipt?: boolean;
   posDefaultSearchField?: 'barcode' | 'name' | 'sku' | 'all';
   rposDefaultSearchField?: 'barcode' | 'all';
+  fastMovingTabs?: FastMovingTabConfig[];
+  fastMovingShowImages?: boolean;
   enableFlavorOnBarcodeScan?: boolean;
   enableCounterShift?: boolean;
   enableDailyCounterShift?: boolean;

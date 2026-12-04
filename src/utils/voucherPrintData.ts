@@ -135,6 +135,10 @@ export function buildSalesInvoicePrintData(
       name: item.productName,
       nameAr: item.nameAr,
       description: item.description,
+      warrantyDuration: item.warrantyDuration,
+      warrantyUnit: item.warrantyUnit,
+      warrantyExpiresAt: item.warrantyExpiresAt,
+      itemSerialNumber: item.serialNumber,
       quantity: item.quantity,
       unit: item.unitName,
       unitPrice: getTaxExcludedUnitPrice(

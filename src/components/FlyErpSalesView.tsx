@@ -1042,7 +1042,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
     'mt-1 block w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-600';
 
   return (
-    <div className="flex min-h-0 flex-1 min-w-0 flex-col overflow-y-auto bg-emerald-50/50 p-0">
+    <div className="entry-grid-scroll flex min-h-0 flex-1 min-w-0 flex-col overflow-auto bg-emerald-50/50 p-0">
       <form onSubmit={handleSubmit} className="mx-auto flex min-h-full w-full max-w-[1440px] flex-col border-y border-slate-200 bg-white">
         <section className="border-b border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 sm:px-4">

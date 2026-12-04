@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Edit2, FileText, History, Loader2, Plus, Printer, Save, Search, Settings, Trash2, X } from 'lucide-react';
-import type { Customer, Product, PurchaseEntry, Sale, StoreSettings } from '../types/pos';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardList, Edit2, FileText, History, Loader2, Plus, Printer, Save, Search, Settings, Trash2, X } from 'lucide-react';
+import type { CreateSalesOrderInput, Customer, Product, PurchaseEntry, Sale, SalesOrder, StoreSettings } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { calculateSalesTax, getTaxExcludedUnitPrice } from '../utils/salesTax';
 import { getSaleBalanceDue } from '../utils/saleBalances';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import { matchesSearchTerms, tokenizeSearchTerms } from '../utils/searchTerms';
 import { ERP_INVOICE_PREFERENCES_KEY } from '../utils/erpInvoiceDefaults';
+import { formatWarrantyDuration } from '../utils/warranty';
 import { getPrintDocumentFormat } from '../printTemplates/catalog';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
 import { AppDateInput } from './AppDateInput';
@@ -48,6 +49,13 @@ interface ErpSalesViewProps {
   onEditProduct?: (product: Product) => void;
   onOpenPrintSettings?: () => void;
   onOpenCustomerLedger?: (customerId: number) => void;
+  salesOrders?: SalesOrder[];
+  onOpenSalesOrders?: () => void;
+  onConvertSalesOrder?: (orderId: number) => Promise<{ order: SalesOrder; sale: Sale }>;
+  documentMode?: 'sale' | 'sales-order';
+  cashierName?: string;
+  onSaveSalesOrder?: (input: CreateSalesOrderInput, editingOrderId?: number) => Promise<SalesOrder>;
+  onSalesOrdersInvoiced?: (orderIds: number[], sale: Sale) => void;
 }
 
 type GridField = 'barcode' | 'productSearch' | 'quantity' | 'unit' | 'unitPrice';
@@ -314,7 +322,15 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   onEditProduct,
   onOpenPrintSettings,
   onOpenCustomerLedger,
+  salesOrders = [],
+  onOpenSalesOrders,
+  onConvertSalesOrder,
+  documentMode = 'sale',
+  cashierName = 'System',
+  onSaveSalesOrder,
+  onSalesOrdersInvoiced,
 }) => {
+  const isSalesOrderMode = documentMode === 'sales-order';
   const { isRtl } = useLanguage();
   const currency = settings.currencySymbol || 'SAR';
   const decimalPlaces = settings.decimalPoints ?? 2;
@@ -370,6 +386,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   const [columnEditorOpen, setColumnEditorOpen] = useState(false);
   const [additionalInfoRowId, setAdditionalInfoRowId] = useState<number | null>(null);
   const [additionalInfoDescription, setAdditionalInfoDescription] = useState('');
+  const [additionalInfoSerialNumber, setAdditionalInfoSerialNumber] = useState('');
   const [productSummaryDismissedRowId, setProductSummaryDismissedRowId] = useState<number | null>(null);
   const [productSearchOpenRowId, setProductSearchOpenRowId] = useState<number | null>(null);
   const [activeRowId, setActiveRowId] = useState<number | null>(ticket.rows[0]?.id ?? null);
@@ -387,6 +404,10 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   const productSearchBlurTimeoutRef = useRef<number | null>(null);
   const [draftsModalOpen, setDraftsModalOpen] = useState(false);
   const [draftsSearch, setDraftsSearch] = useState('');
+  const [pendingOrdersModalOpen, setPendingOrdersModalOpen] = useState(false);
+  const [pendingOrdersSearch, setPendingOrdersSearch] = useState('');
+  const [selectedPendingOrderIds, setSelectedPendingOrderIds] = useState<number[]>([]);
+  const [salesOrderSavedNotice, setSalesOrderSavedNotice] = useState<string | null>(null);
   const [printingSaleId, setPrintingSaleId] = useState<number | null>(null);
   const [deletingDraftId, setDeletingDraftId] = useState<number | null>(null);
   const [preferenceLoad] = useState(() =>
@@ -834,7 +855,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   }, [ticket.id, customers]);
 
   useEffect(() => {
-    if (customerModalOpen || draftsModalOpen || settingsModalOpen) return;
+    if (customerModalOpen || draftsModalOpen || pendingOrdersModalOpen || settingsModalOpen) return;
     const handleSaveShortcut = (event: KeyboardEvent) => {
       if (!event.altKey) return;
       const key = event.key.toLowerCase();
@@ -848,7 +869,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     };
     window.addEventListener('keydown', handleSaveShortcut);
     return () => window.removeEventListener('keydown', handleSaveShortcut);
-  }, [customerModalOpen, draftsModalOpen, settingsModalOpen]);
+  }, [customerModalOpen, draftsModalOpen, pendingOrdersModalOpen, settingsModalOpen]);
 
   const customer = customers.find((entry) => entry.id === customerId);
   const customerPendingBalance = useMemo(() => {
@@ -1020,6 +1041,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     if (
       customerModalOpen ||
       draftsModalOpen ||
+      pendingOrdersModalOpen ||
       settingsModalOpen ||
       additionalInfoRowId !== null
     ) return;
@@ -1060,7 +1082,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     };
     window.addEventListener('keydown', handleGlobalType);
     return () => window.removeEventListener('keydown', handleGlobalType);
-  }, [additionalInfoRowId, customerModalOpen, draftsModalOpen, settingsModalOpen]);
+  }, [additionalInfoRowId, customerModalOpen, draftsModalOpen, pendingOrdersModalOpen, settingsModalOpen]);
   const filteredCustomers = useMemo(() => {
     const query = customerSearch.trim().toLocaleLowerCase();
     if (!query) return customers.slice(0, 30);
@@ -1771,7 +1793,74 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
 
     setSaving(true);
     setSavingAsDraft(asDraft);
+    setSalesOrderSavedNotice(null);
     try {
+      if (isSalesOrderMode && onSaveSalesOrder) {
+        const savedOrder = await onSaveSalesOrder(
+          {
+            orderDate: invoiceDate || new Date().toISOString().slice(0, 10),
+            status: asDraft ? 'draft' : 'confirmed',
+            customerId: customer ? customer.id : undefined,
+            customerName: customer?.name || settings.defaultCustomer || 'Walk-in Customer',
+            customerPhone: customer?.phone || undefined,
+            customerTaxNumber: customer?.vatNumber || undefined,
+            invoiceType: customer?.vatNumber ? 'b2b' : 'b2c',
+            taxType: invoiceTaxType,
+            subtotal: totals.subtotal,
+            discountAmount: totals.discountAmount,
+            taxAmount: totals.tax,
+            total: totals.total,
+            advancePaid:
+              paymentMethod === 'Cash' && cashTendered.trim() !== ''
+                ? Math.max(0, Number(cashTendered) || 0)
+                : 0,
+            paymentMethod,
+            notes: notes.trim() || undefined,
+            cashierName,
+            items: billableRows.map((row) => {
+              const prod = products.find((p) => p.id === row.productId);
+              const qty = Number(row.quantity);
+              const price = Number(row.unitPrice);
+              const lineGross = qty * price;
+              const rate = prod?.taxRate ?? settings.taxRate ?? 15;
+              const lineTax =
+                invoiceTaxType === 'inclusive'
+                  ? rate > 0
+                    ? Math.round(((lineGross * rate) / (100 + rate) + Number.EPSILON) * 100) / 100
+                    : 0
+                  : rate > 0
+                    ? Math.round(((lineGross * rate) / 100 + Number.EPSILON) * 100) / 100
+                    : 0;
+              return {
+                productId: row.productId!,
+                sku: row.barcode || prod?.sku || '',
+                productName: prod?.name || row.productSearch,
+                nameAr: prod?.nameAr,
+                quantity: qty,
+                unitPrice: price,
+                discountAmount: 0,
+                taxAmount: lineTax,
+                lineTotal:
+                  invoiceTaxType === 'inclusive' ? lineGross : lineGross + lineTax,
+                unitName: prod?.unit,
+              };
+            }),
+          },
+          ticket.editingSaleId
+        );
+        onCompleteTicket();
+        setCustomerSearch('');
+        setCustomerSearchOpen(false);
+        setProductSearchOpenRowId(null);
+        setError(null);
+        setSalesOrderSavedNotice(
+          isRtl
+            ? `تم حفظ طلب المبيعات ${savedOrder.orderNumber}`
+            : `Saved Sales Order ${savedOrder.orderNumber}`
+        );
+        return;
+      }
+
       const invoiceNumber = ticket.editingReceiptNumber || await ensureInvoiceNumber(ticket);
       const endpoint = ticket.editingSaleId
         ? `/api/sales/${ticket.editingSaleId}/invoice`
@@ -1788,6 +1877,9 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
           customerId: customer ? customer.id : null,
           customerName: customer?.name || settings.defaultCustomer,
           ...(invoicePreferences.allowInvoiceDateEdit ? { invoiceDate } : {}),
+          ...(!asDraft && ticket.sourceOrderIds?.length
+            ? { sourceOrderIds: ticket.sourceOrderIds }
+            : {}),
           discountType,
           discountValue: Math.max(0, Number(discountValue) || 0),
           paymentMethod,
@@ -1803,6 +1895,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             ...(row.unitId ? { unitId: row.unitId } : {}),
             unitPrice: Number(row.unitPrice),
             description: row.remark.trim() || notes.trim(),
+            ...(row.serialNumber?.trim() ? { serialNumber: row.serialNumber.trim() } : {}),
           })),
         }),
       });
@@ -1848,6 +1941,9 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
         }
       }
       onSaleCompleted(result.sale, result.queuedOfflinePrint === true);
+      if (result.sale.status === 'COMPLETED' && ticket.sourceOrderIds?.length) {
+        onSalesOrdersInvoiced?.(ticket.sourceOrderIds, result.sale);
+      }
       onCompleteTicket();
       setCustomerSearch('');
       setCustomerSearchOpen(false);
@@ -1942,6 +2038,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             onDoubleClick={() => {
               if (row.productId === null) return;
               setAdditionalInfoDescription(row.remark);
+              setAdditionalInfoSerialNumber(row.serialNumber || '');
               setAdditionalInfoRowId(row.id);
             }}
             title={
@@ -2308,19 +2405,29 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   };
 
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-slate-100/70 text-slate-900">
+    <section className="entry-grid-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-x-auto overflow-y-hidden bg-slate-100/70 text-slate-900">
       <div className="mx-auto flex min-h-0 min-w-0 w-full max-w-[1440px] flex-1 flex-col border-x border-slate-200 bg-white">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5">
           <div className="flex items-center gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-bold text-slate-900">
-                  {isRtl ? 'فاتورة مبيعات' : 'Sales Invoice Entry'}
+                  {isSalesOrderMode
+                    ? isRtl
+                      ? 'إدخال طلب مبيعات'
+                      : 'Sales Order Entry'
+                    : isRtl
+                      ? 'فاتورة مبيعات'
+                      : 'Sales Invoice Entry'}
                 </h1>
                 <span className="inline-flex items-center rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
-                  {isRtl ? `فاتورة #${ticket.tabNumber}` : ticket.label}
+                  {isSalesOrderMode
+                    ? ticket.editingReceiptNumber || (isRtl ? 'طلب جديد' : 'New Order')
+                    : isRtl
+                      ? `فاتورة #${ticket.tabNumber}`
+                      : ticket.label}
                 </span>
-                {(headerInvoiceNumber || invoiceHistory.length > 0) && (
+                {!isSalesOrderMode && (headerInvoiceNumber || invoiceHistory.length > 0) && (
                   <div
                     dir={isRtl ? 'rtl' : 'ltr'}
                     data-erp-invoice-navigation
@@ -2396,9 +2503,13 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                   ? isRtl
                     ? 'عرض فقط · اختر تعديل الفاتورة لإجراء تغييرات'
                     : 'Read-only · Choose Edit Invoice to make changes'
-                  : isRtl
-                    ? 'aptERP · المبيعات · حفظ Alt+S · مسودة Alt+D'
-                    : 'aptERP · Sales · Save Alt+S · Draft Alt+D'}
+                  : isSalesOrderMode
+                    ? isRtl
+                      ? 'aptERP · طلبات المبيعات · حفظ Alt+S · مسودة Alt+D'
+                      : 'aptERP · Sales Orders · Save Alt+S · Draft Alt+D'
+                    : isRtl
+                      ? 'aptERP · المبيعات · حفظ Alt+S · مسودة Alt+D'
+                      : 'aptERP · Sales · Save Alt+S · Draft Alt+D'}
               </p>
             </div>
           </div>
@@ -2453,17 +2564,32 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setDraftsModalOpen(true)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              onClick={() => setPendingOrdersModalOpen(true)}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
             >
-              <FileText className="h-3.5 w-3.5" />
-              <span>{isRtl ? 'المسودات' : 'Drafts'}</span>
-              {draftSales.length > 0 && (
-                <span className="rounded-full bg-amber-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-amber-950">
-                  {draftSales.length}
+              <ClipboardList className="h-3.5 w-3.5" />
+              <span>{isRtl ? 'الطلبات المعلقة' : 'Pending Orders'}</span>
+              {salesOrders.filter((o) => o.status === 'draft' || o.status === 'confirmed').length > 0 && (
+                <span className="rounded-full bg-blue-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-blue-950">
+                  {salesOrders.filter((o) => o.status === 'draft' || o.status === 'confirmed').length}
                 </span>
               )}
             </button>
+            {!isSalesOrderMode && (
+              <button
+                type="button"
+                onClick={() => setDraftsModalOpen(true)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'المسودات' : 'Drafts'}</span>
+                {draftSales.length > 0 && (
+                  <span className="rounded-full bg-amber-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-amber-950">
+                    {draftSales.length}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               disabled={saving || isNavigatedInvoiceReadOnly}
@@ -2627,10 +2753,22 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
               <span>{error}</span>
             </div>
           )}
+          {salesOrderSavedNotice && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-800">
+              <span>{salesOrderSavedNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSalesOrderSavedNotice(null)}
+                className="text-emerald-700 hover:text-emerald-950"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
 
           <div
             data-erp-invoice-grid
-            className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-white"
+            className="entry-grid-scroll min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-white"
           >
             <table className={`w-full min-w-[1160px] table-fixed border-collapse ${isRtl ? 'text-right' : 'text-left'}`}>
               <thead className="sticky top-0 z-10 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
@@ -3097,9 +3235,13 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                     <Save className="h-4 w-4 shrink-0" />
                     {saving && !savingAsDraft
                       ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
-                      : ticket.editingSaleId
-                        ? (isRtl ? 'إتمام وحفظ الفاتورة (Alt+S)' : 'Complete Invoice (Alt+S)')
-                        : (isRtl ? 'حفظ الفاتورة (Alt+S)' : 'Save Invoice (Alt+S)')}
+                      : isSalesOrderMode
+                        ? ticket.editingSaleId
+                          ? (isRtl ? 'تحديث الطلب (Alt+S)' : 'Update Order (Alt+S)')
+                          : (isRtl ? 'حفظ الطلب (Alt+S)' : 'Save Order (Alt+S)')
+                        : ticket.editingSaleId
+                          ? (isRtl ? 'إتمام وحفظ الفاتورة (Alt+S)' : 'Complete Invoice (Alt+S)')
+                          : (isRtl ? 'حفظ الفاتورة (Alt+S)' : 'Save Invoice (Alt+S)')}
                   </button>
                 </div>
               )}
@@ -3657,6 +3799,417 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             </div>,
             document.body
           )}
+        {pendingOrdersModalOpen &&
+          createPortal(
+            <div
+              dir={isRtl ? 'rtl' : 'ltr'}
+              className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/20 p-3"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="erp-pending-orders-modal-title"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) setPendingOrdersModalOpen(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setPendingOrdersModalOpen(false);
+                }
+              }}
+            >
+              <div
+                dir={isRtl ? 'rtl' : 'ltr'}
+                className="flex max-h-[min(82dvh,640px)] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+              >
+                <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+                  <div>
+                    <h2 id="erp-pending-orders-modal-title" className="text-sm font-bold text-slate-900">
+                      {isRtl ? 'طلبات المبيعات المعلقة' : 'Pending Sales Orders'}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {isRtl
+                        ? 'حمّل الطلب في نافذة المبيعات أو حوّله مباشرة إلى فاتورة.'
+                        : 'Load a pending order into the Sales Window or convert it directly to an invoice.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {onOpenSalesOrders && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingOrdersModalOpen(false);
+                          onOpenSalesOrders();
+                        }}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        {isRtl ? 'إدارة الطلبات' : 'Manage Orders'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPendingOrdersModalOpen(false)}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search
+                      className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 ${
+                        isRtl ? 'right-3' : 'left-3'
+                      }`}
+                    />
+                    <input
+                      type="text"
+                      value={pendingOrdersSearch}
+                      onChange={(e) => setPendingOrdersSearch(e.target.value)}
+                      placeholder={
+                        isRtl ? 'بحث برقم الطلب أو اسم العميل...' : 'Search by order # or customer...'
+                      }
+                      className={`w-full rounded-lg border border-slate-200 bg-white py-1.5 text-xs focus:border-blue-600 focus:outline-none ${
+                        isRtl ? 'pr-8 pl-3' : 'pl-8 pr-3'
+                      }`}
+                    />
+                  </div>
+                  {selectedPendingOrderIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPendingOrderIds([])}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                    >
+                      {isRtl ? 'إلغاء التحديد' : 'Clear Selection'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-3">
+                  {(() => {
+                    const q = pendingOrdersSearch.trim().toLowerCase();
+                    const list = salesOrders.filter((o) => {
+                      if (o.status !== 'draft' && o.status !== 'confirmed') return false;
+                      if (!q) return true;
+                      return (
+                        o.orderNumber.toLowerCase().includes(q) ||
+                        o.customerName.toLowerCase().includes(q) ||
+                        (o.customerPhone || '').toLowerCase().includes(q)
+                      );
+                    });
+                    if (list.length === 0) {
+                      return (
+                        <div className="py-12 text-center text-xs text-slate-400">
+                          {isRtl ? 'لا توجد طلبات مبيعات معلقة' : 'No pending sales orders'}
+                        </div>
+                      );
+                    }
+                    const loadOrdersIntoTicket = (ordersToLoad: SalesOrder[]) => {
+                      if (ordersToLoad.length === 0) return;
+                      const mergedItems: Array<{
+                        productId: number;
+                        sku: string;
+                        productName: string;
+                        quantity: number;
+                        unitPrice: number;
+                      }> = [];
+                      for (const ord of ordersToLoad) {
+                        for (const item of ord.items) {
+                          const existing = mergedItems.find(
+                            (m) =>
+                              m.productId === item.productId &&
+                              m.unitPrice === item.unitPrice
+                          );
+                          if (existing) {
+                            existing.quantity += item.quantity;
+                          } else {
+                            mergedItems.push({
+                              productId: item.productId,
+                              sku: item.sku,
+                              productName: item.productName,
+                              quantity: item.quantity,
+                              unitPrice: item.unitPrice,
+                            });
+                          }
+                        }
+                      }
+                      const loadedRows: ErpSaleRow[] = mergedItems.map((item, idx) => {
+                        const prod = products.find((p) => p.id === item.productId);
+                        return {
+                          id: idx + 1,
+                          productId: item.productId,
+                          barcode: prod?.barcode || item.sku || '',
+                          productSearch: item.productName,
+                          unitId: '',
+                          quantity: String(item.quantity),
+                          unitPrice: String(item.unitPrice),
+                          remark: '',
+                        };
+                      });
+                      const padded = ensureErpRowCapacity(
+                        loadedRows,
+                        loadedRows.length + 1
+                      );
+                      const firstWithCustomer = ordersToLoad.find(
+                        (o) => o.customerId != null
+                      );
+                      const totalDiscount = ordersToLoad.reduce(
+                        (sum, o) => sum + Number(o.discountAmount || 0),
+                        0
+                      );
+                      const orderRefs = ordersToLoad.map((o) => o.orderNumber).join(', ');
+                      const extraNotes = ordersToLoad
+                        .map((o) => o.notes)
+                        .filter(Boolean)
+                        .join(' · ');
+                      onUpdateTicket((current) => ({
+                        ...current,
+                        ...(isSalesOrderMode && ordersToLoad.length === 1
+                          ? {
+                              editingSaleId: ordersToLoad[0].id,
+                              editingReceiptNumber: ordersToLoad[0].orderNumber,
+                            }
+                          : !isSalesOrderMode
+                            ? {
+                                sourceOrderIds: Array.from(
+                                  new Set([
+                                    ...(current.sourceOrderIds || []),
+                                    ...ordersToLoad.map((o) => o.id),
+                                  ])
+                                ),
+                              }
+                            : {}),
+                        customerId: firstWithCustomer?.customerId ?? null,
+                        discountType: 'fixed',
+                        discountValue: String(
+                          Math.round((totalDiscount + Number.EPSILON) * 100) / 100
+                        ),
+                        notes: [
+                          ordersToLoad.length > 1
+                            ? `Orders: ${orderRefs}`
+                            : `Order ${orderRefs}`,
+                          extraNotes,
+                        ]
+                          .filter(Boolean)
+                          .join(' · '),
+                        rateIncludesTax: ordersToLoad[0].taxType === 'inclusive',
+                        rows: padded.rows,
+                        nextRowId: padded.nextRowId,
+                      }));
+                      setSelectedPendingOrderIds([]);
+                      setPendingOrdersModalOpen(false);
+                    };
+
+                    return (
+                      <div className="space-y-2">
+                        {list.map((order) => {
+                          const isChecked = selectedPendingOrderIds.includes(order.id);
+                          return (
+                          <div
+                            key={order.id}
+                            className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 transition-colors ${
+                              isChecked
+                                ? 'border-blue-400 bg-blue-50/50'
+                                : 'border-slate-200 bg-white hover:border-blue-300'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  setSelectedPendingOrderIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, order.id]
+                                      : prev.filter((id) => id !== order.id)
+                                  );
+                                }}
+                                aria-label={`Select ${order.orderNumber}`}
+                                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-xs font-bold text-blue-700">
+                                    {order.orderNumber}
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      order.status === 'confirmed'
+                                        ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                        : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                    }`}
+                                  >
+                                    {order.status === 'confirmed'
+                                      ? isRtl
+                                        ? 'مؤكد'
+                                        : 'Confirmed'
+                                      : isRtl
+                                        ? 'مسودة'
+                                        : 'Draft'}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500">{order.orderDate}</span>
+                                </div>
+                                <div className="mt-0.5 text-xs font-semibold text-slate-900">
+                                  {order.customerName}
+                                  <span className="mx-1.5 text-slate-300">·</span>
+                                  <span className="font-normal text-slate-500">
+                                    {order.items.length} {isRtl ? 'أصناف' : 'items'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <div className="text-end me-2">
+                                <div className="font-mono text-xs font-bold text-slate-900">
+                                  {currency} {order.total.toFixed(decimalPlaces)}
+                                </div>
+                                {order.advancePaid > 0 && (
+                                  <div className="font-mono text-[10px] text-emerald-700">
+                                    {isRtl ? 'دفعة: ' : 'Adv: '}
+                                    {currency} {order.advancePaid.toFixed(decimalPlaces)}
+                                  </div>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => loadOrdersIntoTicket([order])}
+                                className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+                              >
+                                {isRtl ? 'تحميل للمبيعات' : 'Load to Sales'}
+                              </button>
+                            </div>
+                          </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {selectedPendingOrderIds.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-blue-50/70 px-4 py-3">
+                    <div className="text-xs font-semibold text-blue-950">
+                      {isRtl
+                        ? `تم تحديد ${selectedPendingOrderIds.length} طلبات`
+                        : `${selectedPendingOrderIds.length} order${
+                            selectedPendingOrderIds.length > 1 ? 's' : ''
+                          } selected`}
+                      {' · '}
+                      <span className="font-mono">
+                        {currency}{' '}
+                        {salesOrders
+                          .filter((o) => selectedPendingOrderIds.includes(o.id))
+                          .reduce((sum, o) => sum + Number(o.total || 0), 0)
+                          .toFixed(decimalPlaces)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const picked = salesOrders.filter((o) =>
+                          selectedPendingOrderIds.includes(o.id)
+                        );
+                        if (picked.length === 0) return;
+                        const mergedItems: Array<{
+                          productId: number;
+                          sku: string;
+                          productName: string;
+                          quantity: number;
+                          unitPrice: number;
+                        }> = [];
+                        for (const ord of picked) {
+                          for (const item of ord.items) {
+                            const existing = mergedItems.find(
+                              (m) =>
+                                m.productId === item.productId &&
+                                m.unitPrice === item.unitPrice
+                            );
+                            if (existing) {
+                              existing.quantity += item.quantity;
+                            } else {
+                              mergedItems.push({
+                                productId: item.productId,
+                                sku: item.sku,
+                                productName: item.productName,
+                                quantity: item.quantity,
+                                unitPrice: item.unitPrice,
+                              });
+                            }
+                          }
+                        }
+                        const loadedRows: ErpSaleRow[] = mergedItems.map((item, idx) => {
+                          const prod = products.find((p) => p.id === item.productId);
+                          return {
+                            id: idx + 1,
+                            productId: item.productId,
+                            barcode: prod?.barcode || item.sku || '',
+                            productSearch: item.productName,
+                            unitId: '',
+                            quantity: String(item.quantity),
+                            unitPrice: String(item.unitPrice),
+                            remark: '',
+                          };
+                        });
+                        const padded = ensureErpRowCapacity(
+                          loadedRows,
+                          loadedRows.length + 1
+                        );
+                        const firstWithCustomer = picked.find((o) => o.customerId != null);
+                        const totalDiscount = picked.reduce(
+                          (sum, o) => sum + Number(o.discountAmount || 0),
+                          0
+                        );
+                        const orderRefs = picked.map((o) => o.orderNumber).join(', ');
+                        const extraNotes = picked
+                          .map((o) => o.notes)
+                          .filter(Boolean)
+                          .join(' · ');
+                        onUpdateTicket((current) => ({
+                          ...current,
+                          ...(!isSalesOrderMode
+                            ? {
+                                sourceOrderIds: Array.from(
+                                  new Set([
+                                    ...(current.sourceOrderIds || []),
+                                    ...picked.map((o) => o.id),
+                                  ])
+                                ),
+                              }
+                            : {}),
+                          customerId: firstWithCustomer?.customerId ?? null,
+                          discountType: 'fixed',
+                          discountValue: String(
+                            Math.round((totalDiscount + Number.EPSILON) * 100) / 100
+                          ),
+                          notes: [
+                            picked.length > 1
+                              ? `Orders: ${orderRefs}`
+                              : `Order ${orderRefs}`,
+                            extraNotes,
+                          ]
+                            .filter(Boolean)
+                            .join(' · '),
+                          rateIncludesTax: picked[0].taxType === 'inclusive',
+                          rows: padded.rows,
+                          nextRowId: padded.nextRowId,
+                        }));
+                        setSelectedPendingOrderIds([]);
+                        setPendingOrdersModalOpen(false);
+                      }}
+                      className="rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                    >
+                      {isRtl
+                        ? `تحميل الطلبات المحددة (${selectedPendingOrderIds.length}) لفاتورة واحدة`
+                        : `Load ${selectedPendingOrderIds.length} Orders into Single Invoice`}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>,
+            document.body
+          )}
         {additionalInfoRow &&
           createPortal(
             <div
@@ -3678,7 +4231,10 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 dir={isRtl ? 'rtl' : 'ltr'}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  updateRow(additionalInfoRow.id, { remark: additionalInfoDescription });
+                  updateRow(additionalInfoRow.id, {
+                    remark: additionalInfoDescription,
+                    serialNumber: additionalInfoSerialNumber.trim(),
+                  });
                   setAdditionalInfoRowId(null);
                 }}
                 className="w-[min(28rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
@@ -3705,12 +4261,35 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                     <X className="h-4 w-4" />
                   </button>
                 </header>
-                <div className="p-4">
+                <div className="space-y-3 p-4">
+                  {additionalInfoProduct?.warrantyEnabled && (additionalInfoProduct.warrantyDuration ?? 0) > 0 && (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                      <span className="font-semibold">
+                        {isRtl ? 'الضمان:' : 'Warranty:'}
+                      </span>{' '}
+                      {formatWarrantyDuration(
+                        additionalInfoProduct.warrantyDuration,
+                        additionalInfoProduct.warrantyUnit,
+                        isRtl
+                      )}
+                      {additionalInfoProduct.warrantyTerms ? ` — ${additionalInfoProduct.warrantyTerms}` : ''}
+                    </div>
+                  )}
+                  <label className="block text-xs font-semibold text-slate-700">
+                    {isRtl ? 'الرقم التسلسلي / IMEI (اختياري)' : 'Serial Number / IMEI (optional)'}
+                    <input
+                      type="text"
+                      value={additionalInfoSerialNumber}
+                      onChange={(event) => setAdditionalInfoSerialNumber(event.target.value)}
+                      placeholder={isRtl ? 'أدخل الرقم التسلسلي أو IMEI' : 'Enter serial number or IMEI'}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs font-normal text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    />
+                  </label>
                   <label className="block text-xs font-semibold text-slate-700">
                     {isRtl ? 'وصف المنتج' : 'Product Description'}
                     <textarea
                       autoFocus
-                      rows={4}
+                      rows={3}
                       value={additionalInfoDescription}
                       onChange={(event) => setAdditionalInfoDescription(event.target.value)}
                       className="mt-1.5 w-full resize-y rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
@@ -3722,7 +4301,10 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        updateRow(additionalInfoRow.id, { remark: additionalInfoDescription });
+                        updateRow(additionalInfoRow.id, {
+                          remark: additionalInfoDescription,
+                          serialNumber: additionalInfoSerialNumber.trim(),
+                        });
                         setAdditionalInfoRowId(null);
                         onEditProduct(additionalInfoProduct);
                       }}

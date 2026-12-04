@@ -18,6 +18,7 @@ import {
   Landmark,
   BookOpen,
   Plus,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { APP_COMPONENTS } from '../types/pos';
@@ -41,6 +42,7 @@ export type NavTab =
   | 'customers'
   | 'vendors'
   | 'sales'
+  | 'sales-orders'
   | 'return-register'
   | 'return-history'
   | 'accounts'
@@ -51,6 +53,7 @@ export type NavTab =
   | 'settings'
   | 'zatca'
   | 'files'
+  | 'warranty'
   | 'unavailable';
 
 export interface LauncherSummaryData {
@@ -243,7 +246,9 @@ export const TopBar: React.FC<TopBarProps> = ({
     registration: language === 'ar' ? 'التسجيل' : 'Registration',
     updates: language === 'ar' ? 'التحديثات' : 'Software Updates',
   };
-  const [showLauncher, setShowLauncher] = useState(openLauncherOnMount);
+  const [showLauncher, setShowLauncher] = useState(
+    openLauncherOnMount && menuType !== 'sidebar-flyerp'
+  );
   const [openNavigationGroup, setOpenNavigationGroup] = useState<HubModuleId | null>(null);
   const [demoSecondsRemaining, setDemoSecondsRemaining] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(Date.now());
@@ -333,15 +338,22 @@ export const TopBar: React.FC<TopBarProps> = ({
   })();
 
   const isFlyErpMode = appScreenMode === 'flyerp';
-  const usesSideNav = menuType === 'sidebar-icons' || menuType === 'sidebar-flyerp';
+  const usesSideNav = menuType === 'sidebar-flyerp';
+  const isLauncherVisible = !usesSideNav && showLauncher;
+
+  useEffect(() => {
+    if (usesSideNav && showLauncher) {
+      setShowLauncher(false);
+    }
+  }, [usesSideNav, showLauncher]);
 
   useEffect(() => {
     if (!openLauncherOnMount) return;
-    if (!isFlyErpMode) {
+    if (!isFlyErpMode && !usesSideNav) {
       setShowLauncher(true);
     }
     onLauncherOpened?.();
-  }, [isFlyErpMode, openLauncherOnMount, onLauncherOpened]);
+  }, [isFlyErpMode, usesSideNav, openLauncherOnMount, onLauncherOpened]);
 
   const navItems: TopNavItem[] = [
     ...(appScreenMode === 'erp' || appScreenMode === 'flyerp'
@@ -409,6 +421,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       case 'sales-entry':
         return hasModuleAction(currentUser, 'sales', 'add');
       case 'sales':
+      case 'sales-orders':
         return hasAnyModuleAccess(currentUser, 'sales');
       case 'return-register':
         return hasModuleAction(currentUser, 'sales-return', 'add');
@@ -443,6 +456,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         return hasAnyModuleAccess(currentUser, 'files');
       case 'zatca':
         return hasAnyModuleAccess(currentUser, 'zatca');
+      case 'warranty':
+        return hasAnyModuleAccess(currentUser, 'sales') || hasAnyModuleAccess(currentUser, 'inventory');
       case 'settings':
         return hasAnyModuleAccess(currentUser, 'settings');
       default:
@@ -563,7 +578,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }> = [
     { id: 'sales-return', label: 'Sales Return', labelAr: 'مرتجع مبيعات', icon: RotateCcw, tab: 'return-register' },
     { id: 'purchase-return', label: 'Purchase Return', labelAr: 'مرتجع مشتريات', icon: RotateCcw, tab: 'purchase-return-register' },
-    { id: 'sales-order', label: 'Sales Order', labelAr: 'طلب مبيعات', icon: ShoppingBag, componentId: 'sales-order', comingSoon: true },
+    { id: 'sales-order', label: 'Sales Order', labelAr: 'طلب مبيعات', icon: ShoppingBag, componentId: 'sales-order', tab: 'sales-orders' },
     { id: 'sales-quotation', label: 'Sales Quotation', labelAr: 'عرض سعر', icon: FileText, componentId: 'sales-quotation', comingSoon: true },
     { id: 'purchase-order', label: 'Purchase Order', labelAr: 'أمر شراء', icon: Package, componentId: 'purchase-order', comingSoon: true },
     { id: 'purchase-quotation', label: 'Purchase Quotation', labelAr: 'عرض سعر شراء', icon: FileText, componentId: 'purchase-quotation', comingSoon: true },
@@ -576,6 +591,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'banking', label: 'Banking', labelAr: 'الخدمات المصرفية', icon: Landmark, tab: 'banking' },
     { id: 'ledger', label: 'Ledger', labelAr: 'دفتر الأستاذ', icon: BookOpen, tab: 'ledger' },
     { id: 'barcode-print', label: 'Barcode Printing', labelAr: 'طباعة الباركود', icon: Barcode, tab: 'barcode-print' },
+    { id: 'warranty', label: 'Warranty & Claims', labelAr: 'الضمان والمطالبات', icon: ShieldCheck, tab: 'warranty' },
     { id: 'zatca', label: 'E-Invoicing', labelAr: 'الفوترة الإلكترونية', icon: QrCode, tab: 'zatca' },
   ];
   const visibleMenuShortcuts = menuShortcuts.filter(
@@ -666,7 +682,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           ? language === 'ar' ? 'الخدمات المصرفية' : 'Banking'
           : activeTab === 'ledger'
             ? language === 'ar' ? 'دفتر الأستاذ' : 'Ledger'
-            : undefined);
+            : activeTab === 'sales-orders'
+              ? language === 'ar' ? 'طلبات المبيعات' : 'Sales Orders'
+              : undefined);
 
   const handleSelectNavigationTab = (tab: NavTab) => {
     onSelectTab(tab);
@@ -968,10 +986,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <>
       <header className={`win11-titlebar no-print relative h-14 min-w-0 overflow-hidden bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0 ${
-        showLauncher ? 'z-[70]' : 'z-20'
+        showLauncher ? 'z-[70]' : 'z-[45]'
       }`}>
         {/* Zone 1: Brand title & Menu Toggle */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-3">
           <button
             type="button"
             onClick={() => {
@@ -1010,8 +1028,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <span>apt<span className={appName === 'aptERP' ? 'text-violet-700' : appName === 'aptFlyERP' ? 'text-emerald-700' : 'text-blue-700'}>{appName.slice(3)}</span></span>
           </button>
-          {activePageLabel && !(appScreenMode === 'erp' && activeTab === 'sales-entry' && !showLauncher && erpTickets) && (
-            <span className="border-l border-slate-200 pl-2 text-xs font-medium text-slate-600 sm:pl-3">
+          {activePageLabel && !(appScreenMode === 'erp' && activeTab === 'sales-entry' && !isLauncherVisible && erpTickets) && (
+            <span className="hidden truncate border-l border-slate-200 pl-2 text-xs font-medium text-slate-600 sm:inline sm:pl-3">
               {activePageLabel}
             </span>
           )}
@@ -1070,7 +1088,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Zone 2: ERP Multi-Ticket Tabs */}
-        {appScreenMode === 'erp' && activeTab === 'sales-entry' && !showLauncher && erpTickets && hasTabPermission('sales-entry') && (
+        {appScreenMode === 'erp' && activeTab === 'sales-entry' && !isLauncherVisible && erpTickets && hasTabPermission('sales-entry') && (
           <div
             role="tablist"
             aria-label={language === 'ar' ? 'فواتير البيع المفتوحة' : 'Open sales tickets'}
@@ -1078,7 +1096,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             {erpTickets.map((ticket) => {
               const isSelectedOnScreen =
-                ticket.isActive && activeTab === 'sales-entry' && !showLauncher;
+                ticket.isActive && activeTab === 'sales-entry' && !isLauncherVisible;
               const showHoldDot = ticket.isHeld || (!ticket.isActive && ticket.itemCount > 0);
               const displayLabel = language === 'ar' ? `فاتورة #${ticket.tabNumber}` : ticket.label;
               return (
@@ -1206,7 +1224,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               </span>
             )}
             <div
-              className="min-w-0 cursor-pointer text-right"
+              className="hidden min-w-0 cursor-pointer text-right sm:block"
               onDoubleClick={toggleLanguage}
               title={language === 'ar' ? 'انقر مرتين لتغيير اللغة' : 'Double-click to switch language'}
             >
@@ -1233,14 +1251,14 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {!usesSideNav && showLauncher && (
         <div
-          className="app-launcher-backdrop fixed inset-x-0 bottom-0 top-14 z-[60] flex items-start justify-center bg-white p-2 sm:p-4"
+          className="app-launcher-backdrop fixed inset-x-0 bottom-0 top-14 z-[60] flex items-start justify-center bg-white p-1.5 sm:p-4"
           onClick={(event) => {
             if (event.target === event.currentTarget) closeLauncher();
           }}
         >
           <div
             dir={language === 'ar' ? 'rtl' : 'ltr'}
-            className="win11-start-panel relative flex h-[calc(100dvh-4.5rem)] max-h-[calc(100dvh-4.5rem)] w-full max-w-7xl flex-col overflow-hidden rounded-t-3xl p-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:h-[calc(100dvh-5.5rem)] sm:max-h-[calc(100dvh-5.5rem)] sm:rounded-3xl sm:px-7 sm:pb-6 sm:pt-5"
+            className="win11-start-panel relative flex h-full max-h-full w-full max-w-7xl flex-col overflow-hidden rounded-t-2xl p-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:px-7 sm:pb-6 sm:pt-5"
             style={launcherBackgroundDataUrl
               ? {
                   backgroundImage: `linear-gradient(var(--theme-launcher-image-overlay), var(--theme-launcher-image-overlay)), url("${launcherBackgroundDataUrl}")`,
@@ -1252,7 +1270,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             {selectedHubModule?.id === 'settings' ? (
               <>
                 <nav
-                  className="mb-5 flex shrink-0 items-center gap-1 border-b border-slate-300 pb-4 text-sm"
+                  className="mb-3 flex shrink-0 items-center gap-1 border-b border-slate-300 pb-2.5 text-sm sm:mb-5 sm:pb-4"
                   aria-label={language === 'ar' ? 'مسار التنقل' : 'Breadcrumb'}
                 >
                   <button
@@ -1293,26 +1311,28 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <div className="flex min-h-0 flex-1 flex-col">{settingsWorkspace}</div>
                 ) : (
                   <nav
-                    className="min-h-0 flex-1 overflow-y-auto"
+                    className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
                     aria-label={language === 'ar' ? 'مكونات الإعدادات' : 'Settings components'}
                     role="tablist"
                   >
-                    <SettingsSectionTabs
-                      activeSection={null}
-                      isAdmin={currentUser?.role === 'admin'}
-                      isAppAdmin={isAppAdmin}
-                      onSelect={(section) => {
-                        onSettingsSectionChange(section);
-                        onSettingsComponentChange(true);
-                      }}
-                    />
+                    <div className="[&_.settings-section-tabs]:!w-full [&_.settings-section-tabs]:flex-wrap">
+                      <SettingsSectionTabs
+                        activeSection={null}
+                        isAdmin={currentUser?.role === 'admin'}
+                        isAppAdmin={isAppAdmin}
+                        onSelect={(section) => {
+                          onSettingsSectionChange(section);
+                          onSettingsComponentChange(true);
+                        }}
+                      />
+                    </div>
                   </nav>
                 )}
               </>
             ) : selectedHubModule ? (
               <>
                 <nav
-                  className="mb-5 flex shrink-0 items-center gap-1 border-b border-slate-300 pb-4 text-sm"
+                  className="mb-3 flex shrink-0 items-center gap-1 border-b border-slate-300 pb-2.5 text-sm sm:mb-5 sm:pb-4"
                   aria-label={language === 'ar' ? 'مسار التنقل' : 'Breadcrumb'}
                 >
                   <button
@@ -1328,11 +1348,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </span>
                 </nav>
                 <nav
-                  className="settings-section-navigation"
+                  className="settings-section-navigation min-h-0 flex-1 overflow-y-auto overscroll-contain"
                   aria-label={language === 'ar' ? 'مكونات القسم' : 'Section components'}
                   role="tablist"
                 >
-                  <div className="settings-section-tabs">
+                  <div className="settings-section-tabs !w-full flex-wrap">
                     {selectedHubModule.destinations.map((destination, index) => {
                       const label = language === 'ar' ? destination.labelAr : destination.label;
                       const isActive = index === 0;
@@ -1365,14 +1385,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </nav>
               </>
             ) : (
-              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3">
                 {launcherSummary && (
-                  <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200/90 bg-white/95 px-4 py-2.5 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-                    <div className="min-w-0 flex items-center gap-2.5">
+                  <div className="flex flex-col gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 shadow-xs sm:px-4 sm:py-2.5 lg:flex-row lg:items-center lg:justify-between">
+                    <div className="min-w-0 flex items-center gap-2 sm:gap-2.5">
                       <h2 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">
                         {launcherSummary.storeName || appName}
                       </h2>
-                      <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                      <span className="shrink-0 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
                         {appName}
                       </span>
                       <span className="hidden text-xs text-slate-400 sm:inline">
@@ -1382,7 +1402,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                         )}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:gap-4">
                       <div className="flex items-baseline gap-1.5">
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                           {language === 'ar' ? 'اليوم' : 'Today'}
@@ -1413,7 +1433,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </div>
                 )}
 
-                <div className="launcher-grid grid w-full grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="launcher-grid grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 lg:grid-cols-3">
                   {activeLauncherItems.map((entry) => {
                     const Icon = entry.icon;
                     const label = language === 'ar' ? entry.labelAr : entry.label;
@@ -1449,22 +1469,22 @@ export const TopBar: React.FC<TopBarProps> = ({
                             setOpenNavigationGroup(entry.moduleId);
                           }
                         }}
-                        className="group flex min-h-[116px] w-full min-w-0 items-center justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white/95 px-5 py-4 text-start shadow-xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                        className="group flex min-h-[76px] w-full min-w-0 items-center justify-between gap-2.5 rounded-2xl border border-slate-200/90 bg-white/95 px-3 py-2.5 text-start shadow-xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-[96px] sm:gap-3.5 sm:px-4 sm:py-3.5 lg:min-h-[112px] lg:gap-4 lg:px-5 lg:py-4"
                       >
-                        <div className="flex min-w-0 flex-1 items-center gap-4">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3.5 lg:gap-4">
                           <span
                             data-art={isMenuLanding ? entry.id : undefined}
-                            className="win11-launcher-icon relative flex h-14 w-14 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105"
+                            className="win11-launcher-icon relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 sm:h-12 sm:w-12 lg:h-14 lg:w-14"
                           >
                             {isMenuLanding ? (
                               <LauncherAppArt id={entry.id} />
                             ) : (
-                              <Icon strokeWidth={1.75} className="relative z-10 h-7 w-7 text-blue-700" />
+                              <Icon strokeWidth={1.75} className="relative z-10 h-5 w-5 text-blue-700 sm:h-6 sm:w-6 lg:h-7 lg:w-7" />
                             )}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-base font-bold text-slate-900 group-hover:text-blue-700">
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="truncate text-sm font-bold text-slate-900 group-hover:text-blue-700 sm:text-base">
                                 {label}
                               </span>
                               {summary?.badge && (
@@ -1474,11 +1494,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                               )}
                             </div>
                             {!iconOnlyLauncher && summary && (
-                              <div className="mt-1.5 flex items-baseline gap-2 truncate">
-                                <span className="truncate font-mono text-sm font-bold tabular-nums text-slate-700">
+                              <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:mt-1.5">
+                                <span className="truncate font-mono text-xs font-bold tabular-nums text-slate-700 sm:text-sm">
                                   {summary.headline}
                                 </span>
-                                <span className="truncate text-xs text-slate-400">
+                                <span className="truncate text-[11px] text-slate-400 sm:text-xs">
                                   {summary.headlineCaption}
                                 </span>
                               </div>

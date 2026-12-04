@@ -51,8 +51,15 @@ import type {
   CreatePurchaseReturnInput,
   Sale,
   SaleItem,
+  SalesOrder,
+  SalesOrderItem,
+  SalesOrderStatus,
+  CreateSalesOrderInput,
   SalesReturnVoucher,
   CreateSalesReturnVoucherInput,
+  WarrantyClaim,
+  WarrantyClaimStatus,
+  WarrantyUnit,
   ScreenSaverImageItem,
   ScreenSaverTransitionEffect,
   StoreSettings,
@@ -331,6 +338,49 @@ function initSchema(database: Database): void {
       refund_amount REAL NOT NULL DEFAULT 0,
       FOREIGN KEY (return_id) REFERENCES sale_returns(id),
       FOREIGN KEY (sale_item_id) REFERENCES sale_items(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS sales_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_number TEXT UNIQUE NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      order_date TEXT NOT NULL,
+      expected_delivery_date TEXT,
+      status TEXT NOT NULL DEFAULT 'draft',
+      customer_id INTEGER,
+      customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
+      customer_phone TEXT,
+      customer_tax_number TEXT,
+      invoice_type TEXT NOT NULL DEFAULT 'b2c',
+      tax_type TEXT NOT NULL DEFAULT 'inclusive',
+      subtotal REAL NOT NULL DEFAULT 0,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL DEFAULT 0,
+      advance_paid REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'cash',
+      notes TEXT,
+      cashier_name TEXT NOT NULL DEFAULT 'System',
+      converted_sale_id INTEGER,
+      converted_receipt_number TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS sales_order_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      sku TEXT NOT NULL,
+      product_name TEXT NOT NULL,
+      name_ar TEXT,
+      quantity REAL NOT NULL DEFAULT 1,
+      invoiced_quantity REAL NOT NULL DEFAULT 0,
+      unit_price REAL NOT NULL DEFAULT 0,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      line_total REAL NOT NULL DEFAULT 0,
+      unit_name TEXT,
+      FOREIGN KEY (order_id) REFERENCES sales_orders(id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS settings (
@@ -713,6 +763,41 @@ function initSchema(database: Database): void {
     'ALTER TABLE products ADD COLUMN requires_itinerary INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE products ADD COLUMN enable_flavors INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE products ADD COLUMN flavors TEXT NOT NULL DEFAULT "[]"',
+    'ALTER TABLE products ADD COLUMN warranty_enabled INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE products ADD COLUMN warranty_duration INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE products ADD COLUMN warranty_unit TEXT NOT NULL DEFAULT "months"',
+    'ALTER TABLE products ADD COLUMN warranty_terms TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE products ADD COLUMN fast_moving INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE sale_items ADD COLUMN warranty_duration INTEGER',
+    'ALTER TABLE sale_items ADD COLUMN warranty_unit TEXT DEFAULT ""',
+    'ALTER TABLE sale_items ADD COLUMN warranty_expires_at TEXT DEFAULT ""',
+    'ALTER TABLE sale_items ADD COLUMN warranty_terms TEXT DEFAULT ""',
+    'ALTER TABLE sale_items ADD COLUMN serial_number TEXT DEFAULT ""',
+    `CREATE TABLE IF NOT EXISTS warranty_claims (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      claim_number TEXT NOT NULL UNIQUE,
+      sale_id INTEGER NOT NULL,
+      sale_item_id INTEGER NOT NULL,
+      receipt_number TEXT NOT NULL DEFAULT '',
+      product_id INTEGER NOT NULL,
+      product_name TEXT NOT NULL,
+      product_name_ar TEXT DEFAULT '',
+      sku TEXT NOT NULL DEFAULT '',
+      serial_number TEXT DEFAULT '',
+      customer_id INTEGER,
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT DEFAULT '',
+      warranty_duration INTEGER,
+      warranty_unit TEXT DEFAULT '',
+      warranty_expires_at TEXT DEFAULT '',
+      issue_description TEXT NOT NULL,
+      resolution_notes TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      claim_date TEXT NOT NULL,
+      resolved_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
     'ALTER TABLE users ADD COLUMN permissions TEXT DEFAULT ""',
     'ALTER TABLE purchases ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0',
     'CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)',
@@ -1327,6 +1412,30 @@ function normalizeProductFlavors(value: unknown): ProductFlavor[] {
   return result;
 }
 
+function normalizeWarrantyUnit(value: unknown): WarrantyUnit {
+  return value === 'days' || value === 'years' ? value : 'months';
+}
+
+function computeWarrantyExpiry(
+  baseIso: string,
+  duration?: number,
+  unit?: WarrantyUnit
+): string {
+  const numericDuration = Number(duration);
+  if (!Number.isFinite(numericDuration) || numericDuration <= 0) return '';
+  const date = new Date(baseIso);
+  if (Number.isNaN(date.getTime())) return '';
+  const resolvedUnit = normalizeWarrantyUnit(unit);
+  if (resolvedUnit === 'days') {
+    date.setDate(date.getDate() + Math.round(numericDuration));
+  } else if (resolvedUnit === 'years') {
+    date.setFullYear(date.getFullYear() + Math.round(numericDuration));
+  } else {
+    date.setMonth(date.getMonth() + Math.round(numericDuration));
+  }
+  return date.toISOString();
+}
+
 function mapProductRow(row: unknown[]): Product {
   const multiUnits = normalizeProductMultiUnits(
     JSON.parse(String(row[16] || '[]')) as unknown
@@ -1357,6 +1466,11 @@ function mapProductRow(row: unknown[]): Product {
     requiresItinerary: Number(row[17]) === 1,
     enableFlavors: Number(row[18]) === 1,
     flavors,
+    warrantyEnabled: Number(row[20]) === 1,
+    warrantyDuration: row[21] !== undefined && row[21] !== null ? Number(row[21]) : 0,
+    warrantyUnit: normalizeWarrantyUnit(row[22]),
+    warrantyTerms: row[23] ? String(row[23]) : '',
+    fastMoving: Number(row[24]) === 1,
     multiUnits,
     additionalBarcodes: [],
   };
@@ -1389,7 +1503,7 @@ export async function listProducts(filters?: {
 }): Promise<Product[]> {
   const database = await getDb();
   const res = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
      FROM products ORDER BY name ASC`
   );
   if (!res[0]) return [];
@@ -1664,8 +1778,8 @@ export async function createProduct(
   let newId: number;
   try {
     database.run(
-      `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, updated_at, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, updated_at, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.sku.trim(),
         barcode,
@@ -1686,6 +1800,11 @@ export async function createProduct(
         input.requiresItinerary === true ? 1 : 0,
         input.enableFlavors === true ? 1 : 0,
         JSON.stringify(normalizeProductFlavors(input.flavors)),
+        input.warrantyEnabled === true ? 1 : 0,
+        input.warrantyEnabled === true ? Math.max(0, Math.round(Number(input.warrantyDuration) || 0)) : 0,
+        normalizeWarrantyUnit(input.warrantyUnit),
+        (input.warrantyTerms || '').trim(),
+        input.fastMoving === true ? 1 : 0,
       ]
     );
     newId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
@@ -1698,7 +1817,7 @@ export async function createProduct(
   saveDatabase();
 
   const created = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
      FROM products WHERE id = ?`,
     [newId]
   );
@@ -1720,7 +1839,7 @@ export async function updateProduct(
   }
   const database = await getDb();
   const existingRes = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
      FROM products WHERE id = ?`,
     [id]
   );
@@ -1749,7 +1868,7 @@ export async function updateProduct(
   try {
     database.run(
       `UPDATE products
-       SET sku = ?, barcode = ?, name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, updated_at = ?, brand = ?, image_data = ?, image_path = ?, multi_units = ?, requires_itinerary = ?, enable_flavors = ?, flavors = ?
+       SET sku = ?, barcode = ?, name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, updated_at = ?, brand = ?, image_data = ?, image_path = ?, multi_units = ?, requires_itinerary = ?, enable_flavors = ?, flavors = ?, warranty_enabled = ?, warranty_duration = ?, warranty_unit = ?, warranty_terms = ?, fast_moving = ?
        WHERE id = ?`,
       [
         input.sku !== undefined ? input.sku.trim() : current.sku,
@@ -1781,6 +1900,21 @@ export async function updateProduct(
             ? normalizeProductFlavors(input.flavors)
             : current.flavors || []
         ),
+        input.warrantyEnabled !== undefined
+          ? (input.warrantyEnabled ? 1 : 0)
+          : current.warrantyEnabled ? 1 : 0,
+        input.warrantyDuration !== undefined
+          ? Math.max(0, Math.round(Number(input.warrantyDuration) || 0))
+          : (current.warrantyDuration ?? 0),
+        input.warrantyUnit !== undefined
+          ? normalizeWarrantyUnit(input.warrantyUnit)
+          : normalizeWarrantyUnit(current.warrantyUnit),
+        input.warrantyTerms !== undefined
+          ? input.warrantyTerms.trim()
+          : (current.warrantyTerms || ''),
+        input.fastMoving !== undefined
+          ? (input.fastMoving ? 1 : 0)
+          : current.fastMoving ? 1 : 0,
         id,
       ]
     );
@@ -1794,7 +1928,7 @@ export async function updateProduct(
   saveDatabase();
 
   const updatedRes = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
      FROM products WHERE id = ?`,
     [id]
   );
@@ -2052,12 +2186,12 @@ export async function getSettings(): Promise<StoreSettings> {
     categoryCardHeightIn: positiveDimension('categoryCardHeightIn', 3),
     barcodeScanBeep: map.barcodeScanBeep !== 'false',
     menuType: (
-      map.menuType === 'launcher' ||
-      map.menuType === 'sidebar-icons' ||
-      map.menuType === 'sidebar-flyerp'
+      map.menuType === 'launcher' || map.menuType === 'sidebar-flyerp'
         ? map.menuType
-        : undefined
-    ) as 'launcher' | 'sidebar-icons' | 'sidebar-flyerp' | undefined,
+        : map.menuType === 'sidebar-icons'
+          ? 'sidebar-flyerp'
+          : undefined
+    ) as 'launcher' | 'sidebar-flyerp' | undefined,
     allowNegativeStock: map.allowNegativeStock === 'true',
     roundTotalToFiveCents: map.roundTotalToFiveCents === 'true',
     autoPrintReceiptOnSale: map.autoPrintReceiptOnSale !== 'false',
@@ -2130,6 +2264,11 @@ export async function getSettings(): Promise<StoreSettings> {
       if (!map.printDocumentProfiles) return undefined;
       try { return JSON.parse(map.printDocumentProfiles); } catch { return undefined; }
     })(),
+    fastMovingTabs: (() => {
+      if (!map.fastMovingTabs) return undefined;
+      try { return JSON.parse(map.fastMovingTabs); } catch { return undefined; }
+    })(),
+    fastMovingShowImages: map.fastMovingShowImages === 'true',
     appVersion,
     disabledAppComponents,
     versionComponentPolicies,
@@ -2259,7 +2398,8 @@ export async function listSales(): Promise<Sale[]> {
     `SELECT si.id, si.sale_id, si.product_id, si.sku, si.product_name, si.quantity,
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
-            p.tax_rate AS product_tax_rate, si.description, si.unit_cost
+            p.tax_rate AS product_tax_rate, si.description, si.unit_cost,
+            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      ORDER BY si.id ASC`
@@ -2290,6 +2430,11 @@ export async function listSales(): Promise<Sale[]> {
         taxAmount: row[13] === null || row[13] === undefined ? undefined : Number(row[13]),
         discountAmount: row[14] === null || row[14] === undefined ? undefined : Number(row[14]),
         unitCost: row[17] === null || row[17] === undefined ? undefined : Number(row[17]),
+        warrantyDuration: row[18] !== null && row[18] !== undefined ? Number(row[18]) : undefined,
+        warrantyUnit: row[19] ? normalizeWarrantyUnit(row[19]) : undefined,
+        warrantyExpiresAt: row[20] ? String(row[20]) : undefined,
+        warrantyTerms: row[21] ? String(row[21]) : undefined,
+        serialNumber: row[22] ? String(row[22]) : undefined,
       };
       const list = itemsBySale.get(item.saleId) || [];
       list.push(item);
@@ -2398,7 +2543,8 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
     `SELECT si.id, si.sale_id, si.product_id, si.sku, si.product_name, si.quantity,
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
-            p.tax_rate AS product_tax_rate, si.description, si.unit_cost
+            p.tax_rate AS product_tax_rate, si.description, si.unit_cost,
+            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      WHERE si.sale_id = ?
@@ -2444,6 +2590,11 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
       taxAmount: iRow[13] === null || iRow[13] === undefined ? undefined : Number(iRow[13]),
       discountAmount: iRow[14] === null || iRow[14] === undefined ? undefined : Number(iRow[14]),
       unitCost: iRow[17] === null || iRow[17] === undefined ? undefined : Number(iRow[17]),
+      warrantyDuration: iRow[18] !== null && iRow[18] !== undefined ? Number(iRow[18]) : undefined,
+      warrantyUnit: iRow[19] ? normalizeWarrantyUnit(iRow[19]) : undefined,
+      warrantyExpiresAt: iRow[20] ? String(iRow[20]) : undefined,
+      warrantyTerms: iRow[21] ? String(iRow[21]) : undefined,
+      serialNumber: iRow[22] ? String(iRow[22]) : undefined,
       returnedQuantity: returnedQuantities.get(itemId) || 0,
     };
   });
@@ -2530,6 +2681,9 @@ export interface CreateSaleInput {
     unitPrice?: number;
     description?: string;
     flavor?: string;
+    serialNumber?: string;
+    warrantyDuration?: number;
+    warrantyUnit?: WarrantyUnit;
   }>;
 }
 
@@ -2565,6 +2719,10 @@ export async function createSale(input: CreateSaleInput): Promise<{
     unitsPerBase: number;
     taxRate: number;
     description: string;
+    serialNumber: string;
+    warrantyDuration?: number;
+    warrantyUnit?: WarrantyUnit;
+    warrantyTerms: string;
   }> = [];
 
   for (const reqItem of input.items) {
@@ -2572,7 +2730,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
       throw new Error('Product description must be text.');
     }
     const prodRes = database.exec(
-      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors
+      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
        FROM products WHERE id = ?`,
       [reqItem.productId]
     );
@@ -2612,6 +2770,16 @@ export async function createSale(input: CreateSaleInput): Promise<{
           nameAr: product.nameAr ? `${product.nameAr} (${flavor})` : '',
         }
       : product;
+    const warrantyDuration =
+      reqItem.warrantyDuration !== undefined && Number(reqItem.warrantyDuration) > 0
+        ? Math.round(Number(reqItem.warrantyDuration))
+        : product.warrantyEnabled && (product.warrantyDuration ?? 0) > 0
+          ? product.warrantyDuration
+          : undefined;
+    const warrantyUnit =
+      warrantyDuration !== undefined
+        ? normalizeWarrantyUnit(reqItem.warrantyUnit ?? product.warrantyUnit)
+        : undefined;
     resolvedItems.push({
       product: productForSale,
       quantity: reqItem.quantity,
@@ -2623,6 +2791,10 @@ export async function createSale(input: CreateSaleInput): Promise<{
       unitsPerBase,
       taxRate: product.taxRate ?? getDefaultInventoryTaxRate(database),
       description: reqItem.description ?? '',
+      serialNumber: typeof reqItem.serialNumber === 'string' ? reqItem.serialNumber.trim() : '',
+      warrantyDuration,
+      warrantyUnit,
+      warrantyTerms: warrantyDuration !== undefined ? (product.warrantyTerms || '') : '',
     });
   }
 
@@ -2847,13 +3019,18 @@ export async function createSale(input: CreateSaleInput): Promise<{
   const saleId = Number(idRes[0].values[0][0]);
 
   const saleItems: SaleItem[] = [];
+  const warrantyBaseDate = invoiceDate || now;
   for (const [itemIndex, item] of resolvedItems.entries()) {
     const taxLine = taxBreakdown.lines[itemIndex];
+    const warrantyExpiresAt = item.warrantyDuration
+      ? computeWarrantyExpiry(warrantyBaseDate, item.warrantyDuration, item.warrantyUnit)
+      : '';
     database.run(
       `INSERT INTO sale_items (
          sale_id, product_id, sku, product_name, quantity, unit_price, line_total, name_ar, description,
-         unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost,
+         warranty_duration, warranty_unit, warranty_expires_at, warranty_terms, serial_number
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         saleId,
         item.product.id,
@@ -2871,6 +3048,11 @@ export async function createSale(input: CreateSaleInput): Promise<{
         taxLine.taxAmount,
         taxLine.discountAmount,
         item.unitCost,
+        item.warrantyDuration ?? null,
+        item.warrantyUnit ?? '',
+        warrantyExpiresAt,
+        item.warrantyTerms,
+        item.serialNumber,
       ]
     );
     const itemIdRes = database.exec('SELECT last_insert_rowid()');
@@ -2892,6 +3074,11 @@ export async function createSale(input: CreateSaleInput): Promise<{
       taxRate: item.taxRate,
       taxAmount: taxLine.taxAmount,
       discountAmount: taxLine.discountAmount,
+      warrantyDuration: item.warrantyDuration,
+      warrantyUnit: item.warrantyUnit,
+      warrantyExpiresAt: warrantyExpiresAt || undefined,
+      warrantyTerms: item.warrantyTerms || undefined,
+      serialNumber: item.serialNumber || undefined,
     });
 
     if (tracksInventory) {
@@ -6967,6 +7154,10 @@ export async function updateSaleInvoice(
     unitsPerBase: number;
     taxRate: number;
     description: string;
+    serialNumber: string;
+    warrantyDuration?: number;
+    warrantyUnit?: WarrantyUnit;
+    warrantyTerms: string;
   }> = [];
   const requestedQuantities = new Map<number, number>();
   const availableStocks = new Map<number, number>();
@@ -6980,7 +7171,7 @@ export async function updateSaleInvoice(
     }
 
     const productResult = database.exec(
-      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors
+      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
        FROM products WHERE id = ?`,
       [item.productId]
     );
@@ -7009,6 +7200,16 @@ export async function updateSaleInvoice(
       item.unitPrice !== undefined && Number.isFinite(item.unitPrice) && item.unitPrice >= 0
         ? Number(item.unitPrice)
         : defaultUnitPrice;
+    const warrantyDuration =
+      item.warrantyDuration !== undefined && Number(item.warrantyDuration) > 0
+        ? Math.round(Number(item.warrantyDuration))
+        : product.warrantyEnabled && (product.warrantyDuration ?? 0) > 0
+          ? product.warrantyDuration
+          : undefined;
+    const warrantyUnit =
+      warrantyDuration !== undefined
+        ? normalizeWarrantyUnit(item.warrantyUnit ?? product.warrantyUnit)
+        : undefined;
     resolvedItems.push({
       product,
       quantity: item.quantity,
@@ -7020,6 +7221,10 @@ export async function updateSaleInvoice(
       unitsPerBase,
       taxRate: product.taxRate ?? getDefaultInventoryTaxRate(database),
       description: item.description ?? '',
+      serialNumber: typeof item.serialNumber === 'string' ? item.serialNumber.trim() : '',
+      warrantyDuration,
+      warrantyUnit,
+      warrantyTerms: warrantyDuration !== undefined ? (product.warrantyTerms || '') : '',
     });
     requestedQuantities.set(
       product.id,
@@ -7111,13 +7316,18 @@ export async function updateSaleInvoice(
     }
 
     database.run('DELETE FROM sale_items WHERE sale_id = ?', [saleId]);
+    const warrantyBaseDate = invoiceDate || target.createdAt;
     for (const [itemIndex, item] of resolvedItems.entries()) {
       const taxLine = taxBreakdown.lines[itemIndex];
+      const warrantyExpiresAt = item.warrantyDuration
+        ? computeWarrantyExpiry(warrantyBaseDate, item.warrantyDuration, item.warrantyUnit)
+        : '';
       database.run(
         `INSERT INTO sale_items (
            sale_id, product_id, sku, product_name, quantity, unit_price, line_total, name_ar, description,
-           unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost,
+           warranty_duration, warranty_unit, warranty_expires_at, warranty_terms, serial_number
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           saleId,
           item.product.id,
@@ -7135,6 +7345,11 @@ export async function updateSaleInvoice(
           taxLine.taxAmount,
           taxLine.discountAmount,
           item.unitCost,
+          item.warrantyDuration ?? null,
+          item.warrantyUnit ?? '',
+          warrantyExpiresAt,
+          item.warrantyTerms,
+          item.serialNumber,
         ]
       );
     }
@@ -8336,7 +8551,8 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
     `SELECT si.id, si.sale_id, si.product_id, si.sku, si.product_name, si.quantity,
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
-            p.tax_rate AS product_tax_rate, si.description
+            p.tax_rate AS product_tax_rate, si.description,
+            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      WHERE si.sale_id IN (${placeholders})
@@ -8371,6 +8587,11 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
             : undefined,
       taxAmount: row[13] === null || row[13] === undefined ? undefined : Number(row[13]),
       discountAmount: row[14] === null || row[14] === undefined ? undefined : Number(row[14]),
+      warrantyDuration: row[17] !== null && row[17] !== undefined ? Number(row[17]) : undefined,
+      warrantyUnit: row[18] ? normalizeWarrantyUnit(row[18]) : undefined,
+      warrantyExpiresAt: row[19] ? String(row[19]) : undefined,
+      warrantyTerms: row[20] ? String(row[20]) : undefined,
+      serialNumber: row[21] ? String(row[21]) : undefined,
     };
     const list = itemsBySale.get(item.saleId) || [];
     list.push(item);
@@ -8557,4 +8778,608 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
     pendingZatcaCount,
     activeLinkedTerminalsCount,
   };
+}
+
+function mapWarrantyClaimRow(row: unknown[]): WarrantyClaim {
+  return {
+    id: Number(row[0]),
+    claimNumber: String(row[1]),
+    saleId: Number(row[2]),
+    saleItemId: Number(row[3]),
+    receiptNumber: String(row[4] || ''),
+    productId: Number(row[5]),
+    productName: String(row[6] || ''),
+    productNameAr: row[7] ? String(row[7]) : undefined,
+    sku: String(row[8] || ''),
+    serialNumber: row[9] ? String(row[9]) : undefined,
+    customerId: row[10] !== null && row[10] !== undefined ? Number(row[10]) : undefined,
+    customerName: String(row[11] || ''),
+    customerPhone: row[12] ? String(row[12]) : undefined,
+    warrantyDuration: row[13] !== null && row[13] !== undefined ? Number(row[13]) : undefined,
+    warrantyUnit: row[14] ? normalizeWarrantyUnit(row[14]) : undefined,
+    warrantyExpiresAt: row[15] ? String(row[15]) : undefined,
+    issueDescription: String(row[16] || ''),
+    resolutionNotes: row[17] ? String(row[17]) : undefined,
+    status: (String(row[18] || 'open') as WarrantyClaimStatus),
+    claimDate: String(row[19] || ''),
+    resolvedAt: row[20] ? String(row[20]) : undefined,
+    createdAt: String(row[21] || ''),
+    updatedAt: String(row[22] || ''),
+  };
+}
+
+const WARRANTY_CLAIM_COLUMNS = `
+  id, claim_number, sale_id, sale_item_id, receipt_number,
+  product_id, product_name, product_name_ar, sku, serial_number,
+  customer_id, customer_name, customer_phone, warranty_duration, warranty_unit,
+  warranty_expires_at, issue_description, resolution_notes, status,
+  claim_date, resolved_at, created_at, updated_at
+`;
+
+export async function listWarrantyClaims(): Promise<WarrantyClaim[]> {
+  const database = await getDb();
+  const res = database.exec(
+    `SELECT ${WARRANTY_CLAIM_COLUMNS} FROM warranty_claims ORDER BY id DESC`
+  );
+  if (!res[0]) return [];
+  return res[0].values.map(mapWarrantyClaimRow);
+}
+
+export async function createWarrantyClaim(input: {
+  saleId: number;
+  saleItemId: number;
+  serialNumber?: string;
+  customerPhone?: string;
+  issueDescription: string;
+  status?: WarrantyClaimStatus;
+  resolutionNotes?: string;
+  claimDate?: string;
+}): Promise<WarrantyClaim> {
+  const database = await getDb();
+  const issueDescription = (input.issueDescription || '').trim();
+  if (!issueDescription) {
+    throw new Error('Issue description is required.');
+  }
+
+  const saleRes = database.exec(
+    `SELECT s.id, s.receipt_number, s.customer_id, s.customer_name, c.phone
+     FROM sales s
+     LEFT JOIN customers c ON c.id = s.customer_id
+     WHERE s.id = ?`,
+    [input.saleId]
+  );
+  const saleRow = saleRes[0]?.values[0];
+  if (!saleRow) {
+    throw new Error(`Sale #${input.saleId} not found.`);
+  }
+
+  const itemRes = database.exec(
+    `SELECT id, product_id, product_name, name_ar, sku, serial_number,
+            warranty_duration, warranty_unit, warranty_expires_at
+     FROM sale_items WHERE id = ? AND sale_id = ?`,
+    [input.saleItemId, input.saleId]
+  );
+  const itemRow = itemRes[0]?.values[0];
+  if (!itemRow) {
+    throw new Error(`Sale item #${input.saleItemId} not found.`);
+  }
+
+  const now = new Date().toISOString();
+  const claimDate = input.claimDate?.trim() || now.slice(0, 10);
+  const status: WarrantyClaimStatus =
+    input.status === 'in_progress' ||
+    input.status === 'resolved' ||
+    input.status === 'replaced' ||
+    input.status === 'rejected'
+      ? input.status
+      : 'open';
+  const resolvedAt =
+    status === 'resolved' || status === 'replaced' || status === 'rejected' ? now : '';
+
+  const maxIdRes = database.exec('SELECT COALESCE(MAX(id), 0) + 1 FROM warranty_claims');
+  const nextSeq = Number(maxIdRes[0]?.values[0]?.[0] || 1);
+  const claimNumber = `WC-${String(nextSeq).padStart(5, '0')}`;
+
+  database.run(
+    `INSERT INTO warranty_claims (
+       claim_number, sale_id, sale_item_id, receipt_number,
+       product_id, product_name, product_name_ar, sku, serial_number,
+       customer_id, customer_name, customer_phone, warranty_duration, warranty_unit,
+       warranty_expires_at, issue_description, resolution_notes, status,
+       claim_date, resolved_at, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      claimNumber,
+      Number(saleRow[0]),
+      Number(itemRow[0]),
+      String(saleRow[1] || ''),
+      Number(itemRow[1]),
+      String(itemRow[2] || ''),
+      String(itemRow[3] || ''),
+      String(itemRow[4] || ''),
+      (input.serialNumber !== undefined ? input.serialNumber : String(itemRow[5] || '')).trim(),
+      saleRow[2] !== null && saleRow[2] !== undefined ? Number(saleRow[2]) : null,
+      String(saleRow[3] || ''),
+      (input.customerPhone !== undefined ? input.customerPhone : String(saleRow[4] || '')).trim(),
+      itemRow[6] !== null && itemRow[6] !== undefined ? Number(itemRow[6]) : null,
+      String(itemRow[7] || ''),
+      String(itemRow[8] || ''),
+      issueDescription,
+      (input.resolutionNotes || '').trim(),
+      status,
+      claimDate,
+      resolvedAt,
+      now,
+      now,
+    ]
+  );
+
+  const idRes = database.exec('SELECT last_insert_rowid()');
+  const newId = Number(idRes[0].values[0][0]);
+  saveDatabase();
+
+  const created = database.exec(
+    `SELECT ${WARRANTY_CLAIM_COLUMNS} FROM warranty_claims WHERE id = ?`,
+    [newId]
+  );
+  return mapWarrantyClaimRow(created[0].values[0]);
+}
+
+export async function updateWarrantyClaim(
+  id: number,
+  input: {
+    status?: WarrantyClaimStatus;
+    resolutionNotes?: string;
+    issueDescription?: string;
+    serialNumber?: string;
+    customerPhone?: string;
+  }
+): Promise<WarrantyClaim | null> {
+  const database = await getDb();
+  const existing = database.exec(
+    `SELECT ${WARRANTY_CLAIM_COLUMNS} FROM warranty_claims WHERE id = ?`,
+    [id]
+  );
+  if (!existing[0]?.values[0]) return null;
+  const current = mapWarrantyClaimRow(existing[0].values[0]);
+
+  const status: WarrantyClaimStatus =
+    input.status === 'open' ||
+    input.status === 'in_progress' ||
+    input.status === 'resolved' ||
+    input.status === 'replaced' ||
+    input.status === 'rejected'
+      ? input.status
+      : current.status;
+  const now = new Date().toISOString();
+  const resolvedAt =
+    status === 'resolved' || status === 'replaced' || status === 'rejected'
+      ? current.resolvedAt || now
+      : '';
+
+  database.run(
+    `UPDATE warranty_claims
+     SET status = ?, resolution_notes = ?, issue_description = ?,
+         serial_number = ?, customer_phone = ?, resolved_at = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      status,
+      input.resolutionNotes !== undefined
+        ? input.resolutionNotes.trim()
+        : (current.resolutionNotes || ''),
+      input.issueDescription !== undefined
+        ? input.issueDescription.trim() || current.issueDescription
+        : current.issueDescription,
+      input.serialNumber !== undefined
+        ? input.serialNumber.trim()
+        : (current.serialNumber || ''),
+      input.customerPhone !== undefined
+        ? input.customerPhone.trim()
+        : (current.customerPhone || ''),
+      resolvedAt,
+      now,
+      id,
+    ]
+  );
+  saveDatabase();
+
+  const updated = database.exec(
+    `SELECT ${WARRANTY_CLAIM_COLUMNS} FROM warranty_claims WHERE id = ?`,
+    [id]
+  );
+  return mapWarrantyClaimRow(updated[0].values[0]);
+}
+
+export async function deleteWarrantyClaim(id: number): Promise<boolean> {
+  const database = await getDb();
+  const existing = database.exec('SELECT 1 FROM warranty_claims WHERE id = ?', [id]);
+  if (!existing[0]?.values[0]) return false;
+  database.run('DELETE FROM warranty_claims WHERE id = ?', [id]);
+  saveDatabase();
+  return true;
+}
+
+// ─── Sales Orders ───────────────────────────────────────────────────────────
+
+function mapSalesOrderItemRow(row: unknown[]): SalesOrderItem {
+  return {
+    id: Number(row[0]),
+    orderId: Number(row[1]),
+    productId: Number(row[2]),
+    sku: String(row[3] || ''),
+    productName: String(row[4] || ''),
+    nameAr: row[5] ? String(row[5]) : undefined,
+    quantity: Number(row[6] || 0),
+    invoicedQuantity: Number(row[7] || 0),
+    unitPrice: Number(row[8] || 0),
+    discountAmount: Number(row[9] || 0),
+    taxAmount: Number(row[10] || 0),
+    lineTotal: Number(row[11] || 0),
+    unitName: row[12] ? String(row[12]) : undefined,
+  };
+}
+
+function mapSalesOrderRow(row: unknown[], items: SalesOrderItem[]): SalesOrder {
+  return {
+    id: Number(row[0]),
+    orderNumber: String(row[1] || ''),
+    createdAt: String(row[2] || ''),
+    updatedAt: String(row[3] || ''),
+    orderDate: String(row[4] || ''),
+    expectedDeliveryDate: row[5] ? String(row[5]) : undefined,
+    status: (String(row[6] || 'draft') as SalesOrderStatus),
+    customerId: row[7] != null ? Number(row[7]) : undefined,
+    customerName: String(row[8] || 'Walk-in Customer'),
+    customerPhone: row[9] ? String(row[9]) : undefined,
+    customerTaxNumber: row[10] ? String(row[10]) : undefined,
+    invoiceType: row[11] === 'b2b' ? 'b2b' : 'b2c',
+    taxType: row[12] === 'exclusive' ? 'exclusive' : 'inclusive',
+    subtotal: Number(row[13] || 0),
+    discountAmount: Number(row[14] || 0),
+    taxAmount: Number(row[15] || 0),
+    total: Number(row[16] || 0),
+    advancePaid: Number(row[17] || 0),
+    paymentMethod: (String(row[18] || 'cash') as PaymentMethod),
+    notes: row[19] ? String(row[19]) : undefined,
+    cashierName: String(row[20] || 'System'),
+    convertedSaleId: row[21] != null ? Number(row[21]) : undefined,
+    convertedReceiptNumber: row[22] ? String(row[22]) : undefined,
+    items,
+  };
+}
+
+const SALES_ORDER_COLUMNS = `
+  id, order_number, created_at, updated_at, order_date, expected_delivery_date,
+  status, customer_id, customer_name, customer_phone, customer_tax_number,
+  invoice_type, tax_type, subtotal, discount_amount, tax_amount, total,
+  advance_paid, payment_method, notes, cashier_name, converted_sale_id,
+  converted_receipt_number
+`;
+
+const SALES_ORDER_ITEM_COLUMNS = `
+  id, order_id, product_id, sku, product_name, name_ar, quantity,
+  invoiced_quantity, unit_price, discount_amount, tax_amount, line_total, unit_name
+`;
+
+export async function getSalesOrders(): Promise<SalesOrder[]> {
+  const database = await getDb();
+  const ordersRes = database.exec(
+    `SELECT ${SALES_ORDER_COLUMNS} FROM sales_orders ORDER BY id DESC`
+  );
+  if (!ordersRes[0]?.values.length) return [];
+
+  const itemsRes = database.exec(
+    `SELECT ${SALES_ORDER_ITEM_COLUMNS} FROM sales_order_items ORDER BY id ASC`
+  );
+  const itemsByOrder = new Map<number, SalesOrderItem[]>();
+  if (itemsRes[0]?.values.length) {
+    for (const row of itemsRes[0].values) {
+      const item = mapSalesOrderItemRow(row);
+      const list = itemsByOrder.get(item.orderId) || [];
+      list.push(item);
+      itemsByOrder.set(item.orderId, list);
+    }
+  }
+
+  return ordersRes[0].values.map((row) =>
+    mapSalesOrderRow(row, itemsByOrder.get(Number(row[0])) || [])
+  );
+}
+
+export async function getSalesOrderById(id: number): Promise<SalesOrder | null> {
+  const database = await getDb();
+  const orderRes = database.exec(
+    `SELECT ${SALES_ORDER_COLUMNS} FROM sales_orders WHERE id = ?`,
+    [id]
+  );
+  if (!orderRes[0]?.values[0]) return null;
+  const itemsRes = database.exec(
+    `SELECT ${SALES_ORDER_ITEM_COLUMNS} FROM sales_order_items WHERE order_id = ? ORDER BY id ASC`,
+    [id]
+  );
+  const items = (itemsRes[0]?.values || []).map(mapSalesOrderItemRow);
+  return mapSalesOrderRow(orderRes[0].values[0], items);
+}
+
+export async function createSalesOrder(input: CreateSalesOrderInput): Promise<SalesOrder> {
+  if (!input.items || input.items.length === 0) {
+    throw new Error('Sales order must contain at least one item.');
+  }
+  const database = await getDb();
+  const now = new Date().toISOString();
+  const orderDate = (input.orderDate || now.slice(0, 10)).trim();
+  const status: SalesOrderStatus = input.status === 'confirmed' ? 'confirmed' : 'draft';
+  const tempNumber = `SO-TMP-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+  database.run(
+    `INSERT INTO sales_orders (
+      order_number, created_at, updated_at, order_date, expected_delivery_date,
+      status, customer_id, customer_name, customer_phone, customer_tax_number,
+      invoice_type, tax_type, subtotal, discount_amount, tax_amount, total,
+      advance_paid, payment_method, notes, cashier_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      tempNumber,
+      now,
+      now,
+      orderDate,
+      input.expectedDeliveryDate?.trim() || null,
+      status,
+      input.customerId ?? null,
+      input.customerName?.trim() || 'Walk-in Customer',
+      input.customerPhone?.trim() || null,
+      input.customerTaxNumber?.trim() || null,
+      input.invoiceType === 'b2b' ? 'b2b' : 'b2c',
+      input.taxType === 'exclusive' ? 'exclusive' : 'inclusive',
+      Number(input.subtotal || 0),
+      Number(input.discountAmount || 0),
+      Number(input.taxAmount || 0),
+      Number(input.total || 0),
+      Number(input.advancePaid || 0),
+      input.paymentMethod || 'cash',
+      input.notes?.trim() || null,
+      input.cashierName?.trim() || 'System',
+    ]
+  );
+
+  const idRes = database.exec('SELECT last_insert_rowid()');
+  const orderId = Number(idRes[0]?.values[0]?.[0] || 0);
+  const orderNumber = `SO-${String(orderId).padStart(5, '0')}`;
+  database.run('UPDATE sales_orders SET order_number = ? WHERE id = ?', [orderNumber, orderId]);
+
+  for (const item of input.items) {
+    database.run(
+      `INSERT INTO sales_order_items (
+        order_id, product_id, sku, product_name, name_ar, quantity,
+        invoiced_quantity, unit_price, discount_amount, tax_amount, line_total, unit_name
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+      [
+        orderId,
+        Number(item.productId),
+        item.sku || '',
+        item.productName || '',
+        item.nameAr || null,
+        Number(item.quantity || 1),
+        Number(item.unitPrice || 0),
+        Number(item.discountAmount || 0),
+        Number(item.taxAmount || 0),
+        Number(item.lineTotal || 0),
+        item.unitName || null,
+      ]
+    );
+  }
+
+  saveDatabase();
+  const created = await getSalesOrderById(orderId);
+  if (!created) throw new Error('Failed to load created sales order.');
+  return created;
+}
+
+export async function updateSalesOrder(
+  id: number,
+  input: CreateSalesOrderInput
+): Promise<SalesOrder> {
+  const existing = await getSalesOrderById(id);
+  if (!existing) throw new Error('Sales order not found.');
+  if (existing.status === 'invoiced' || existing.status === 'partially_invoiced') {
+    throw new Error('Cannot edit an order that has already been invoiced.');
+  }
+  if (!input.items || input.items.length === 0) {
+    throw new Error('Sales order must contain at least one item.');
+  }
+
+  const database = await getDb();
+  const now = new Date().toISOString();
+  const status: SalesOrderStatus =
+    input.status === 'confirmed' ? 'confirmed' : 'draft';
+
+  database.run(
+    `UPDATE sales_orders SET
+      updated_at = ?, order_date = ?, expected_delivery_date = ?, status = ?,
+      customer_id = ?, customer_name = ?, customer_phone = ?, customer_tax_number = ?,
+      invoice_type = ?, tax_type = ?, subtotal = ?, discount_amount = ?,
+      tax_amount = ?, total = ?, advance_paid = ?, payment_method = ?, notes = ?
+     WHERE id = ?`,
+    [
+      now,
+      (input.orderDate || existing.orderDate).trim(),
+      input.expectedDeliveryDate?.trim() || null,
+      status,
+      input.customerId ?? null,
+      input.customerName?.trim() || 'Walk-in Customer',
+      input.customerPhone?.trim() || null,
+      input.customerTaxNumber?.trim() || null,
+      input.invoiceType === 'b2b' ? 'b2b' : 'b2c',
+      input.taxType === 'exclusive' ? 'exclusive' : 'inclusive',
+      Number(input.subtotal || 0),
+      Number(input.discountAmount || 0),
+      Number(input.taxAmount || 0),
+      Number(input.total || 0),
+      Number(input.advancePaid || 0),
+      input.paymentMethod || 'cash',
+      input.notes?.trim() || null,
+      id,
+    ]
+  );
+
+  database.run('DELETE FROM sales_order_items WHERE order_id = ?', [id]);
+  for (const item of input.items) {
+    database.run(
+      `INSERT INTO sales_order_items (
+        order_id, product_id, sku, product_name, name_ar, quantity,
+        invoiced_quantity, unit_price, discount_amount, tax_amount, line_total, unit_name
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        Number(item.productId),
+        item.sku || '',
+        item.productName || '',
+        item.nameAr || null,
+        Number(item.quantity || 1),
+        Number(item.unitPrice || 0),
+        Number(item.discountAmount || 0),
+        Number(item.taxAmount || 0),
+        Number(item.lineTotal || 0),
+        item.unitName || null,
+      ]
+    );
+  }
+
+  saveDatabase();
+  const updated = await getSalesOrderById(id);
+  if (!updated) throw new Error('Failed to load updated sales order.');
+  return updated;
+}
+
+export async function updateSalesOrderStatus(
+  id: number,
+  status: SalesOrderStatus
+): Promise<SalesOrder> {
+  const existing = await getSalesOrderById(id);
+  if (!existing) throw new Error('Sales order not found.');
+  if (existing.status === 'invoiced' && status !== 'invoiced') {
+    throw new Error('Cannot change status of an already invoiced order.');
+  }
+  const database = await getDb();
+  database.run(
+    'UPDATE sales_orders SET status = ?, updated_at = ? WHERE id = ?',
+    [status, new Date().toISOString(), id]
+  );
+  saveDatabase();
+  const updated = await getSalesOrderById(id);
+  if (!updated) throw new Error('Failed to load updated sales order.');
+  return updated;
+}
+
+export async function convertSalesOrderToSale(
+  id: number,
+  options?: {
+    paymentMethod?: PaymentMethod;
+    amountTendered?: number;
+    appScreenMode?: AppScreenMode;
+  }
+): Promise<{ order: SalesOrder; sale: Sale; queuedOfflinePrint: boolean }> {
+  const order = await getSalesOrderById(id);
+  if (!order) throw new Error('Sales order not found.');
+  if (order.status === 'cancelled') {
+    throw new Error('Cannot convert a cancelled sales order.');
+  }
+  if (order.status === 'invoiced') {
+    throw new Error('Sales order has already been converted to an invoice.');
+  }
+
+  const remainingItems = order.items
+    .map((item) => ({
+      item,
+      remainingQty: Math.max(0, Number(item.quantity) - Number(item.invoicedQuantity || 0)),
+    }))
+    .filter((entry) => entry.remainingQty > 0);
+
+  if (remainingItems.length === 0) {
+    throw new Error('No remaining items to invoice on this sales order.');
+  }
+
+  const saleResult = await createSale({
+    customerId: order.customerId ?? null,
+    customerName: order.customerName,
+    appScreenMode: options?.appScreenMode || 'erp',
+    taxType: order.taxType,
+    discountType: 'fixed',
+    discountValue: order.discountAmount,
+    paymentMethod: options?.paymentMethod || order.paymentMethod || 'cash',
+    amountTendered: options?.amountTendered ?? order.total,
+    status: 'COMPLETED',
+    items: remainingItems.map(({ item, remainingQty }) => ({
+      productId: item.productId,
+      quantity: remainingQty,
+      unitPrice: item.unitPrice,
+    })),
+  });
+
+  const database = await getDb();
+  const now = new Date().toISOString();
+  database.run(
+    `UPDATE sales_order_items SET invoiced_quantity = quantity WHERE order_id = ?`,
+    [id]
+  );
+  database.run(
+    `UPDATE sales_orders
+     SET status = 'invoiced',
+         converted_sale_id = ?,
+         converted_receipt_number = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [saleResult.sale.id, saleResult.sale.receiptNumber, now, id]
+  );
+  saveDatabase();
+
+  const updatedOrder = await getSalesOrderById(id);
+  if (!updatedOrder) throw new Error('Failed to load updated sales order.');
+  return {
+    order: updatedOrder,
+    sale: saleResult.sale,
+    queuedOfflinePrint: saleResult.queuedOfflinePrint,
+  };
+}
+
+export async function deleteSalesOrder(id: number): Promise<boolean> {
+  const existing = await getSalesOrderById(id);
+  if (!existing) return false;
+  if (existing.status === 'invoiced' || existing.status === 'partially_invoiced') {
+    throw new Error('Cannot delete a sales order that has been invoiced.');
+  }
+  const database = await getDb();
+  database.run('DELETE FROM sales_order_items WHERE order_id = ?', [id]);
+  database.run('DELETE FROM sales_orders WHERE id = ?', [id]);
+  saveDatabase();
+  return true;
+}
+
+export async function markSalesOrdersInvoiced(
+  orderIds: number[],
+  saleId: number,
+  receiptNumber: string
+): Promise<void> {
+  const validIds = Array.from(
+    new Set(orderIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))
+  );
+  if (validIds.length === 0) return;
+  const database = await getDb();
+  const now = new Date().toISOString();
+  for (const id of validIds) {
+    database.run(
+      `UPDATE sales_order_items SET invoiced_quantity = quantity WHERE order_id = ?`,
+      [id]
+    );
+    database.run(
+      `UPDATE sales_orders
+       SET status = 'invoiced',
+           converted_sale_id = ?,
+           converted_receipt_number = ?,
+           updated_at = ?
+       WHERE id = ? AND status != 'cancelled'`,
+      [saleId, receiptNumber, now, id]
+    );
+  }
+  saveDatabase();
 }

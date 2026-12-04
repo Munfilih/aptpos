@@ -63,6 +63,17 @@ import {
   createUser,
   createVendor,
   deleteCustomer,
+  listWarrantyClaims,
+  createWarrantyClaim,
+  updateWarrantyClaim,
+  deleteWarrantyClaim,
+  getSalesOrders,
+  createSalesOrder,
+  updateSalesOrder,
+  updateSalesOrderStatus,
+  convertSalesOrderToSale,
+  deleteSalesOrder,
+  markSalesOrdersInvoiced,
   deleteProduct,
   deleteInventoryOption,
   getZatcaInvoiceByDocument,
@@ -976,6 +987,7 @@ async function startServer(): Promise<Server> {
   const mapPathToResource = (pathname: string): string | null => {
     if (pathname.startsWith('/api/products')) return 'products';
     if (pathname.startsWith('/api/inventory-options')) return 'inventory-options';
+    if (pathname.startsWith('/api/sales-orders')) return 'sales';
     if (pathname.startsWith('/api/sales-returns')) return 'sales';
     if (pathname.startsWith('/api/sales')) return 'sales';
     if (pathname.startsWith('/api/purchase-returns')) return 'purchases';
@@ -2919,6 +2931,13 @@ async function startServer(): Promise<Server> {
       await assertCounterShiftOpen();
       const result = await createSale(req.body);
       if (result?.sale?.id && result.sale.status === 'COMPLETED') {
+        if (Array.isArray(req.body?.sourceOrderIds) && req.body.sourceOrderIds.length > 0) {
+          await markSalesOrdersInvoiced(
+            req.body.sourceOrderIds,
+            result.sale.id,
+            result.sale.receiptNumber
+          );
+        }
         const saleId = result.sale.id;
         setImmediate(() => {
           void processSaleForZatca(saleId).catch((zatcaErr) => {
@@ -3167,6 +3186,133 @@ async function startServer(): Promise<Server> {
         });
       }
       res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/warranty-claims', async (_req, res) => {
+    try {
+      res.json(await listWarrantyClaims());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/warranty-claims', async (req, res) => {
+    try {
+      const claim = await createWarrantyClaim(req.body);
+      res.status(201).json(claim);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/warranty-claims/:id', async (req, res) => {
+    try {
+      const updated = await updateWarrantyClaim(Number(req.params.id), req.body);
+      if (!updated) {
+        res.status(404).json({ error: 'Warranty claim not found' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/warranty-claims/:id', async (req, res) => {
+    try {
+      const deleted = await deleteWarrantyClaim(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Warranty claim not found' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/sales-orders', async (_req, res) => {
+    try {
+      res.json(await getSalesOrders());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/sales-orders', async (req, res) => {
+    try {
+      const order = await createSalesOrder(req.body);
+      res.status(201).json(order);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/sales-orders/:id', async (req, res) => {
+    try {
+      const order = await updateSalesOrder(Number(req.params.id), req.body);
+      res.json(order);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.patch('/api/sales-orders/:id/status', async (req, res) => {
+    try {
+      const status = req.body?.status;
+      if (
+        status !== 'draft' &&
+        status !== 'confirmed' &&
+        status !== 'cancelled' &&
+        status !== 'invoiced' &&
+        status !== 'partially_invoiced'
+      ) {
+        res.status(400).json({ error: 'Invalid sales order status.' });
+        return;
+      }
+      const order = await updateSalesOrderStatus(Number(req.params.id), status);
+      res.json(order);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/sales-orders/:id/convert-to-sale', async (req, res) => {
+    try {
+      await assertCounterShiftOpen();
+      const result = await convertSalesOrderToSale(Number(req.params.id), req.body);
+      if (result?.sale?.id && result.sale.status === 'COMPLETED') {
+        if (Array.isArray(req.body?.sourceOrderIds) && req.body.sourceOrderIds.length > 0) {
+          await markSalesOrdersInvoiced(
+            req.body.sourceOrderIds,
+            result.sale.id,
+            result.sale.receiptNumber
+          );
+        }
+        const saleId = result.sale.id;
+        setImmediate(() => {
+          void processSaleForZatca(saleId).catch((zatcaErr) => {
+            console.error('ZATCA Phase 2 sale submission error:', zatcaErr);
+          });
+        });
+      }
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/sales-orders/:id', async (req, res) => {
+    try {
+      const deleted = await deleteSalesOrder(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Sales order not found' });
+        return;
+      }
+      res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }

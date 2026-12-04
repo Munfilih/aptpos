@@ -43,6 +43,7 @@ import {
   Globe,
   LayoutGrid,
   Printer,
+  Search,
   Sun,
   Image as ImageIcon,
   Sparkles,
@@ -398,76 +399,204 @@ interface SettingsSectionTabsProps {
   onSelect: (section: SettingsSectionId) => void;
 }
 
+interface SettingsSectionItem {
+  id: SettingsSectionId;
+  label: string;
+  labelAr: string;
+  description: string;
+  descriptionAr: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+interface SettingsGroupDef {
+  id: string;
+  label: string;
+  labelAr: string;
+  icon: React.ComponentType<{ className?: string }>;
+  sections: SettingsSectionItem[];
+}
+
+function getSettingsGroups(t: { secDatabase: string; secUsersPerms: string }): SettingsGroupDef[] {
+  return [
+    {
+      id: 'store',
+      label: 'Store & Display',
+      labelAr: 'المتجر والمظهر',
+      icon: Store,
+      sections: [
+        {
+          id: 'general',
+          label: 'General',
+          labelAr: 'عام',
+          description: 'Theme, language & menu layout',
+          descriptionAr: 'المظهر واللغة وتخطيط القائمة',
+          icon: Monitor,
+        },
+        {
+          id: 'business',
+          label: 'Business',
+          labelAr: 'الأعمال',
+          description: 'Store name, address, VAT & currency',
+          descriptionAr: 'اسم المتجر والعنوان والضريبة والعملة',
+          icon: Store,
+        },
+      ],
+    },
+    {
+      id: 'sales',
+      label: 'Sales & Checkout',
+      labelAr: 'المبيعات والفوترة',
+      icon: FileText,
+      sections: [
+        {
+          id: 'billing',
+          label: 'Billing',
+          labelAr: 'الفوترة',
+          description: 'Tax mode, rounding & invoice rules',
+          descriptionAr: 'نوع الضريبة والتقريب وإعدادات الفاتورة',
+          icon: Percent,
+        },
+        {
+          id: 'print',
+          label: 'Print',
+          labelAr: 'الطباعة',
+          description: 'Receipt & A4 templates, paper & logo',
+          descriptionAr: 'قوالب الطباعة وحجم الورق والشعار',
+          icon: Printer,
+        },
+        {
+          id: 'customers',
+          label: 'Customers',
+          labelAr: 'العملاء',
+          description: 'Default customer & account options',
+          descriptionAr: 'العميل الافتراضي وخيارات الحسابات',
+          icon: Users,
+        },
+        {
+          id: 'payment',
+          label: 'Payment',
+          labelAr: 'الدفع',
+          description: 'Payment methods & terminal options',
+          descriptionAr: 'طرق الدفع وخيارات نقاط الدفع',
+          icon: LayoutGrid,
+        },
+      ],
+    },
+    {
+      id: 'system',
+      label: 'System & Data',
+      labelAr: 'النظام والبيانات',
+      icon: Database,
+      sections: [
+        {
+          id: 'network',
+          label: 'Network & Terminals',
+          labelAr: 'الشبكة والأجهزة',
+          description: 'Primary/client sync & LAN terminals',
+          descriptionAr: 'ربط الأجهزة والشبكة المحلية',
+          icon: Globe,
+        },
+        {
+          id: 'database',
+          label: t.secDatabase || 'Database',
+          labelAr: t.secDatabase || 'قاعدة البيانات',
+          description: 'Backup, restore & data tools',
+          descriptionAr: 'النسخ الاحتياطي والاستعادة',
+          icon: Database,
+        },
+        {
+          id: 'updates',
+          label: 'Updates',
+          labelAr: 'التحديثات',
+          description: 'Software updates & app version',
+          descriptionAr: 'تحديثات البرنامج وإصدار التطبيق',
+          icon: RefreshCw,
+        },
+      ],
+    },
+    {
+      id: 'security',
+      label: 'Users & License',
+      labelAr: 'المستخدمون والترخيص',
+      icon: Shield,
+      sections: [
+        {
+          id: 'users',
+          label: t.secUsersPerms || 'Users',
+          labelAr: t.secUsersPerms || 'المستخدمون',
+          description: 'Accounts, roles & permissions',
+          descriptionAr: 'الحسابات والأدوار والصلاحيات',
+          icon: UserCheck,
+        },
+        {
+          id: 'registration',
+          label: 'Registration',
+          labelAr: 'التسجيل',
+          description: 'License key, AMC & activation',
+          descriptionAr: 'مفتاح الترخيص والصيانة والتفعيل',
+          icon: Shield,
+        },
+      ],
+    },
+  ];
+}
+
 export const SettingsSectionTabs: React.FC<SettingsSectionTabsProps> = ({
   activeSection,
   isAdmin = false,
   isAppAdmin,
-  zatcaPhase2Active,
   onSelect,
 }) => {
   const { t, isRtl } = useLanguage();
-  const [fetchedPhase2Active, setFetchedPhase2Active] = useState(false);
+  const groups = getSettingsGroups(t)
+    .map((group) => ({
+      ...group,
+      sections: group.sections.filter((section) => isAppAdmin || isAdmin || section.id !== 'users'),
+    }))
+    .filter((group) => group.sections.length > 0);
 
-  useEffect(() => {
-    if (zatcaPhase2Active !== undefined) return;
-    let active = true;
-    void fetch('/api/zatca/status')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { hasProductionCsid?: boolean } | null) => {
-        if (active && data) setFetchedPhase2Active(Boolean(data.hasProductionCsid));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [zatcaPhase2Active]);
-
-  const isZatcaPhase2Active = zatcaPhase2Active ?? fetchedPhase2Active;
-
-  const allSections: Array<{
-    id: SettingsSectionId;
-    label: string;
-  }> = [
-    { id: 'general', label: isRtl ? 'عام' : 'General' },
-    { id: 'business', label: isRtl ? 'الأعمال' : 'Business' },
-    { id: 'billing', label: isRtl ? 'الفوترة' : 'Billing' },
-    { id: 'print', label: isRtl ? 'الطباعة' : 'Print' },
-    { id: 'customers', label: isRtl ? 'العملاء' : 'Customers' },
-    { id: 'payment', label: isRtl ? 'الدفع' : 'Payment' },
-    { id: 'database', label: isRtl ? t.secDatabase : 'Database' },
-    { id: 'network', label: isRtl ? 'الشبكة والأجهزة' : 'Network & Terminals' },
-    { id: 'registration', label: isRtl ? 'التسجيل' : 'Registration' },
-    { id: 'updates', label: isRtl ? 'التحديثات' : 'Updates' },
-    { id: 'users', label: isRtl ? t.secUsersPerms : 'Users' },
-  ];
   return (
-    <div className="settings-section-tabs">
-      {allSections
-        .filter((section) => isAppAdmin || isAdmin || section.id !== 'users')
-        .map((section) => {
-        const active = activeSection === section.id;
-        const isZatca = section.id === 'zatca';
-        const zatcaColorClass = isZatca
-          ? isZatcaPhase2Active
-            ? active
-              ? ' !border-emerald-600 !bg-emerald-600 !text-white'
-              : ' !border-emerald-300 !bg-emerald-50 !text-emerald-700 hover:!bg-emerald-100'
-            : active
-              ? ' !border-red-600 !bg-red-600 !text-white'
-              : ' !border-red-300 !bg-red-50 !text-red-700 hover:!bg-red-100'
-          : '';
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {groups.map((group) => {
+        const GroupIcon = group.icon;
         return (
-          <button
-            key={section.id}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => onSelect(section.id)}
-            title={section.label}
-            className={`settings-section-tab${active ? ' is-active' : ''}${zatcaColorClass}`}
+          <section
+            key={group.id}
+            className="rounded-2xl border border-slate-200/90 bg-white/95 p-3.5 shadow-xs"
           >
-            {section.label}
-          </button>
+            <div className="mb-2.5 flex items-center gap-2 border-b border-slate-100 pb-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                <GroupIcon className="h-4 w-4" />
+              </span>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                {isRtl ? group.labelAr : group.label}
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {group.sections.map((section) => {
+                const SectionIcon = section.icon;
+                const active = activeSection === section.id;
+                const label = isRtl ? section.labelAr : section.label;
+                return (
+                  <button
+                    key={section.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => onSelect(section.id)}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-start text-xs font-semibold transition ${
+                      active
+                        ? 'border-blue-300 bg-blue-50 text-blue-800 shadow-xs'
+                        : 'border-slate-200/80 bg-slate-50/70 text-slate-700 hover:border-blue-300 hover:bg-white hover:text-slate-900'
+                    }`}
+                  >
+                    <SectionIcon className="h-3.5 w-3.5 shrink-0 text-blue-700" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         );
       })}
     </div>
@@ -1756,8 +1885,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </div>
   );
 
+  const [settingsNavSearch, setSettingsNavSearch] = useState('');
+  const settingsGroups = getSettingsGroups(t)
+    .map((group) => ({
+      ...group,
+      sections: group.sections.filter((section) => isAppAdmin || isAdmin || section.id !== 'users'),
+    }))
+    .filter((group) => group.sections.length > 0);
+  const activeSettingsGroupId =
+    settingsGroups.find((group) =>
+      group.sections.some((section) => section.id === activeSettingsSection)
+    )?.id ?? 'store';
+  const [expandedSettingsGroups, setExpandedSettingsGroups] = useState<Record<string, boolean>>({
+    [activeSettingsGroupId]: true,
+  });
+
+  useEffect(() => {
+    setExpandedSettingsGroups({ [activeSettingsGroupId]: true });
+  }, [activeSettingsGroupId]);
+
+  const toggleSettingsGroup = (groupId: string) => {
+    const willExpand = !expandedSettingsGroups[groupId];
+    setExpandedSettingsGroups(willExpand ? { [groupId]: true } : {});
+  };
+
   return (
-    <div ref={settingsViewRef} className="settings-view flex min-h-0 flex-1 flex-col overflow-clip">
+    <div
+      ref={settingsViewRef}
+      dir={isRtl ? 'rtl' : 'ltr'}
+      className={`settings-view flex min-h-0 flex-1 overflow-clip ${
+        showSectionNavigation ? 'flex-col lg:flex-row' : 'flex-col'
+      }`}
+    >
       {printDocumentOnly && (
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-2.5">
           <h2 id="sales-invoice-print-settings-title" className="text-sm font-bold text-slate-900">
@@ -1787,21 +1946,190 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </header>
       )}
       {showSectionNavigation && (
-        <nav
-          className="settings-section-navigation"
-          aria-label="Settings sections"
-          role="tablist"
-        >
-          <SettingsSectionTabs
-            activeSection={activeSettingsSection}
-            isAdmin={isAdmin}
-            isAppAdmin={isAppAdmin}
-            zatcaPhase2Active={zatcaPhase2Active}
-            onSelect={onActiveSectionChange}
-          />
-        </nav>
+        <>
+          <aside
+            aria-label={isRtl ? 'أقسام الإعدادات' : 'Settings directory'}
+            className="no-print hidden w-64 shrink-0 flex-col border-e border-slate-200 bg-slate-50/90 lg:flex"
+          >
+            <div className="space-y-2.5 border-b border-slate-200 px-3.5 py-3">
+              <div>
+                <h1 className="text-sm font-extrabold tracking-tight text-slate-900">
+                  {isRtl ? 'الإعدادات' : 'Settings'}
+                </h1>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {isRtl ? 'إعدادات المتجر والنظام' : 'Store & system configuration'}
+                </p>
+              </div>
+              <div className="relative">
+                <Search
+                  className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 ${
+                    isRtl ? 'right-2.5' : 'left-2.5'
+                  }`}
+                />
+                <input
+                  type="text"
+                  value={settingsNavSearch}
+                  onChange={(event) => setSettingsNavSearch(event.target.value)}
+                  placeholder={isRtl ? 'ابحث في الإعدادات...' : 'Search settings...'}
+                  className={`w-full rounded-lg border border-slate-200 bg-white py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:outline-none ${
+                    isRtl ? 'pr-8 pl-2.5' : 'pl-8 pr-2.5'
+                  }`}
+                />
+              </div>
+            </div>
+            <nav className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-3" role="tablist">
+              {settingsGroups.map((group) => {
+                const q = settingsNavSearch.trim().toLowerCase();
+                const visibleSections = q
+                  ? group.sections.filter(
+                      (s) =>
+                        s.label.toLowerCase().includes(q) ||
+                        s.labelAr.toLowerCase().includes(q) ||
+                        s.description.toLowerCase().includes(q) ||
+                        s.descriptionAr.toLowerCase().includes(q)
+                    )
+                  : group.sections;
+                if (visibleSections.length === 0) return null;
+                const isExpanded = q ? true : Boolean(expandedSettingsGroups[group.id]);
+                const hasActive = group.id === activeSettingsGroupId;
+                const GroupIcon = group.icon;
+                return (
+                  <div key={group.id} className="rounded-xl border border-transparent">
+                    <button
+                      type="button"
+                      onClick={() => toggleSettingsGroup(group.id)}
+                      aria-expanded={isExpanded}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-xs font-bold transition-colors ${
+                        hasActive
+                          ? 'bg-blue-50/90 text-blue-900'
+                          : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                            hasActive
+                              ? 'bg-blue-700 text-white'
+                              : 'bg-white text-slate-600 ring-1 ring-slate-200'
+                          }`}
+                        >
+                          <GroupIcon className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                        <span className="truncate">{isRtl ? group.labelAr : group.label}</span>
+                      </span>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-150 ${
+                          isExpanded ? 'rotate-180 text-slate-600' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {isExpanded && (
+                      <div className="mt-1 ms-3.5 space-y-0.5 border-s border-slate-200 ps-2.5 pb-1">
+                        {visibleSections.map((section) => {
+                          const SectionIcon = section.icon;
+                          const active = activeSettingsSection === section.id;
+                          return (
+                            <button
+                              key={section.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => onActiveSectionChange(section.id)}
+                              className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-start transition ${
+                                active
+                                  ? 'border border-blue-200 bg-white text-blue-700 shadow-xs'
+                                  : 'border border-transparent text-slate-700 hover:bg-slate-200/60 hover:text-slate-900'
+                              }`}
+                            >
+                              <SectionIcon
+                                className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                                  active ? 'text-blue-700' : 'text-slate-400'
+                                }`}
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-xs font-semibold">
+                                  {isRtl ? section.labelAr : section.label}
+                                </span>
+                                <span className="block truncate text-[10px] text-slate-500">
+                                  {isRtl ? section.descriptionAr : section.description}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+          </aside>
+
+          {/* Mobile / Tablet Compact Groupwise Selector */}
+          <nav
+            aria-label="Settings sections"
+            role="tablist"
+            className="no-print space-y-1.5 border-b border-slate-200 bg-slate-50 px-3 py-2 lg:hidden"
+          >
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {settingsGroups.map((group) => {
+                const isExpanded = Boolean(expandedSettingsGroups[group.id]);
+                const hasActive = group.id === activeSettingsGroupId;
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleSettingsGroup(group.id)}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      isExpanded || hasActive
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{isRtl ? group.labelAr : group.label}</span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+            {settingsGroups.some((group) => expandedSettingsGroups[group.id]) && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {settingsGroups
+                  .filter((group) => expandedSettingsGroups[group.id])
+                  .flatMap((group) => group.sections)
+                  .map((section) => {
+                    const SectionIcon = section.icon;
+                    const active = activeSettingsSection === section.id;
+                    return (
+                      <button
+                        key={section.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => onActiveSectionChange(section.id)}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                          active
+                            ? 'bg-white text-blue-700 shadow-xs ring-1 ring-blue-200'
+                            : 'text-slate-600 hover:bg-slate-200/60'
+                        }`}
+                      >
+                        <SectionIcon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{isRtl ? section.labelAr : section.label}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+          </nav>
+        </>
       )}
 
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div className={`settings-content-scroll min-w-0 min-h-0 overflow-y-auto ${
         activeSettingsSection === 'updates' && updateSettingsPanel === 'software' ? 'hidden' : 'flex-1'
       }`}>
@@ -1939,22 +2267,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               <select
                 aria-label={isRtl ? 'نوع القائمة' : 'Menu Type'}
-                value={form.menuType || 'launcher'}
+                value={form.menuType === 'sidebar-flyerp' ? 'sidebar-flyerp' : 'launcher'}
                 onChange={(event) => {
                   const val = event.currentTarget.value;
-                  const nextMenuType =
-                    val === 'sidebar-icons' || val === 'sidebar-flyerp'
-                      ? val
-                      : 'launcher';
+                  const nextMenuType = val === 'sidebar-flyerp' ? 'sidebar-flyerp' : 'launcher';
                   setForm((current) => ({ ...current, menuType: nextMenuType }));
                 }}
                 className="settings-item-control rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
               >
                 <option value="launcher">
                   {isRtl ? 'المشغّل (الافتراضي)' : 'Launcher (Current)'}
-                </option>
-                <option value="sidebar-icons">
-                  {isRtl ? 'شريط جانبي بالأيقونات' : 'Side Bar With Icons'}
                 </option>
                 <option value="sidebar-flyerp">
                   {isRtl ? 'شريط جانبي (مثل flyERP)' : 'Side Bar (Like flyERP)'}
@@ -6173,6 +6495,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
       </div>
       )}
+      </div>
     </div>
   );
 };

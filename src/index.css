@@ -782,6 +782,56 @@
   grid-auto-rows: max-content;
 }
 
+@media (max-height: 740px) {
+  .launcher-grid {
+    gap: 0.625rem;
+  }
+
+  .launcher-grid > button {
+    min-height: 4.75rem;
+    padding-top: 0.625rem;
+    padding-bottom: 0.625rem;
+  }
+
+  .launcher-grid .win11-launcher-icon {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+@media (max-height: 820px) {
+  [data-icon-rail-nav="true"] nav {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+    gap: 0.125rem;
+  }
+
+  [data-icon-rail-nav="true"] nav > div > button {
+    padding-top: 0.2rem;
+    padding-bottom: 0.2rem;
+    gap: 0.125rem;
+  }
+
+  [data-icon-rail-nav="true"] nav > div > button > span > span:first-child {
+    width: 1.625rem;
+    height: 1.625rem;
+  }
+
+  [data-icon-rail-nav="true"] nav > div > button > span > span:first-child > svg {
+    width: 0.95rem;
+    height: 0.95rem;
+  }
+
+  [data-icon-rail-nav="true"] nav > div > button > span > span:last-child {
+    font-size: 10px;
+    line-height: 1.1;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
 .win11-launcher-icon {
   border: 1px solid var(--theme-border);
   background: var(--theme-launcher-icon-bg);
@@ -1007,6 +1057,31 @@
   width: 0;
   height: 0;
   display: none;
+}
+
+.entry-grid-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.8) rgb(241 245 249 / 0.7);
+  -ms-overflow-style: auto;
+}
+
+.entry-grid-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 10px;
+  display: block;
+}
+
+.entry-grid-scroll::-webkit-scrollbar-track {
+  background: rgb(241 245 249 / 0.8);
+}
+
+.entry-grid-scroll::-webkit-scrollbar-thumb {
+  background: rgb(148 163 184 / 0.8);
+  border-radius: 9999px;
+}
+
+.entry-grid-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgb(100 116 139 / 0.95);
 }
 
 @layer base {

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { PrintDataContext } from '../utils/voucherPrintData';
 import { formatPrintField } from '../utils/voucherPrintData';
+import { formatWarrantyPrintLine } from '../utils/warranty';
 import {
   formatFlyErpServiceDetailValue,
   formatFlyErpServiceDetails,
@@ -320,7 +321,28 @@ export function toVoucherDocumentData(
               isFlyErpInvoice
                 ? parsedDetails?.notes.join('\n') || ''
                 : documentType === 'sales-invoice'
-                  ? formatFlyErpServiceDetails(asText(item.description))
+                  ? [
+                      formatFlyErpServiceDetails(asText(item.description)),
+                      formatWarrantyPrintLine(
+                        {
+                          warrantyDuration:
+                            item.warrantyDuration !== undefined
+                              ? Number(item.warrantyDuration)
+                              : undefined,
+                          warrantyUnit:
+                            item.warrantyUnit === 'days' ||
+                            item.warrantyUnit === 'months' ||
+                            item.warrantyUnit === 'years'
+                              ? item.warrantyUnit
+                              : undefined,
+                          warrantyExpiresAt: asText(item.warrantyExpiresAt),
+                          serialNumber: asText(item.itemSerialNumber),
+                        },
+                        isRtl
+                      ),
+                    ]
+                      .filter(Boolean)
+                      .join('\n')
                   : '',
             ].filter(Boolean).join('\n')
           : flyErpDetailKeys.has(key as FlyErpServiceDetailKey)

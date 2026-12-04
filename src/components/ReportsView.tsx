@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import * as XLSX from 'xlsx';
+import * as XLSX from 'xlsx-js-style';
 import {
   BarChart3,
   BookOpen,
   CalendarDays,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
   FileText,
   Landmark,
   Layers,
-  Printer,
   QrCode,
   Receipt,
   Scale,
@@ -36,6 +36,12 @@ import { getSaleAppliedPayment } from '../utils/saleBalances';
 import { getPaymentAccountKind } from '../utils/cashbookAccounting';
 import { CashbookView } from './reports/CashbookView';
 import { DailySummarySection } from './reports/DailySummarySection';
+import { DetailedSalesSection } from './reports/DetailedSalesSection';
+import { VatReturnSection, computeVatReturnSummary } from './reports/VatReturnSection';
+import {
+  OutstandingAgingSection,
+  computeOutstandingAging,
+} from './reports/OutstandingAgingSection';
 import { FinancialStatementsSection } from './reports/FinancialStatementsSection';
 import { MonthwiseSummarySection } from './reports/MonthwiseSummarySection';
 import { buildFinancialStatements } from './reports/financialStatements';
@@ -99,7 +105,7 @@ const REPORT_CATEGORIES: Array<{
   label: string;
   labelAr: string;
 }> = [
-  { id: 'OVERVIEW', label: 'Overview & Cash', labelAr: 'الملخصات والنقدية' },
+  { id: 'OVERVIEW', label: 'Summary', labelAr: 'الملخص' },
   { id: 'SALES', label: 'Sales & Analytics', labelAr: 'المبيعات والتحليلات' },
   { id: 'PURCHASES', label: 'Purchases', labelAr: 'المشتريات' },
   { id: 'TAX', label: 'Tax & Compliance', labelAr: 'الضرائب والامتثال' },
@@ -162,6 +168,15 @@ const REPORT_NAV_ITEMS: ReportNavItem[] = [
     icon: Receipt,
   },
   {
+    id: 'VAT_RETURN',
+    category: 'TAX',
+    label: 'VAT Return',
+    labelAr: 'الإقرار الضريبي (VAT)',
+    description: 'Output VAT, input VAT & net payable',
+    descriptionAr: 'ضريبة المخرجات والمدخلات وصافي المستحق',
+    icon: Scale,
+  },
+  {
     id: 'ZATCA_SUBMISSIONS',
     category: 'TAX',
     label: 'ZATCA Submissions',
@@ -169,6 +184,15 @@ const REPORT_NAV_ITEMS: ReportNavItem[] = [
     description: 'Phase 2 e-invoice clearance & logs',
     descriptionAr: 'حالة إرسال الفواتير الإلكترونية',
     icon: QrCode,
+  },
+  {
+    id: 'OUTSTANDING_AGING',
+    category: 'ACCOUNTING',
+    label: 'Outstanding & Aging',
+    labelAr: 'الذمم وأعمار الديون',
+    description: 'Receivables & payables aging (0–30–60–90+)',
+    descriptionAr: 'تحليل أعمار ذمم العملاء والموردين',
+    icon: BarChart3,
   },
   {
     id: 'TRIAL_BALANCE',
@@ -237,6 +261,20 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
   const [activeReport, setActiveReport] = useState<ReportTab>(
     initialReport ?? 'DAILY_SUMMARY'
   );
+  const activeCategoryId =
+    REPORT_NAV_ITEMS.find((item) => item.id === activeReport)?.category ?? 'OVERVIEW';
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({
+    [activeCategoryId]: true,
+  });
+
+  useEffect(() => {
+    setExpandedCategories({ [activeCategoryId]: true });
+  }, [activeCategoryId]);
+
+  const toggleCategory = (categoryId: string) => {
+    const willExpand = !expandedCategories[categoryId];
+    setExpandedCategories(willExpand ? { [categoryId]: true } : {});
+  };
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
 
   useEffect(() => {
@@ -976,6 +1014,27 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
         },
       ];
     }
+    if (activeReport === 'VAT_RETURN') {
+      const vat = computeVatReturnSummary(completedSales, filteredReturns, filteredPurchases);
+      return [
+        {
+          label: isRtl ? 'ضريبة المخرجات' : 'Output VAT (Sales)',
+          value: `${currency}${vat.netOutputVat.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'ضريبة المدخلات' : 'Input VAT (Purchases)',
+          value: `${currency}${vat.netInputVat.toFixed(2)}`,
+          valueClassName: 'text-emerald-700',
+        },
+        {
+          label: vat.netVatDue >= 0
+            ? (isRtl ? 'صافي الضريبة المستحقة' : 'Net VAT payable')
+            : (isRtl ? 'رصيد ضريبي مسترد' : 'Net VAT credit'),
+          value: `${currency}${vat.netVatDue.toFixed(2)}`,
+          valueClassName: vat.netVatDue >= 0 ? 'text-blue-700' : 'text-emerald-700',
+        },
+      ];
+    }
     if (activeReport === 'TAX') {
       const netTax = salesTaxTotal - returnedTaxTotal;
       return [
@@ -992,6 +1051,27 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
           label: isRtl ? 'صافي الضريبة المستحقة' : 'Net tax payable',
           value: `${currency}${netTax.toFixed(2)}`,
           valueClassName: netTax >= 0 ? 'text-blue-700' : 'text-rose-700',
+        },
+      ];
+    }
+    if (activeReport === 'OUTSTANDING_AGING') {
+      const aging = computeOutstandingAging(sales, purchases);
+      const totalOverdue90 = aging.receivables.totals.b90_plus + aging.payables.totals.b90_plus;
+      return [
+        {
+          label: isRtl ? 'ذمم العملاء (المستحقة)' : 'Receivables (Customers)',
+          value: `${currency}${aging.receivables.totals.totalDue.toFixed(2)}`,
+          valueClassName: 'text-blue-700',
+        },
+        {
+          label: isRtl ? 'ذمم الموردين (المستحقة)' : 'Payables (Vendors)',
+          value: `${currency}${aging.payables.totals.totalDue.toFixed(2)}`,
+          valueClassName: 'text-amber-700',
+        },
+        {
+          label: isRtl ? 'متأخرات +90 يوم' : 'Overdue 90+ Days',
+          value: `${currency}${totalOverdue90.toFixed(2)}`,
+          valueClassName: totalOverdue90 > 0 ? 'text-rose-700' : 'text-slate-900',
         },
       ];
     }
@@ -1136,83 +1216,149 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
               : 'Organized financial & operational reports'}
           </p>
         </div>
-        <nav className="min-h-0 flex-1 space-y-5 overflow-y-auto p-3">
+        <nav className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-3">
           {REPORT_CATEGORIES.map((category) => {
             const items = REPORT_NAV_ITEMS.filter(
               (item) => item.category === category.id
             );
+            const isExpanded = Boolean(expandedCategories[category.id]);
+            const hasActiveItem = category.id === activeCategoryId;
+            const CategoryIcon = items[0]?.icon ?? BarChart3;
             return (
-              <div key={category.id} className="space-y-1">
-                <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  {isRtl ? category.labelAr : category.label}
-                </p>
-                <div className="space-y-0.5">
-                  {items.map((item) => {
-                    const Icon = item.icon;
-                    const active = activeReport === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        aria-current={active ? 'page' : undefined}
-                        onClick={() => selectReport(item.id)}
-                        className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-start transition ${
-                          active
-                            ? 'bg-white text-blue-700 shadow-sm ring-1 ring-slate-200'
-                            : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900'
-                        }`}
-                      >
-                        <Icon
-                          className={`mt-0.5 h-4 w-4 shrink-0 ${
-                            active ? 'text-blue-700' : 'text-slate-400'
+              <div key={category.id} className="rounded-xl border border-transparent">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (items.length === 1) {
+                      selectReport(items[0].id);
+                      return;
+                    }
+                    toggleCategory(category.id);
+                  }}
+                  aria-expanded={isExpanded}
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-xs font-bold transition-colors ${
+                    hasActiveItem
+                      ? 'bg-blue-50/90 text-blue-900'
+                      : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                        hasActiveItem
+                          ? 'bg-blue-700 text-white'
+                          : 'bg-white text-slate-600 ring-1 ring-slate-200'
+                      }`}
+                    >
+                      <CategoryIcon className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="truncate">
+                      {isRtl ? category.labelAr : category.label}
+                    </span>
+                  </span>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-150 ${
+                      isExpanded ? 'rotate-180 text-slate-600' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {isExpanded && (
+                  <div className="mt-1 ms-3.5 space-y-0.5 border-s border-slate-200 ps-2.5 pb-1">
+                    {items.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeReport === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => selectReport(item.id)}
+                          className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-start transition ${
+                            active
+                              ? 'border border-blue-200 bg-white text-blue-700 shadow-xs'
+                              : 'border border-transparent text-slate-700 hover:bg-slate-200/60 hover:text-slate-900'
                           }`}
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-bold">
-                            {isRtl ? item.labelAr : item.label}
+                        >
+                          <Icon
+                            className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                              active ? 'text-blue-700' : 'text-slate-400'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-semibold">
+                              {isRtl ? item.labelAr : item.label}
+                            </span>
+                            <span className="block truncate text-[10px] text-slate-500">
+                              {isRtl ? item.descriptionAr : item.description}
+                            </span>
                           </span>
-                          <span className="block truncate text-[10px] text-slate-500">
-                            {isRtl ? item.descriptionAr : item.description}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}
         </nav>
       </aside>
 
-      {/* Mobile / Tablet Compact Report Selector */}
+      {/* Mobile / Tablet Compact Groupwise Report Selector */}
       <nav
         aria-label={isRtl ? 'أقسام التقارير' : 'Report sections'}
-        className="no-print border-b border-slate-200 bg-slate-50 px-3 py-2 lg:hidden"
+        className="no-print space-y-1.5 border-b border-slate-200 bg-slate-50 px-3 py-2 lg:hidden"
       >
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          {REPORT_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeReport === item.id;
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {REPORT_CATEGORIES.map((category) => {
+            const isExpanded = Boolean(expandedCategories[category.id]);
+            const hasActiveItem = category.id === activeCategoryId;
             return (
               <button
-                key={item.id}
+                key={category.id}
                 type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => selectReport(item.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                  active
-                    ? 'bg-white text-blue-700 shadow-sm ring-1 ring-slate-200'
-                    : 'text-slate-600 hover:bg-slate-200/60'
+                aria-expanded={isExpanded}
+                onClick={() => toggleCategory(category.id)}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                  isExpanded || hasActiveItem
+                    ? 'bg-blue-700 text-white shadow-xs'
+                    : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{isRtl ? item.labelAr : item.label}</span>
+                <span>{isRtl ? category.labelAr : category.label}</span>
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
             );
           })}
         </div>
+        {REPORT_CATEGORIES.some((category) => expandedCategories[category.id]) && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {REPORT_NAV_ITEMS.filter((item) => expandedCategories[item.category]).map((item) => {
+              const Icon = item.icon;
+              const active = activeReport === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => selectReport(item.id)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? 'bg-white text-blue-700 shadow-xs ring-1 ring-blue-200'
+                      : 'text-slate-600 hover:bg-slate-200/60'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{isRtl ? item.labelAr : item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </nav>
 
       {/* Main Report Workspace */}
@@ -1367,14 +1513,6 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
                   {exportingPdf ? (isRtl ? 'جارٍ...' : 'Exporting...') : 'PDF'}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={handlePrintReport}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                <span>{isRtl ? 'طباعة' : 'Print'}</span>
-              </button>
             </div>
           )}
         </header>
@@ -1478,7 +1616,13 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
               {!isZatcaTab && !isLedgerTab && !selectedMonth && (
                 <SummaryMetricStrip
                   ariaLabel={isRtl ? 'ملخص التقرير' : 'Report summary'}
-                  columns={activeReport === 'TAX' ? 3 : 4}
+                  columns={
+                    activeReport === 'TAX' ||
+                    activeReport === 'VAT_RETURN' ||
+                    activeReport === 'OUTSTANDING_AGING'
+                      ? 3
+                      : 4
+                  }
                   metrics={summaryMetrics}
                 />
               )}
@@ -1537,111 +1681,17 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
 
               {/* 4. DETAILED SALES */}
               {activeReport === 'DETAILED_SALES' && (
-                <div className="space-y-3">
-                  <section
-                    aria-label={
-                      isRtl ? 'تصفية تفاصيل المبيعات' : 'Detailed sales filters'
-                    }
-                    className="no-print grid gap-3 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-2"
-                  >
-                    <label className="space-y-1 text-xs font-semibold text-slate-700">
-                      {isRtl ? 'طريقة الدفع' : 'Payment type'}
-                      <select
-                        value={salesPaymentFilter}
-                        onChange={(event) => setSalesPaymentFilter(event.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
-                      >
-                        <option value="ALL">
-                          {isRtl ? 'كل طرق الدفع' : 'All payment types'}
-                        </option>
-                        {detailedSalesPaymentOptions.map((method) => (
-                          <option key={method} value={method}>
-                            {method}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="space-y-1 text-xs font-semibold text-slate-700">
-                      {isRtl ? 'العميل' : 'Customer'}
-                      <select
-                        value={salesCustomerFilter}
-                        onChange={(event) => setSalesCustomerFilter(event.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
-                      >
-                        <option value="ALL">
-                          {isRtl ? 'كل العملاء' : 'All customers'}
-                        </option>
-                        {detailedSalesCustomerOptions.map((customer) => (
-                          <option key={customer} value={customer}>
-                            {customer}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </section>
-                  <ReportTable
-                    title={isRtl ? 'تفاصيل المبيعات' : 'Sales transactions'}
-                    isRtl={isRtl}
-                    headers={
-                      isRtl
-                        ? [
-                            'الفاتورة',
-                            'التاريخ والوقت',
-                            'العميل',
-                            'طريقة الدفع',
-                            'الكاشير',
-                            'المجموع الفرعي',
-                            'الخصم',
-                            'الضريبة',
-                            'الإجمالي',
-                            'المبلغ المدفوع',
-                            'الباقي',
-                            'المرتجعات',
-                          ]
-                        : [
-                            'Invoice',
-                            'Date / time',
-                            'Customer',
-                            'Payment type',
-                            'Cashier',
-                            'Subtotal',
-                            'Discount',
-                            'VAT',
-                            'Total',
-                            'Amount tendered',
-                            'Change due',
-                            'Returns',
-                          ]
-                    }
-                    rows={filteredDetailedSales.map((sale) => [
-                      sale.receiptNumber,
-                      getInvoiceDateTime(sale.invoiceDate, sale.createdAt).toLocaleString(
-                        isRtl ? 'ar-SA' : 'en-GB'
-                      ),
-                      sale.customerName,
-                      sale.paymentMethod,
-                      sale.cashierName,
-                      `${currency}${sale.subtotal.toFixed(2)}`,
-                      `${currency}${sale.discountAmount.toFixed(2)}`,
-                      `${currency}${sale.taxAmount.toFixed(2)}`,
-                      `${currency}${sale.total.toFixed(2)}`,
-                      `${currency}${sale.amountTendered.toFixed(2)}`,
-                      `${currency}${sale.changeDue.toFixed(2)}`,
-                      sale.returnStatus === 'FULL'
-                        ? isRtl
-                          ? 'كامل'
-                          : 'Full'
-                        : sale.returnStatus === 'PARTIAL'
-                          ? isRtl
-                            ? 'جزئي'
-                            : 'Partial'
-                          : isRtl
-                            ? 'لا يوجد'
-                            : 'None',
-                    ])}
-                    minWidth="1380px"
-                  />
-                </div>
+                <DetailedSalesSection
+                  sales={filteredDetailedSales}
+                  currency={currency}
+                  isRtl={isRtl}
+                  paymentFilter={salesPaymentFilter}
+                  onPaymentFilterChange={setSalesPaymentFilter}
+                  paymentOptions={detailedSalesPaymentOptions}
+                  customerFilter={salesCustomerFilter}
+                  onCustomerFilterChange={setSalesCustomerFilter}
+                  customerOptions={detailedSalesCustomerOptions}
+                />
               )}
 
               {/* 5. SALES BREAKDOWN (Payment, Cashier, Product) */}
@@ -1854,12 +1904,33 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
                 </div>
               )}
 
+              {/* 8b. VAT RETURN */}
+              {activeReport === 'VAT_RETURN' && (
+                <VatReturnSection
+                  sales={completedSales}
+                  returns={filteredReturns}
+                  purchases={filteredPurchases}
+                  currency={currency}
+                  isRtl={isRtl}
+                />
+              )}
+
               {/* 9. ZATCA SUBMISSIONS */}
               {activeReport === 'ZATCA_SUBMISSIONS' && (
                 <ZatcaSubmissionsReport isRtl={isRtl} />
               )}
 
-              {/* 10. TRIAL BALANCE, PROFIT & LOSS, BALANCE SHEET */}
+              {/* 10. OUTSTANDING & AGING */}
+              {activeReport === 'OUTSTANDING_AGING' && (
+                <OutstandingAgingSection
+                  sales={sales}
+                  purchases={purchases}
+                  currency={currency}
+                  isRtl={isRtl}
+                />
+              )}
+
+              {/* 11. TRIAL BALANCE, PROFIT & LOSS, BALANCE SHEET */}
               {(activeReport === 'TRIAL_BALANCE' ||
                 activeReport === 'PROFIT_AND_LOSS' ||
                 activeReport === 'BALANCE_SHEET') && (

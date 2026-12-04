@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   Clock,
   PackagePlus,
   Search,
+  Settings,
   Trash2,
   X,
   Edit2,
@@ -126,6 +130,23 @@ const DEFAULT_PURCHASE_COLUMN_WIDTHS: Record<PurchaseColumn, number> = {
 
 const PURCHASE_COLUMN_ORDER_STORAGE_KEY = 'aptpos_purchase_column_order';
 const PURCHASE_COLUMN_WIDTHS_STORAGE_KEY = 'aptpos_purchase_column_widths';
+const PURCHASE_VISIBLE_COLUMNS_STORAGE_KEY = 'aptpos_purchase_visible_columns';
+
+const PURCHASE_COLUMN_LABELS: Record<PurchaseColumn, { en: string; ar: string }> = {
+  barcode: { en: 'Barcode', ar: 'الباركود' },
+  name: { en: 'Name', ar: 'اسم الصنف' },
+  quantity: { en: 'Quantity', ar: 'الكمية' },
+  unit: { en: 'Unit', ar: 'الوحدة' },
+  rate: { en: 'Rate', ar: 'السعر' },
+  subtotal: { en: 'Subtotal', ar: 'المجموع الفرعي' },
+  taxRate: { en: 'Tax %', ar: 'الضريبة %' },
+  tax: { en: 'Tax', ar: 'الضريبة' },
+  lastPurchaseCost: { en: 'LPC (Last Purchase Cost)', ar: 'آخر تكلفة شراء' },
+  sellingPrice: { en: 'Selling Price', ar: 'سعر البيع' },
+  stock: { en: 'Stock', ar: 'المخزون' },
+  total: { en: 'Total', ar: 'الإجمالي' },
+  delete: { en: 'Delete', ar: 'حذف' },
+};
 
 const MAX_PURCHASE_ROWS = 200;
 
@@ -399,6 +420,22 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
     }
     return DEFAULT_PURCHASE_COLUMN_ORDER;
   });
+  const [visiblePurchaseColumns, setVisiblePurchaseColumns] = useState<PurchaseColumn[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PURCHASE_VISIBLE_COLUMNS_STORAGE_KEY) || '[]');
+      if (Array.isArray(saved) && saved.length > 0) {
+        const filtered = saved.filter((column): column is PurchaseColumn =>
+          DEFAULT_PURCHASE_COLUMN_ORDER.includes(column as PurchaseColumn)
+        );
+        if (filtered.length > 0) return filtered;
+      }
+    } catch {
+      // Use all columns by default if saved visibility settings are invalid.
+    }
+    return DEFAULT_PURCHASE_COLUMN_ORDER;
+  });
+  const [purchaseSettingsOpen, setPurchaseSettingsOpen] = useState(false);
+  const [purchaseColumnEditorOpen, setPurchaseColumnEditorOpen] = useState(false);
   const purchaseGridTableRef = useRef<HTMLTableElement>(null);
   const draggingPurchaseColumnRef = useRef<PurchaseColumn | null>(null);
   const resizingColumnRef = useRef<{
@@ -1278,6 +1315,42 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
     draggingPurchaseColumnRef.current = null;
   };
 
+  const movePurchaseColumnByStep = (column: PurchaseColumn, direction: -1 | 1) => {
+    setPurchaseColumnOrder((current) => {
+      const index = current.indexOf(column);
+      const nextIndex = index + direction;
+      if (index < 0 || nextIndex < 0 || nextIndex >= current.length) return current;
+      const next = [...current];
+      const [moved] = next.splice(index, 1);
+      next.splice(nextIndex, 0, moved);
+      localStorage.setItem(PURCHASE_COLUMN_ORDER_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const togglePurchaseColumnVisibility = (column: PurchaseColumn) => {
+    setVisiblePurchaseColumns((current) => {
+      if (current.includes(column)) {
+        if (current.length <= 1) return current;
+        const next = current.filter((item) => item !== column);
+        localStorage.setItem(PURCHASE_VISIBLE_COLUMNS_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      }
+      const next = [...current, column];
+      localStorage.setItem(PURCHASE_VISIBLE_COLUMNS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const resetPurchaseColumns = () => {
+    setPurchaseColumnOrder(DEFAULT_PURCHASE_COLUMN_ORDER);
+    setVisiblePurchaseColumns(DEFAULT_PURCHASE_COLUMN_ORDER);
+    setColumnWidths(DEFAULT_PURCHASE_COLUMN_WIDTHS);
+    localStorage.removeItem(PURCHASE_COLUMN_ORDER_STORAGE_KEY);
+    localStorage.removeItem(PURCHASE_VISIBLE_COLUMNS_STORAGE_KEY);
+    localStorage.removeItem(PURCHASE_COLUMN_WIDTHS_STORAGE_KEY);
+  };
+
   useEffect(() => {
     const table = purchaseGridTableRef.current;
     if (!table) return;
@@ -1289,7 +1362,10 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
       headerRow.appendChild(serialHeader);
       purchaseColumnOrder.forEach((column) => {
         const header = headerRow.querySelector<HTMLTableCellElement>(`th[data-purchase-column="${column}"]`);
-        if (header) headerRow.appendChild(header);
+        if (header) {
+          header.classList.toggle('hidden', !visiblePurchaseColumns.includes(column));
+          headerRow.appendChild(header);
+        }
       });
     }
 
@@ -1298,7 +1374,10 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
       if (serialCol) colGroup.appendChild(serialCol);
       purchaseColumnOrder.forEach((column) => {
         const col = colGroup.querySelector<HTMLTableColElement>(`col[data-purchase-column="${column}"]`);
-        if (col) colGroup.appendChild(col);
+        if (col) {
+          col.classList.toggle('hidden', !visiblePurchaseColumns.includes(column));
+          colGroup.appendChild(col);
+        }
       });
     }
 
@@ -1307,10 +1386,13 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
       if (serialCell) row.appendChild(serialCell);
       purchaseColumnOrder.forEach((column) => {
         const cell = row.querySelector<HTMLTableCellElement>(`td[data-purchase-column="${column}"]`);
-        if (cell) row.appendChild(cell);
+        if (cell) {
+          cell.classList.toggle('hidden', !visiblePurchaseColumns.includes(column));
+          row.appendChild(cell);
+        }
       });
     });
-  }, [purchaseColumnOrder, isCreatingPurchasePage]);
+  }, [purchaseColumnOrder, visiblePurchaseColumns, isCreatingPurchasePage, items.length]);
 
   const preventNumberArrowChange = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') event.preventDefault();
@@ -1336,7 +1418,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
       event.currentTarget.querySelectorAll<HTMLElement>(
         '[data-purchase-grid-cell]:not(:disabled):not([tabindex="-1"])'
       )
-    );
+    ).filter((cell) => !cell.closest('td.hidden'));
     const currentColumnIndex = currentCells.indexOf(activeCell);
     if (currentColumnIndex < 0) return;
 
@@ -1511,7 +1593,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
 
   const firstEmptyPurchaseRowIndex = items.findIndex((item) => !item.productId);
   const purchaseGridWidth =
-    48 + Object.values(columnWidths).reduce((sum, width) => sum + width, 0);
+    48 + visiblePurchaseColumns.reduce((sum, column) => sum + (columnWidths[column] ?? 0), 0);
 
   useEffect(() => {
     if (!printEntry) return;
@@ -1899,8 +1981,8 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
     <div
       className={
         isCreatingPurchasePage
-          ? 'flex-1 overflow-y-auto p-0 space-y-0 bg-slate-50'
-          : 'flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-6 bg-slate-50'
+          ? 'entry-grid-scroll flex-1 min-w-0 min-h-0 flex flex-col overflow-auto p-0 space-y-0 bg-slate-50'
+          : 'entry-grid-scroll flex-1 min-w-0 overflow-auto p-3 sm:p-6 space-y-4 sm:space-y-6 bg-slate-50'
       }
     >
       {formSuccess && (
@@ -2127,7 +2209,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
         </div>
 
         {/* Desktop Table View (>= md) */}
-        <div className="hidden md:block overflow-x-auto">
+        <div className="hidden md:block entry-grid-scroll overflow-x-auto">
           <table className={`w-full border-collapse ${isRtl ? 'text-right' : 'text-left'}`}>
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
@@ -2232,12 +2314,12 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
       )}
 
       {isCreatingPurchasePage && (
-        <section className="mx-auto w-full max-w-[1440px] border-y border-slate-200 bg-white">
+        <section className="mx-auto flex min-h-0 min-w-0 w-full max-w-[1440px] flex-1 flex-col border-y border-slate-200 bg-white">
             <div
               className="shrink-0 flex flex-wrap items-end gap-2 border-b border-slate-200 px-3 py-2 sm:px-4 sm:py-3"
               onChange={() => { saveAndPrintRef.current = false; }}
             >
-                <div className="relative min-w-[180px] max-w-[260px] flex-1 basis-[220px]">
+                <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:max-w-[260px] sm:flex-1 sm:basis-[220px]">
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <label htmlFor="purchase-vendor-search" className="text-[11px] font-medium text-slate-700">
                       {isPurchaseReturnMode
@@ -2344,7 +2426,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                     </div>
                   )}
                 </div>
-                <div className="w-[150px] shrink-0">
+                <div className="min-w-[130px] flex-1 sm:flex-none sm:w-[150px]">
                   <label htmlFor="purchase-invoice-number" className="mb-1 block text-[11px] font-medium text-slate-700">
                     {isPurchaseReturnMode
                       ? (isRtl ? 'فاتورة الشراء *' : 'Purchase Invoice *')
@@ -2379,7 +2461,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                     className="w-full rounded-md px-3 py-2 font-mono border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-700"
                   />
                 </div>
-                <div className="w-[130px] shrink-0">
+                <div className="min-w-[120px] flex-1 sm:flex-none sm:w-[130px]">
                   <label htmlFor="purchase-received-date" className="mb-1 block text-[11px] font-medium text-slate-700">
                     {isPurchaseReturnMode
                       ? (isRtl ? 'تاريخ المرتجع' : 'Return Date')
@@ -2405,7 +2487,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                     className="w-full rounded-md px-3 py-2 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-700"
                   />
                 </div>
-                <div className="ml-auto flex items-end justify-end gap-1.5">
+                <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:ms-auto sm:w-auto">
                   {editingPurchase && (
                     <span className="hidden whitespace-nowrap rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] font-semibold text-amber-800 sm:inline">
                       {isRtl ? 'تعديل' : 'Editing'} {formatPurchaseVoucherNumber(editingPurchase.id)}
@@ -2420,7 +2502,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                     ? (isRtl ? 'حفظ مرتجع المشتريات (Alt+S)' : 'Save purchase return (Alt+S)')
                     : (isRtl ? 'حفظ الشراء (Alt+S)' : 'Save purchase (Alt+S)')}
                   onClick={() => { saveAndPrintRef.current = false; }}
-                  className="inline-flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 disabled:opacity-50 sm:w-auto lg:px-3"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 disabled:opacity-50 sm:flex-none lg:px-3"
                 >
                   <Save className="w-4 h-4" />
                   <span>
@@ -2442,7 +2524,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                     tabIndex={-1}
                     disabled={saving}
                     onClick={() => { saveAndPrintRef.current = true; }}
-                    className="inline-flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 sm:w-auto lg:px-3"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 sm:flex-none lg:px-3"
                   >
                     <Printer className="w-4 h-4" />
                     <span>{isRtl ? 'طباعة' : 'Print'}</span>
@@ -2451,9 +2533,22 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                 <button
                   type="button"
                   tabIndex={-1}
+                  onClick={() => {
+                    setPurchaseColumnEditorOpen(false);
+                    setPurchaseSettingsOpen(true);
+                  }}
+                  title={isRtl ? 'إعدادات فاتورة المشتريات' : 'Purchase entry settings'}
+                  aria-label={isRtl ? 'إعدادات فاتورة المشتريات' : 'Purchase entry settings'}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  <Settings className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
                   disabled={saving}
                   onClick={clearPurchaseDraft}
-                  className="inline-flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-red-200 px-2 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 sm:w-auto lg:px-3"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-red-200 px-2.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 sm:flex-none lg:px-3"
                 >
                   <Trash2 className="h-4 w-4" />
                   <span>{isRtl ? 'مسح' : 'Clear'}</span>
@@ -2462,7 +2557,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                   type="button"
                   tabIndex={-1}
                   onClick={() => onNavigatePage('history')}
-                  className="inline-flex w-20 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:w-20 lg:px-2"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:w-20 sm:flex-none lg:px-2"
                 >
                   <Clock className="h-3.5 w-3.5" />
                   {isRtl ? 'السجل' : 'History'}
@@ -2493,7 +2588,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
               id="purchase-entry-form"
               onSubmit={handleSubmit}
               onChange={() => { saveAndPrintRef.current = false; }}
-              className="grid grid-cols-1 gap-3 p-3 text-xs sm:p-4"
+              className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3 text-xs sm:p-4"
             >
               {formError && (
                 <div className="shrink-0 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">
@@ -2501,8 +2596,8 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                   <span>{formError}</span>
                 </div>
               )}
-              <div className="min-w-0">
-                <div className="max-h-[min(75vh,560px)] overflow-auto overscroll-contain border-y border-slate-200">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <div className="entry-grid-scroll min-h-[180px] flex-1 overflow-auto overscroll-contain border-y border-slate-200">
                   <table
                     ref={purchaseGridTableRef}
                     style={{ width: purchaseGridWidth, minWidth: purchaseGridWidth }}
@@ -3116,8 +3211,8 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                 </div>
               </div>
 
-              <section className="sticky bottom-0 z-20 grid min-w-0 grid-cols-1 gap-x-4 gap-y-2 border-t border-slate-200 bg-white/95 py-2 shadow-[0_-8px_16px_-12px_rgba(15,23,42,0.5)] backdrop-blur lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.8fr)]">
-                <div className="grid min-w-0 grid-cols-1 items-center gap-2 sm:grid-cols-2">
+              <section className="z-20 shrink-0 grid min-w-0 grid-cols-1 gap-x-4 gap-y-1.5 border-t border-slate-200 bg-white/95 py-2 shadow-[0_-8px_16px_-12px_rgba(15,23,42,0.5)] backdrop-blur lg:sticky lg:bottom-0 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.8fr)]">
+                <div className="grid min-w-0 grid-cols-2 items-center gap-2">
                   <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-700">
                     <input
                       type="checkbox"
@@ -3834,6 +3929,217 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
           {printEntry.notes && <p className="mt-6 border-t border-slate-300 pt-3 text-sm"><strong>{isRtl ? 'ملاحظات:' : 'Notes:'}</strong> {printEntry.notes}</p>}
         </article>
       )}
+      {purchaseSettingsOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="purchase-entry-settings-title"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setPurchaseSettingsOpen(false);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                setPurchaseSettingsOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/50 p-3"
+          >
+            <div
+              dir={isRtl ? 'rtl' : 'ltr'}
+              className="flex max-h-[min(82dvh,620px)] w-full max-w-md flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+            >
+              <header className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
+                <h2 id="purchase-entry-settings-title" className="text-sm font-bold text-slate-900">
+                  {isRtl ? 'إعدادات فاتورة المشتريات' : 'Purchase Entry Settings'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setPurchaseSettingsOpen(false)}
+                  className="rounded p-1 text-slate-500 hover:bg-slate-100"
+                  aria-label={isRtl ? 'إغلاق' : 'Close'}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </header>
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs text-slate-800">
+                {!purchaseColumnEditorOpen ? (
+                  <>
+                    <label className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                      <span>
+                        <span className="block font-semibold text-slate-900">
+                          {isRtl ? 'تجاوز تنبيه التكلفة المرتفعة' : 'Bypass high-cost warning'}
+                        </span>
+                        <span className="mt-0.5 block text-[10px] text-slate-500">
+                          {isRtl
+                            ? 'تخطي تنبيه التكلفة المرتفعة مع إبقاء تكلفة المنتج الحالية.'
+                            : 'Skip high-cost warnings and keep current product costs.'}
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={bypassHighCostWarning}
+                        onChange={(event) => setBypassHighCostWarning(event.target.checked)}
+                        className="mt-0.5 h-4 w-4 accent-blue-700"
+                      />
+                    </label>
+                    <label className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                      <span>
+                        <span className="block font-semibold text-slate-900">
+                          {isRtl ? 'الفاتورة مدفوعة' : 'Mark invoice as paid'}
+                        </span>
+                        <span className="mt-0.5 block text-[10px] text-slate-500">
+                          {isRtl
+                            ? 'تسجيل فاتورة المشتريات كمدفوعة بالكامل عند الحفظ.'
+                            : 'Record this purchase entry as fully paid on save.'}
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={isPaid}
+                        onChange={(event) => {
+                          const paid = event.target.checked;
+                          setIsPaid(paid);
+                          if (paid) setPartialPaymentAmount('');
+                        }}
+                        className="mt-0.5 h-4 w-4 accent-blue-700"
+                      />
+                    </label>
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          {isRtl ? 'إدارة الأعمدة' : 'Manage Columns'}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">
+                          {isRtl
+                            ? 'إظهار أو إخفاء وترتيب أعمدة جدول المشتريات.'
+                            : 'Show, hide, and reorder purchase grid columns.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPurchaseColumnEditorOpen(true)}
+                        className="shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        {isRtl ? 'تخصيص' : 'Customize'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPurchaseSettingsOpen(false);
+                          onNavigatePage('history');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        <Clock className="h-3.5 w-3.5" />
+                        {isRtl ? 'سجل المشتريات' : 'Purchase History'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearPurchaseDraft();
+                          setPurchaseSettingsOpen(false);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {isRtl ? 'مسح المسودة' : 'Clear Draft'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-900">
+                        {isRtl ? 'ترتيب وإظهار الأعمدة' : 'Column Order & Visibility'}
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={resetPurchaseColumns}
+                          className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {isRtl ? 'إعادة ضبط' : 'Reset'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPurchaseColumnEditorOpen(false)}
+                          className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          {isRtl ? 'رجوع' : 'Back'}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[10px] leading-4 text-slate-500">
+                      {isRtl
+                        ? 'فعّل عرض لإظهار العمود، واستخدم الأسهم لترتيب الأعمدة.'
+                        : 'Tick Show to display a column. Use the arrows to reorder columns.'}
+                    </p>
+                    <div dir="ltr" className="grid grid-cols-[minmax(0,1fr)_56px] items-center gap-2 border-b border-slate-200 pb-2 text-[10px] font-semibold uppercase text-slate-500">
+                      <span>{isRtl ? 'العمود' : 'Column'}</span>
+                      <span className="text-center">{isRtl ? 'عرض' : 'Show'}</span>
+                    </div>
+                    <div dir="ltr" className="divide-y divide-slate-100">
+                      {purchaseColumnOrder.map((column, index) => {
+                        const labels = PURCHASE_COLUMN_LABELS[column];
+                        return (
+                          <div
+                            key={column}
+                            className="grid grid-cols-[minmax(0,1fr)_56px] items-center gap-2 py-2"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <div className="flex shrink-0 flex-col">
+                                <button
+                                  type="button"
+                                  disabled={index === 0}
+                                  onClick={() => movePurchaseColumnByStep(column, -1)}
+                                  aria-label={isRtl ? `نقل ${labels.ar} للأعلى` : `Move ${labels.en} up`}
+                                  title={isRtl ? 'تحريك العمود للأعلى' : 'Move column up'}
+                                  className="rounded p-0.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={index === purchaseColumnOrder.length - 1}
+                                  onClick={() => movePurchaseColumnByStep(column, 1)}
+                                  aria-label={isRtl ? `نقل ${labels.ar} للأسفل` : `Move ${labels.en} down`}
+                                  title={isRtl ? 'تحريك العمود للأسفل' : 'Move column down'}
+                                  className="rounded p-0.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                              </div>
+                              <div dir={isRtl ? 'rtl' : 'ltr'} className="min-w-0">
+                                <p className="truncate text-xs font-medium text-slate-800">
+                                  {isRtl ? labels.ar : labels.en}
+                                </p>
+                              </div>
+                            </div>
+                            <label className="flex justify-center" title={isRtl ? 'إظهار هذا العمود' : 'Show this column'}>
+                              <input
+                                type="checkbox"
+                                aria-label={`${isRtl ? 'عرض' : 'Show'} ${isRtl ? labels.ar : labels.en}`}
+                                checked={visiblePurchaseColumns.includes(column)}
+                                onChange={() => togglePurchaseColumnVisibility(column)}
+                                className="h-4 w-4 accent-blue-700"
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

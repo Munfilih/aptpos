@@ -30,9 +30,11 @@ import { ReportsView, type CashbookTab, type ReportTab } from './components/Repo
 import { SettingsView } from './components/SettingsView';
 import { ZatcaView } from './components/ZatcaView';
 import { FilesView } from './components/FilesView';
+import { WarrantyView } from './components/WarrantyView';
 import { LedgerView } from './components/LedgerView';
 import { OpeningBalanceView } from './components/OpeningBalanceView';
 import { AccountsHubView } from './components/AccountsHubView';
+import { AccountsNavigation } from './components/AccountsNavigation';
 import { BankingView } from './components/BankingView';
 import { ShiftView } from './components/ShiftView';
 import { ThermalReceiptModal } from './components/ThermalReceiptModal';
@@ -80,6 +82,7 @@ import type {
   PurchaseEntry,
   PurchaseReturnVoucher,
   Sale,
+  SalesOrder,
   SalesReturnVoucher,
   StoreSettings,
   SettingsSectionId,
@@ -87,6 +90,7 @@ import type {
   UserSession,
   Vendor,
   VersionComponentPolicies,
+  WarrantyClaim,
 } from './types/pos';
 import { APP_COMPONENTS, APP_VERSIONS } from './types/pos';
 import { parseVersionComponentPolicies } from './utils/versionComponentPolicies';
@@ -404,6 +408,10 @@ export function App() {
   const handleLauncherOpened = useCallback(() => setOpenLauncherAfterLogin(false), []);
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
+  const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
+  const [salesOrderTicket, setSalesOrderTicket] = useState<ErpTicketTab>(() =>
+    createNewErpTicketTab(1)
+  );
   const [salesReturnVouchers, setSalesReturnVouchers] = useState<SalesReturnVoucher[]>([]);
   const [cashbookEntries, setCashbookEntries] = useState<CashbookEntry[]>([]);
   const [cashbookOpeningBalance, setCashbookOpeningBalance] =
@@ -420,6 +428,7 @@ export function App() {
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [purchases, setPurchases] = useState<PurchaseEntry[]>([]);
   const [purchaseReturnVouchers, setPurchaseReturnVouchers] = useState<PurchaseReturnVoucher[]>([]);
+  const [warrantyClaims, setWarrantyClaims] = useState<WarrantyClaim[]>([]);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
   const [isClientTerminal, setIsClientTerminal] = useState(false);
   const [terminalBusinessName, setTerminalBusinessName] = useState('');
@@ -963,6 +972,8 @@ export function App() {
         bankAccountsRes,
         chartAccountsRes,
         ledgerOpeningBalancesRes,
+        warrantyClaimsRes,
+        salesOrdersRes,
       ] = await Promise.all([
         fetch('/api/products'),
         fetch('/api/sales'),
@@ -976,6 +987,8 @@ export function App() {
         fetch('/api/banking/accounts'),
         fetch('/api/accounts/chart'),
         fetch('/api/ledger/opening-balances'),
+        fetch('/api/warranty-claims'),
+        fetch('/api/sales-orders'),
       ]);
 
       if (setRes.status === 403 || prodRes.status === 403) {
@@ -1017,6 +1030,8 @@ export function App() {
       if (purchRes.ok) setPurchases(await purchRes.json());
       if (purchaseReturnsRes.ok) setPurchaseReturnVouchers(await purchaseReturnsRes.json());
       if (returnsRes.ok) setSalesReturnVouchers(await returnsRes.json());
+      if (warrantyClaimsRes.ok) setWarrantyClaims(await warrantyClaimsRes.json());
+      if (salesOrdersRes.ok) setSalesOrders(await salesOrdersRes.json());
       if (!bankAccountsRes.ok) {
         throw new Error(`Loading bank accounts failed (HTTP ${bankAccountsRes.status}).`);
       }
@@ -1109,13 +1124,15 @@ export function App() {
           if (r.ok) setProducts(await r.json());
         }
         if (batch.has('sales')) {
-          const [sRes, srRes, pRes] = await Promise.all([
+          const [sRes, srRes, soRes, pRes] = await Promise.all([
             fetch('/api/sales'),
             fetch('/api/sales-returns'),
+            fetch('/api/sales-orders'),
             fetch('/api/products'),
           ]);
           if (sRes.ok) setSales(await sRes.json());
           if (srRes.ok) setSalesReturnVouchers(await srRes.json());
+          if (soRes.ok) setSalesOrders(await soRes.json());
           if (pRes.ok) setProducts(await pRes.json());
         }
         if (batch.has('purchases')) {
@@ -1780,6 +1797,36 @@ export function App() {
     }
   };
 
+  const saveFastMovingSettingsPatch = async (
+    patch: Partial<Pick<StoreSettings, 'fastMovingTabs' | 'fastMovingShowImages'>>
+  ) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+    const res = await fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      const data: unknown = await res.json().catch(() => null);
+      throw new Error(
+        typeof data === 'object' &&
+        data !== null &&
+        'error' in data &&
+        typeof data.error === 'string'
+          ? data.error
+          : 'Could not save fast moving settings.'
+      );
+    }
+  };
+
+  const handleSaveFastMovingTabs = async (fastMovingTabs: NonNullable<StoreSettings['fastMovingTabs']>) => {
+    await saveFastMovingSettingsPatch({ fastMovingTabs });
+  };
+
+  const handleSaveFastMovingShowImages = async (fastMovingShowImages: boolean) => {
+    await saveFastMovingSettingsPatch({ fastMovingShowImages });
+  };
+
   const handleSaveSettings = async (updated: StoreSettings) => {
     // Always save printer preferences locally per terminal so counters never overwrite each other's printers.
     saveLocalTerminalPrinterPrefsFromSettings(updated);
@@ -1958,8 +2005,7 @@ export function App() {
   const isSalesEntryMode = isErpMode || isFlyErpMode;
   const effectiveMenuType: AppMenuType =
     settings.menuType ?? (isFlyErpMode ? 'sidebar-flyerp' : 'launcher');
-  const usesSideNav =
-    effectiveMenuType === 'sidebar-icons' || effectiveMenuType === 'sidebar-flyerp';
+  const usesSideNav = effectiveMenuType === 'sidebar-flyerp';
 
   useEffect(() => {
     if (usesSideNav && typeof window !== 'undefined' && window.innerWidth >= 1280) {
@@ -2039,6 +2085,7 @@ export function App() {
       case 'sales-entry':
         return canAddSales || (flyErpInvoiceToEdit?.appScreenMode === 'flyerp' && canEditSales);
       case 'sales':
+      case 'sales-orders':
         return hasAnyModuleAccess(currentUser, 'sales');
       case 'return-register':
         return canAddSalesReturn;
@@ -2073,6 +2120,8 @@ export function App() {
         return hasAnyModuleAccess(currentUser, 'files');
       case 'zatca':
         return hasAnyModuleAccess(currentUser, 'zatca');
+      case 'warranty':
+        return hasAnyModuleAccess(currentUser, 'sales') || hasAnyModuleAccess(currentUser, 'inventory');
       case 'settings':
         return hasAnyModuleAccess(currentUser, 'settings');
       default:
@@ -2421,7 +2470,7 @@ export function App() {
           {usesSideNav && (
             <FlyErpSideNav
               isOpen={flyErpSideNavOpen}
-              variant={effectiveMenuType === 'sidebar-icons' ? 'icons' : 'flyerp'}
+              variant="flyerp"
               appScreenMode={effectiveScreenMode}
               activeTab={effectiveTab}
               accountsSubtab={accountsSubtab}
@@ -2510,6 +2559,40 @@ export function App() {
                 onOpenSalesHistory={
                   hasPermission('sales') ? () => setActiveTab('sales') : undefined
                 }
+                salesOrders={salesOrders}
+                onOpenSalesOrders={
+                  hasPermission('sales') ? () => setActiveTab('sales-orders') : undefined
+                }
+                onSalesOrdersInvoiced={(orderIds, sale) => {
+                  setSalesOrders((prev) =>
+                    prev.map((o) =>
+                      orderIds.includes(o.id)
+                        ? {
+                            ...o,
+                            status: 'invoiced',
+                            convertedSaleId: sale.id,
+                            convertedReceiptNumber: sale.receiptNumber,
+                          }
+                        : o
+                    )
+                  );
+                }}
+                onConvertSalesOrder={async (orderId) => {
+                  const res = await fetch(`/api/sales-orders/${orderId}/convert-to-sale`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      appScreenMode: runtimeScreenMode || launchScreenMode || 'erp',
+                    }),
+                  });
+                  const body = await res.json();
+                  if (!res.ok) throw new Error(body?.error || 'Failed to convert order');
+                  setSalesOrders((prev) => prev.map((o) => (o.id === orderId ? body.order : o)));
+                  setSales((prev) => [body.sale, ...prev]);
+                  const pRes = await fetch('/api/products');
+                  if (pRes.ok) setProducts(await pRes.json());
+                  return body as { order: SalesOrder; sale: Sale };
+                }}
                 onOpenCustomerLedger={
                   hasPermission('reports')
                     ? (customerId) => {
@@ -2649,7 +2732,7 @@ export function App() {
               (effectiveTab === 'register' && productCreateReturnTab === 'register') ||
               (effectiveTab === 'sales-entry' && productCreateReturnTab === 'sales-entry')) &&
               hasPermission('inventory')))) && (
-            <div className={effectiveTab === 'inventory' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+            <div className={effectiveTab === 'inventory' ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'hidden'}>
               <InventoryView
                 isFlyErpMode={isFlyErpMode}
                 products={products}
@@ -2659,6 +2742,9 @@ export function App() {
                 salesReturnVouchers={salesReturnVouchers}
                 settings={{ ...settings, posScreenLayout: isRposMode ? 'rpos' : 'pos' }}
                 theme={theme}
+                onSaveSettings={handleSaveSettings}
+                onSaveFastMovingTabs={handleSaveFastMovingTabs}
+                onSaveFastMovingShowImages={handleSaveFastMovingShowImages}
                 onRefreshProducts={refreshProducts}
                 createProductRequest={productCreateRequest}
                 createProductBarcode={productCreateBarcode}
@@ -2684,7 +2770,7 @@ export function App() {
                 effectiveTab === 'purchases' ||
                 effectiveTab === 'purchase-history' ||
                 effectiveTab === 'purchase-return-register'
-                  ? 'flex min-h-0 flex-1 flex-col'
+                  ? 'flex min-h-0 min-w-0 flex-1 flex-col'
                   : 'hidden'
               }
               aria-hidden={
@@ -2728,61 +2814,17 @@ export function App() {
           )}
 
           {['accounts', 'customers', 'vendors'].includes(effectiveTab) && (
-            <div className="settings-view flex min-h-0 flex-1 flex-col overflow-hidden">
-              <nav
-                className="settings-section-navigation"
-                aria-label={settings.appLanguage === 'ar' ? 'أقسام الحسابات' : 'Accounts sections'}
-                role="tablist"
-              >
-                <div className="settings-section-tabs flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {[
-                      { subtab: 'overview' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'نظرة عامة' : 'Overview' },
-                      { subtab: 'chart-of-accounts' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'دليل الحسابات' : 'Chart of Accounts' },
-                      { subtab: 'ledger' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'دفتر الأستاذ' : 'Ledger' },
-                      { subtab: 'opening-balance' as const, id: 'accounts' as NavTab, label: settings.appLanguage === 'ar' ? 'الرصيد الافتتاحي' : 'Opening Balance' },
-                      { subtab: 'customers' as const, id: 'customers' as NavTab, label: settings.appLanguage === 'ar' ? 'العملاء' : 'Customers' },
-                      { subtab: 'vendors' as const, id: 'vendors' as NavTab, label: settings.appLanguage === 'ar' ? 'الموردون' : 'Vendors' },
-                    ].filter((tab) => hasPermission(tab.id)).map((tab) => (
-                      <button
-                        key={tab.subtab}
-                        type="button"
-                        role="tab"
-                        aria-selected={
-                          tab.subtab === 'customers'
-                            ? effectiveTab === 'customers'
-                            : tab.subtab === 'vendors'
-                              ? effectiveTab === 'vendors'
-                              : effectiveTab === 'accounts' && accountsSubtab === tab.subtab
-                        }
-                        onClick={() => {
-                          setAccountsSubtab(tab.subtab);
-                          setActiveTab(tab.id);
-                        }}
-                        className={`settings-section-tab${
-                          (tab.subtab === 'customers'
-                            ? effectiveTab === 'customers'
-                            : tab.subtab === 'vendors'
-                              ? effectiveTab === 'vendors'
-                              : effectiveTab === 'accounts' && accountsSubtab === tab.subtab)
-                            ? ' is-active'
-                            : ''
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCashbookModalOpen(true)}
-                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-800"
-                  >
-                    {settings.appLanguage === 'ar' ? 'المدفوعات والمقبوضات' : 'Payment & Receipts'}
-                  </button>
-                </div>
-              </nav>
-              <div className="settings-content-scroll min-h-0 flex-1 overflow-y-auto">
+            <AccountsNavigation
+              isRtl={settings.appLanguage === 'ar'}
+              effectiveTab={effectiveTab}
+              accountsSubtab={accountsSubtab}
+              hasPermission={hasPermission}
+              onSelect={(tab, subtab) => {
+                setAccountsSubtab(subtab);
+                setActiveTab(tab);
+              }}
+              onOpenCashbook={() => setCashbookModalOpen(true)}
+            >
                 {effectiveTab === 'accounts' && (accountsSubtab === 'overview' || accountsSubtab === 'chart-of-accounts') && (
                   <AccountsHubView
                     section={accountsSubtab === 'chart-of-accounts' ? 'chart' : 'overview'}
@@ -2856,8 +2898,7 @@ export function App() {
                   />
                 )}
 
-              </div>
-            </div>
+            </AccountsNavigation>
           )}
 
           {effectiveTab === 'purchase-return-history' && hasPermission('purchase-return-history') && (
@@ -2870,6 +2911,70 @@ export function App() {
                   : undefined
               }
               onDeleteVoucher={canDeletePurchaseReturn ? handleDeletePurchaseReturn : undefined}
+            />
+          )}
+
+          {effectiveTab === 'sales-orders' && (
+            <ErpSalesView
+              documentMode="sales-order"
+              cashierName={currentUser.displayName}
+              products={products}
+              customers={customers}
+              sales={sales}
+              purchases={purchases}
+              settings={settings}
+              ticket={salesOrderTicket}
+              salesOrders={salesOrders}
+              onUpdateTicket={(updater) =>
+                setSalesOrderTicket((prev) => updater(prev))
+              }
+              onClearTicket={() => setSalesOrderTicket(createNewErpTicketTab(1))}
+              onCompleteTicket={() => setSalesOrderTicket(createNewErpTicketTab(1))}
+              onSaleCompleted={() => {}}
+              onSaveSalesOrder={async (input, editingOrderId) => {
+                const endpoint = editingOrderId
+                  ? `/api/sales-orders/${editingOrderId}`
+                  : '/api/sales-orders';
+                const method = editingOrderId ? 'PUT' : 'POST';
+                const res = await fetch(endpoint, {
+                  method,
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(input),
+                });
+                const body = await res.json();
+                if (!res.ok) throw new Error(body?.error || 'Failed to save sales order');
+                setSalesOrders((prev) =>
+                  editingOrderId
+                    ? prev.map((o) => (o.id === editingOrderId ? body : o))
+                    : [body, ...prev]
+                );
+                return body as SalesOrder;
+              }}
+              onConvertSalesOrder={async (orderId) => {
+                const res = await fetch(`/api/sales-orders/${orderId}/convert-to-sale`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    appScreenMode: runtimeScreenMode || launchScreenMode || 'erp',
+                  }),
+                });
+                const body = await res.json();
+                if (!res.ok) throw new Error(body?.error || 'Failed to convert order');
+                setSalesOrders((prev) => prev.map((o) => (o.id === orderId ? body.order : o)));
+                setSales((prev) => [body.sale, ...prev]);
+                const pRes = await fetch('/api/products');
+                if (pRes.ok) setProducts(await pRes.json());
+                return body as { order: SalesOrder; sale: Sale };
+              }}
+              onOpenSalesHistory={
+                hasPermission('sales') ? () => setActiveTab('sales') : undefined
+              }
+              onCustomerCreated={(customer) =>
+                setCustomers((prev) =>
+                  prev.some((c) => c.id === customer.id) ? prev : [customer, ...prev]
+                )
+              }
+              onInvoiceTypeChange={setBillingInvoiceType}
             />
           )}
 
@@ -3009,8 +3114,19 @@ export function App() {
             />
           )}
 
+          {effectiveTab === 'warranty' && hasPermission('warranty') && (
+            <WarrantyView
+              sales={sales}
+              claims={warrantyClaims}
+              onRefreshClaims={async () => {
+                const res = await fetch('/api/warranty-claims');
+                if (res.ok) setWarrantyClaims(await res.json());
+              }}
+            />
+          )}
+
           {effectiveTab === 'ledger' && hasPermission('ledger') && (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <LedgerView
                 sales={sales}
                 returnVouchers={salesReturnVouchers}

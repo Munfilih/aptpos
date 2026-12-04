@@ -1,4 +1,6 @@
-import * as XLSX from 'xlsx';
+import * as XLSX from 'xlsx-js-style';
+import { computeVatReturnSummary } from './VatReturnSection';
+import { computeOutstandingAging } from './OutstandingAgingSection';
 import { getPrintDocumentFormat, resolvePrintTemplate } from '../../printTemplates/catalog';
 import { createPrintTemplateJob, printTemplateJob } from '../../printTemplates/render';
 import type { PrintDocumentData } from '../../printTemplates/types';
@@ -109,6 +111,31 @@ function round2(value: number): number {
   return Number((value || 0).toFixed(2));
 }
 
+const THIN_BORDER = {
+  top: { style: 'thin', color: { rgb: 'CBD5E1' } },
+  bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
+  left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+  right: { style: 'thin', color: { rgb: 'CBD5E1' } },
+} as const;
+
+const DIVIDER_RIGHT_BORDER = {
+  ...THIN_BORDER,
+  right: { style: 'medium', color: { rgb: '64748B' } },
+} as const;
+
+function applyCellStyle(
+  ws: XLSX.WorkSheet,
+  row: number,
+  col: number,
+  style: Record<string, unknown>
+) {
+  const addr = XLSX.utils.encode_cell({ r: row, c: col });
+  if (!ws[addr]) {
+    ws[addr] = { t: 's', v: '' };
+  }
+  (ws[addr] as XLSX.CellObject & { s?: Record<string, unknown> }).s = style;
+}
+
 function buildFormattedSheet(
   meta: SheetMeta,
   headers: string[],
@@ -149,6 +176,47 @@ function buildFormattedSheet(
     { s: { r: 2, c: 0 }, e: { r: 2, c: colCount - 1 } },
   ];
 
+  for (let c = 0; c < colCount; c += 1) {
+    applyCellStyle(ws, 0, c, {
+      fill: { fgColor: { rgb: '1E293B' } },
+      font: { bold: true, sz: 13, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+    });
+    applyCellStyle(ws, 1, c, {
+      fill: { fgColor: { rgb: '334155' } },
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+    });
+    applyCellStyle(ws, 2, c, {
+      fill: { fgColor: { rgb: 'F1F5F9' } },
+      font: { sz: 9, color: { rgb: '475569' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: { bottom: { style: 'thin', color: { rgb: 'CBD5E1' } } },
+    });
+    applyCellStyle(ws, 4, c, {
+      fill: { fgColor: { rgb: '1D4ED8' } },
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: THIN_BORDER,
+    });
+  }
+
+  for (let r = 5; r < aoa.length; r += 1) {
+    const isTotal = Boolean(totalsRow && totalsRow.length > 0 && r === aoa.length - 1);
+    const zebra = (r - 5) % 2 === 1;
+    for (let c = 0; c < colCount; c += 1) {
+      const val = aoa[r]?.[c];
+      const isNum = typeof val === 'number';
+      applyCellStyle(ws, r, c, {
+        fill: { fgColor: { rgb: isTotal ? 'E2E8F0' : zebra ? 'F8FAFC' : 'FFFFFF' } },
+        font: { bold: isTotal, sz: 10, color: { rgb: '0F172A' } },
+        alignment: { horizontal: isNum ? 'right' : 'left', vertical: 'center' },
+        ...(isNum ? { numFmt: Number.isInteger(val) ? '#,##0' : '#,##0.00' } : {}),
+        border: THIN_BORDER,
+      });
+    }
+  }
+
   const dataRows = [headers, ...rows, ...(totalsRow ? [totalsRow] : [])];
   ws['!cols'] = Array.from({ length: colCount }, (_, colIdx) => {
     let maxLen = 10;
@@ -157,8 +225,253 @@ function buildFormattedSheet(
       const len = val === null || val === undefined ? 0 : String(val).length;
       if (len > maxLen) maxLen = len;
     }
-    return { wch: Math.min(Math.max(maxLen + 3, 12), 42) };
+    return { wch: Math.min(Math.max(maxLen + 4, 14), 42) };
   });
+
+  return ws;
+}
+
+function buildDailySummaryDoubleSidedSheet(
+  meta: SheetMeta,
+  params: {
+    completedSalesCount: number;
+    salesTotal: number;
+    salesTaxTotal: number;
+    returnsCount: number;
+    returnsTotal: number;
+    returnedTaxTotal: number;
+    netSalesTotal: number;
+    purchasesCount: number;
+    purchasesTotal: number;
+    cashbookTotals: ExportWorkbookParams['cashbookTotals'];
+    closingCashBalance: number | null;
+    bankOpeningBalance: number;
+    bankClosingBalance: number;
+    paymentRows: ExportWorkbookParams['paymentRows'];
+  }
+): XLSX.WorkSheet {
+  const {
+    completedSalesCount,
+    salesTotal,
+    salesTaxTotal,
+    returnsCount,
+    returnsTotal,
+    returnedTaxTotal,
+    netSalesTotal,
+    purchasesCount,
+    purchasesTotal,
+    cashbookTotals,
+    closingCashBalance,
+    bankOpeningBalance,
+    bankClosingBalance,
+    paymentRows,
+  } = params;
+
+  const cashOpeningBalance =
+    closingCashBalance === null
+      ? null
+      : round2(
+          closingCashBalance -
+            cashbookTotals.cashSales -
+            cashbookTotals.manualIn +
+            cashbookTotals.cashRefunds +
+            cashbookTotals.manualOut
+        );
+
+  const aoa: CellValue[][] = [
+    [meta.storeName, '', '', ''],
+    [`${meta.reportTitle} — ${meta.periodLabel}`, '', '', ''],
+    [
+      [
+        meta.taxId ? `Tax ID: ${meta.taxId}` : null,
+        `Currency: ${meta.currency.trim()}`,
+        `Generated: ${meta.generatedAt}`,
+      ]
+        .filter(Boolean)
+        .join('  |  '),
+      '',
+      '',
+      '',
+    ],
+    [],
+    ['OPENING BALANCES', '', '', ''],
+    [
+      'Cash Opening Balance',
+      cashOpeningBalance === null ? '—' : cashOpeningBalance,
+      'Bank Opening Balance',
+      round2(bankOpeningBalance),
+    ],
+    [],
+    ['INFLOWS / RECEIPTS (DR)', 'Amount', 'OUTFLOWS / PAYMENTS (CR)', 'Amount'],
+    [
+      `Gross Sales (${completedSalesCount})`,
+      round2(salesTotal),
+      `Sales Returns (${returnsCount})`,
+      round2(returnsTotal),
+    ],
+    ['Cash Sales', round2(cashbookTotals.cashSales), 'Cash Refunds', round2(cashbookTotals.cashRefunds)],
+    ['Manual Cash In', round2(cashbookTotals.manualIn), 'Manual Cash Out', round2(cashbookTotals.manualOut)],
+    ['Tax Collected (VAT)', round2(salesTaxTotal), 'Tax Refunded (VAT)', round2(returnedTaxTotal)],
+    ['Net Sales', round2(netSalesTotal), `Purchases (${purchasesCount})`, round2(purchasesTotal)],
+    [],
+    ['CLOSING BALANCES', '', '', ''],
+    [
+      'Cash Closing Balance',
+      closingCashBalance === null ? '—' : round2(closingCashBalance),
+      'Bank Closing Balance',
+      round2(bankClosingBalance),
+    ],
+  ];
+
+  const paymentHeaderRowIndex = aoa.length + 1;
+  if (paymentRows.length > 0) {
+    aoa.push([]);
+    aoa.push(['PAYMENT METHODS', 'Transactions', 'Sales Total', '']);
+    for (const row of paymentRows) {
+      aoa.push([row.method, row.transactions, round2(row.total), '']);
+    }
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 3 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 3 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: 3 } },
+    { s: { r: 4, c: 0 }, e: { r: 4, c: 3 } },
+    { s: { r: 14, c: 0 }, e: { r: 14, c: 3 } },
+  ];
+
+  for (let c = 0; c < 4; c += 1) {
+    applyCellStyle(ws, 0, c, {
+      fill: { fgColor: { rgb: '1E293B' } },
+      font: { bold: true, sz: 14, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+    });
+    applyCellStyle(ws, 1, c, {
+      fill: { fgColor: { rgb: '334155' } },
+      font: { bold: true, sz: 11, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+    });
+    applyCellStyle(ws, 2, c, {
+      fill: { fgColor: { rgb: 'F1F5F9' } },
+      font: { sz: 9, color: { rgb: '475569' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: { bottom: { style: 'thin', color: { rgb: 'CBD5E1' } } },
+    });
+    applyCellStyle(ws, 4, c, {
+      fill: { fgColor: { rgb: '1D4ED8' } },
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: THIN_BORDER,
+    });
+    applyCellStyle(ws, 14, c, {
+      fill: { fgColor: { rgb: '0F766E' } },
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: 'center', vertical: 'center' },
+      border: THIN_BORDER,
+    });
+  }
+
+  // Opening Balances row (r = 5) & Closing Balances row (r = 15)
+  for (const [rowIdx, bgHex] of [[5, 'EFF6FF'], [15, 'F0FDFA']] as const) {
+    for (let c = 0; c < 4; c += 1) {
+      const val = aoa[rowIdx][c];
+      const isNum = typeof val === 'number';
+      applyCellStyle(ws, rowIdx, c, {
+        fill: { fgColor: { rgb: bgHex } },
+        font: { bold: true, sz: 10, color: { rgb: '0F172A' } },
+        alignment: { horizontal: isNum ? 'right' : 'left', vertical: 'center' },
+        ...(isNum ? { numFmt: '#,##0.00' } : {}),
+        border: c === 1 ? DIVIDER_RIGHT_BORDER : THIN_BORDER,
+      });
+    }
+  }
+
+  // Double-sided table header (r = 7)
+  for (let c = 0; c < 4; c += 1) {
+    const isLeft = c < 2;
+    applyCellStyle(ws, 7, c, {
+      fill: { fgColor: { rgb: isLeft ? '047857' : 'BE123C' } },
+      font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+      alignment: { horizontal: c % 2 === 1 ? 'right' : 'left', vertical: 'center' },
+      border: c === 1 ? DIVIDER_RIGHT_BORDER : THIN_BORDER,
+    });
+  }
+
+  // Double-sided table body (r = 8..12)
+  for (let r = 8; r <= 12; r += 1) {
+    const isHighlight = r === 12;
+    const bgHex = isHighlight ? 'E2E8F0' : (r - 8) % 2 === 1 ? 'F8FAFC' : 'FFFFFF';
+    for (let c = 0; c < 4; c += 1) {
+      const val = aoa[r][c];
+      const isNum = typeof val === 'number';
+      applyCellStyle(ws, r, c, {
+        fill: { fgColor: { rgb: bgHex } },
+        font: { bold: isHighlight, sz: 10, color: { rgb: '0F172A' } },
+        alignment: { horizontal: isNum ? 'right' : 'left', vertical: 'center' },
+        ...(isNum ? { numFmt: '#,##0.00' } : {}),
+        border: c === 1 ? DIVIDER_RIGHT_BORDER : THIN_BORDER,
+      });
+    }
+  }
+
+  // Payment methods section
+  if (paymentRows.length > 0) {
+    for (let c = 0; c < 3; c += 1) {
+      applyCellStyle(ws, paymentHeaderRowIndex, c, {
+        fill: { fgColor: { rgb: '334155' } },
+        font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
+        alignment: { horizontal: c === 0 ? 'left' : 'right', vertical: 'center' },
+        border: THIN_BORDER,
+      });
+    }
+    for (let r = paymentHeaderRowIndex + 1; r < aoa.length; r += 1) {
+      const bgHex = (r - paymentHeaderRowIndex) % 2 === 0 ? 'F8FAFC' : 'FFFFFF';
+      for (let c = 0; c < 3; c += 1) {
+        const val = aoa[r][c];
+        const isNum = typeof val === 'number';
+        applyCellStyle(ws, r, c, {
+          fill: { fgColor: { rgb: bgHex } },
+          font: { sz: 10, color: { rgb: '0F172A' } },
+          alignment: { horizontal: isNum ? 'right' : 'left', vertical: 'center' },
+          ...(isNum ? { numFmt: c === 1 ? '#,##0' : '#,##0.00' } : {}),
+          border: THIN_BORDER,
+        });
+      }
+    }
+  }
+
+  ws['!cols'] = [
+    { wch: 28 },
+    { wch: 18 },
+    { wch: 28 },
+    { wch: 18 },
+  ];
+
+  ws['!rows'] = [
+    { hpt: 28 },
+    { hpt: 22 },
+    { hpt: 18 },
+    { hpt: 10 },
+    { hpt: 22 },
+    { hpt: 22 },
+    { hpt: 10 },
+    { hpt: 22 },
+    { hpt: 20 },
+    { hpt: 20 },
+    { hpt: 20 },
+    { hpt: 20 },
+    { hpt: 22 },
+    { hpt: 10 },
+    { hpt: 22 },
+    { hpt: 22 },
+  ];
+
+  ws['!pageSetup'] = {
+    orientation: 'landscape',
+    fitToWidth: 1,
+    fitToHeight: 1,
+  };
 
   return ws;
 }
@@ -461,6 +774,26 @@ export function createReportWorkbook(params: ExportWorkbookParams): XLSX.WorkBoo
         ]
       ),
       'By vendor'
+    );
+  } else if (activeReport === 'VAT_RETURN') {
+    const vat = computeVatReturnSummary(completedSales, filteredReturns, filteredPurchases);
+    XLSX.utils.book_append_sheet(
+      workbook,
+      buildFormattedSheet(
+        meta,
+        ['Section', 'Description', 'Taxable / Base Amount', 'VAT Amount'],
+        [
+          ['Output VAT', 'Standard-rated Sales', round2(vat.standardSalesAmount), round2(vat.standardSalesVat)],
+          ['Output VAT', 'Zero-rated / Exempt Sales', round2(vat.zeroRatedSalesAmount), 0],
+          ['Output VAT', 'Less: Sales Returns / Credit Notes', round2(-vat.salesReturnsAmount), round2(-vat.salesReturnsVat)],
+          ['Output VAT', 'Total Output VAT', round2(vat.netOutputBase), round2(vat.netOutputVat)],
+          ['Input VAT', 'Standard-rated Purchases', round2(vat.standardPurchasesAmount), round2(vat.standardPurchasesVat)],
+          ['Input VAT', 'Zero-rated / Exempt Purchases', round2(vat.zeroRatedPurchasesAmount), 0],
+          ['Input VAT', 'Total Input VAT', round2(vat.netInputBase), round2(vat.netInputVat)],
+        ],
+        ['Summary', vat.netVatDue >= 0 ? 'NET VAT PAYABLE' : 'NET VAT RECOVERABLE', '', round2(vat.netVatDue)]
+      ),
+      'VAT return'
     );
   } else if (activeReport === 'TAX') {
     XLSX.utils.book_append_sheet(
@@ -773,6 +1106,38 @@ export function createReportWorkbook(params: ExportWorkbookParams): XLSX.WorkBoo
       ),
       'Monthly activity'
     );
+  } else if (activeReport === 'OUTSTANDING_AGING') {
+    const aging = computeOutstandingAging(params.completedSales, params.filteredPurchases);
+    const appendAgingSheet = (title: string, dataset: typeof aging.receivables) => {
+      XLSX.utils.book_append_sheet(
+        workbook,
+        buildFormattedSheet(
+          meta,
+          ['Party', 'Open Bills', '0–30 Days', '31–60 Days', '61–90 Days', '90+ Days', 'Total Due'],
+          dataset.parties.map((p) => [
+            p.partyName,
+            p.documents.length,
+            round2(p.b0_30),
+            round2(p.b31_60),
+            round2(p.b61_90),
+            round2(p.b90_plus),
+            round2(p.totalDue),
+          ]),
+          [
+            'TOTAL',
+            dataset.totals.documentsCount,
+            round2(dataset.totals.b0_30),
+            round2(dataset.totals.b31_60),
+            round2(dataset.totals.b61_90),
+            round2(dataset.totals.b90_plus),
+            round2(dataset.totals.totalDue),
+          ]
+        ),
+        title
+      );
+    };
+    appendAgingSheet('Receivables aging', aging.receivables);
+    appendAgingSheet('Payables aging', aging.payables);
   } else if (activeReport === 'TRIAL_BALANCE') {
     const tb = financialStatements.trialBalance;
     XLSX.utils.book_append_sheet(
@@ -833,6 +1198,28 @@ export function createReportWorkbook(params: ExportWorkbookParams): XLSX.WorkBoo
         ]
       ),
       'Balance sheet'
+    );
+  } else if (activeReport === 'DAILY_SUMMARY') {
+    const purchasesTotal = filteredPurchases.reduce((sum, purchase) => sum + purchase.total, 0);
+    XLSX.utils.book_append_sheet(
+      workbook,
+      buildDailySummaryDoubleSidedSheet(meta, {
+        completedSalesCount: completedSales.length,
+        salesTotal,
+        salesTaxTotal,
+        returnsCount: filteredReturns.length,
+        returnsTotal,
+        returnedTaxTotal,
+        netSalesTotal,
+        purchasesCount: filteredPurchases.length,
+        purchasesTotal,
+        cashbookTotals,
+        closingCashBalance,
+        bankOpeningBalance,
+        bankClosingBalance,
+        paymentRows,
+      }),
+      'Daily summary'
     );
   } else {
     XLSX.utils.book_append_sheet(

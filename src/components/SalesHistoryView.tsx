@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { PaymentMethod, Sale, SalesReturnVoucher, StoreSettings } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
+import { formatWarrantyPrintLine, getWarrantyStatus } from '../utils/warranty';
 import { AppDateInput } from './AppDateInput';
 import {
   getInvoiceDateTime,
@@ -537,7 +538,40 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
                         {sale.customerName}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums text-slate-700">
-                        {itemCount}
+                        <span>{itemCount}</span>
+                        {(() => {
+                          const warrantedItems = sale.items.filter(
+                            (item) => (item.warrantyDuration ?? 0) > 0 || Boolean(item.serialNumber)
+                          );
+                          if (warrantedItems.length === 0) return null;
+                          const hasActive = warrantedItems.some(
+                            (item) => getWarrantyStatus(item.warrantyExpiresAt) === 'active'
+                          );
+                          const hasExpired = warrantedItems.some(
+                            (item) => getWarrantyStatus(item.warrantyExpiresAt) === 'expired'
+                          );
+                          const warrantyTitle = warrantedItems
+                            .map((item) => `${item.productName}: ${formatWarrantyPrintLine(item, isRtl)}`)
+                            .join('\n');
+                          return (
+                            <span
+                              title={warrantyTitle}
+                              className={`ml-1.5 inline-flex items-center rounded-full px-1.5 py-0.5 font-sans text-[10px] font-semibold ${
+                                hasActive
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : hasExpired
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {hasActive
+                                ? (isRtl ? 'ضمان ساري' : 'Warranty')
+                                : hasExpired
+                                  ? (isRtl ? 'ضمان منتهي' : 'Expired')
+                                  : (isRtl ? 'تسلسلي' : 'S/N')}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-slate-700">
                         {paymentLabel(sale.paymentMethod)}

@@ -20,10 +20,12 @@ export type ReportTab =
   | 'SALES_BREAKDOWN'
   | 'PURCHASE_SUMMARY'
   | 'TAX'
+  | 'VAT_RETURN'
   | 'ZATCA_SUBMISSIONS'
   | 'TRIAL_BALANCE'
   | 'PROFIT_AND_LOSS'
   | 'BALANCE_SHEET'
+  | 'OUTSTANDING_AGING'
   | 'LEDGER'
   | 'CASHBOOK';
 

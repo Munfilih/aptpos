@@ -1,7 +1,7 @@
 {
   "name": "counterline-pos",
   "private": true,
-  "version": "1.0.62",
+  "version": "1.0.63",
   "description": "aptPOS retail billing and inventory desktop application",
   "author": "aptPOS",
   "type": "module",
@@ -27,7 +27,8 @@
     "jsbarcode": "^3.12.3",
     "pdf-to-printer": "^5.8.1",
     "selfsigned": "^5.5.0",
-    "sql.js": "^1.15.2"
+    "sql.js": "^1.15.2",
+    "xlsx-js-style": "^1.2.0"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",

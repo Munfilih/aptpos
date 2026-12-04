@@ -16,6 +16,7 @@ import {
   Loader2,
   Sparkles,
   Barcode,
+  Zap,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type {
@@ -32,12 +33,14 @@ import type {
   SalesReturnVoucher,
   StoreSettings,
   ThemeMode,
+  WarrantyUnit,
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { ProductImage } from './ProductImage';
 import { isFlyErpServiceCategory } from '../utils/flyErpServices';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import { matchesSearchTerms } from '../utils/searchTerms';
+import { normalizeFastMovingTabs } from '../utils/fastMovingTabs';
 
 const TRAVEL_SERVICES_CATEGORY = 'Travel Services';
 
@@ -61,6 +64,9 @@ interface InventoryViewProps {
   editProductOnly?: boolean;
   onProductEditorClosed?: (requestId: number) => void;
   isFlyErpMode?: boolean;
+  onSaveSettings?: (updated: StoreSettings) => Promise<void>;
+  onSaveFastMovingTabs?: (fastMovingTabs: NonNullable<StoreSettings['fastMovingTabs']>) => Promise<void>;
+  onSaveFastMovingShowImages?: (enabled: boolean) => Promise<void>;
 }
 
 const DEFAULT_UNITS = ['ea', 'pcs', 'box', 'pack', 'btl', 'kg', 'g', 'L', 'ml'];
@@ -116,6 +122,7 @@ interface ProductFormState {
   retailPrice: string;
   taxRate: string;
   requiresItinerary: boolean;
+  fastMoving: boolean;
   stock: string;
   reorderLevel: string;
   unit: string;
@@ -132,6 +139,7 @@ const EMPTY_FORM: ProductFormState = {
   retailPrice: '',
   taxRate: '15',
   requiresItinerary: false,
+  fastMoving: false,
   stock: '0',
   reorderLevel: '5',
   unit: 'ea',
@@ -367,6 +375,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   editProductOnly = false,
   onProductEditorClosed,
   isFlyErpMode = false,
+  onSaveSettings,
+  onSaveFastMovingTabs,
+  onSaveFastMovingShowImages,
 }) => {
   const { t, isRtl } = useLanguage();
   const isRposMode = settings.posScreenLayout === 'rpos';
@@ -390,6 +401,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
   const [enableFlavors, setEnableFlavors] = useState(false);
   const [flavorList, setFlavorList] = useState<ProductFlavor[]>([]);
+  const [warrantyEnabled, setWarrantyEnabled] = useState(false);
+  const [warrantyDuration, setWarrantyDuration] = useState('12');
+  const [warrantyUnit, setWarrantyUnit] = useState<WarrantyUnit>('months');
+  const [warrantyTerms, setWarrantyTerms] = useState('');
   const [flavorInput, setFlavorInput] = useState('');
   const [flavorPriceInput, setFlavorPriceInput] = useState('');
   const flavorNameInputRef = useRef<HTMLInputElement>(null);
@@ -411,10 +426,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [optionsLoading, setOptionsLoading] = useState(true);
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const [servicesSearch, setServicesSearch] = useState('');
-  const [inventorySection, setInventorySection] = useState<'products' | 'services' | 'manage'>(
+  const [inventorySection, setInventorySection] = useState<'products' | 'services' | 'manage' | 'fastMoving'>(
     isFlyErpMode ? 'services' : 'products'
   );
   const [managementType, setManagementType] = useState<InventoryOptionType>('category');
+  const [fastMovingSearch, setFastMovingSearch] = useState('');
+  const [activeFastMovingTabIndex, setActiveFastMovingTabIndex] = useState(0);
+  const [fastMovingPickerSlot, setFastMovingPickerSlot] = useState<{ tabIndex: number; slotIndex: number } | null>(null);
+  const [fastMovingSaving, setFastMovingSaving] = useState(false);
   const [optionDialogOpen, setOptionDialogOpen] = useState(false);
   const [editingOption, setEditingOption] = useState<InventoryOption | null>(null);
   const [optionValue, setOptionValue] = useState('');
@@ -913,6 +932,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setAdditionalBarcodeDrafts([]);
     setEnableFlavors(false);
     setFlavorList([]);
+    setWarrantyEnabled(false);
+    setWarrantyDuration('12');
+    setWarrantyUnit('months');
+    setWarrantyTerms('');
     setFlavorInput('');
     setFlavorPriceInput('');
     setProductImagePath('');
@@ -981,6 +1004,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       retailPrice: product.retailPrice.toFixed(2),
       taxRate: String(product.taxRate ?? 15),
       requiresItinerary: product.requiresItinerary === true,
+      fastMoving: product.fastMoving === true,
       stock: '',
       reorderLevel: String(product.reorderLevel),
       unit: product.unit,
@@ -988,6 +1012,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setProductImagePath(product.imagePath || '');
     setProductImageData(product.imageData || '');
     setEnableFlavors(product.enableFlavors === true);
+    setWarrantyEnabled(product.warrantyEnabled === true);
+    setWarrantyDuration(
+      product.warrantyDuration && product.warrantyDuration > 0
+        ? String(product.warrantyDuration)
+        : '12'
+    );
+    setWarrantyUnit(product.warrantyUnit || 'months');
+    setWarrantyTerms(product.warrantyTerms || '');
     setFlavorList(
       (product.flavors || []).map((entry) => ({
         name: entry.name,
@@ -1049,6 +1081,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setAdditionalBarcodeDrafts([]);
     setEnableFlavors(false);
     setFlavorList([]);
+    setWarrantyEnabled(false);
+    setWarrantyDuration('12');
+    setWarrantyUnit('months');
+    setWarrantyTerms('');
     setFlavorInput('');
     setFlavorPriceInput('');
     setForm({
@@ -1234,8 +1270,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ? Math.min(100, Math.max(0, enteredTaxRate))
           : 15,
         requiresItinerary: isServiceInventory && form.requiresItinerary,
+        fastMoving: !isServiceInventory && form.fastMoving,
         enableFlavors: !isServiceInventory && enableFlavors,
         flavors: !isServiceInventory && enableFlavors ? flavorList : [],
+        warrantyEnabled: !isServiceInventory && warrantyEnabled,
+        warrantyDuration:
+          !isServiceInventory && warrantyEnabled
+            ? Math.max(0, Math.round(Number(warrantyDuration) || 0))
+            : 0,
+        warrantyUnit,
+        warrantyTerms: !isServiceInventory && warrantyEnabled ? warrantyTerms.trim() : '',
         ...(editingProduct ? {} : { stock: Math.max(0, parseInt(form.stock, 10) || 0) }),
         reorderLevel: Math.max(0, parseInt(form.reorderLevel, 10) || 0),
         unit: form.unit.trim() || defaultUnit,
@@ -1294,6 +1338,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       setFormError((err as Error).message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const [togglingFastMovingId, setTogglingFastMovingId] = useState<number | null>(null);
+
+  const handleToggleFastMoving = async (product: Product) => {
+    if (togglingFastMovingId === product.id) return;
+    setTogglingFastMovingId(product.id);
+    try {
+      const response = await fetch(`/api/products/${product.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fastMoving: !product.fastMoving }),
+      });
+      if (!response.ok) {
+        const result = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(result.error || 'Failed to update fast moving status.');
+      }
+      await onRefreshProducts();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Failed to update fast moving status.');
+    } finally {
+      setTogglingFastMovingId(null);
     }
   };
 
@@ -1770,6 +1837,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             ...(!isFlyErpMode ? [{ id: 'products' as const, label: isRtl ? 'المنتجات' : 'Products' }] : []),
             { id: 'services' as const, label: isRtl ? 'الخدمات' : 'Services' },
             { id: 'manage' as const, label: isRtl ? 'إدارة الخيارات' : 'Manage' },
+            ...(!isFlyErpMode ? [{ id: 'fastMoving' as const, label: isRtl ? 'المنتجات سريعة الحركة' : 'Fast Moving' }] : []),
           ] as const).map((section) => {
             const active = inventorySection === section.id;
             return (
@@ -2174,7 +2242,330 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </table>
           </div>
         </section>
-      ) : (
+      ) : inventorySection === 'fastMoving' ? (() => {
+        const fastMovingTabs = normalizeFastMovingTabs(settings.fastMovingTabs);
+        const currentFmTab = fastMovingTabs[activeFastMovingTabIndex] || fastMovingTabs[0];
+        const productsById = new Map(products.map((p) => [p.id, p]));
+        const totalAssigned = fastMovingTabs.reduce(
+          (sum, tab) => sum + tab.productIds.filter((id) => id !== null && productsById.has(id)).length,
+          0
+        );
+
+        const saveFastMovingTabs = async (nextTabs: typeof fastMovingTabs) => {
+          if (onSaveFastMovingTabs) {
+            await onSaveFastMovingTabs(nextTabs);
+            return;
+          }
+          if (!onSaveSettings) return;
+          setFastMovingSaving(true);
+          try {
+            await onSaveSettings({ ...settings, fastMovingTabs: nextTabs });
+          } finally {
+            setFastMovingSaving(false);
+          }
+        };
+
+        const assignProductToSlot = async (tabIndex: number, slotIndex: number, productId: number | null) => {
+          const nextTabs = fastMovingTabs.map((tab, tIdx) =>
+            tIdx === tabIndex
+              ? {
+                  ...tab,
+                  productIds: tab.productIds.map((id, sIdx) => (sIdx === slotIndex ? productId : id)),
+                }
+              : tab
+          );
+          setFastMovingPickerSlot(null);
+          setFastMovingSearch('');
+          await saveFastMovingTabs(nextTabs);
+        };
+
+        const renameFastMovingTab = async (tabIndex: number, name: string) => {
+          const trimmed = name.trim() || `Tab ${tabIndex + 1}`;
+          if (trimmed === fastMovingTabs[tabIndex]?.name) return;
+          const nextTabs = fastMovingTabs.map((tab, tIdx) =>
+            tIdx === tabIndex ? { ...tab, name: trimmed } : tab
+          );
+          await saveFastMovingTabs(nextTabs);
+        };
+
+        const pickerProducts = products.filter((p) => {
+          if (fastMovingSearch.trim() === '') return true;
+          return matchesSearchTerms(fastMovingSearch, [p.name, p.nameAr, p.sku, p.barcode, p.category]);
+        });
+
+        return (
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+            <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  {isRtl ? 'إدارة البطاقات سريعة الحركة' : 'Fast Moving Cards (5 Tabs × 9 Cards)'}
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  {isRtl
+                    ? 'انقر على أي بطاقة فارغة أو معيّنة لاختيار المنتج الذي سيظهر في شاشة نقطة البيع.'
+                    : 'Click any card to choose which product displays in that slot on the POS screen.'}
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 self-start rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 sm:self-auto">
+                <Zap className="h-3.5 w-3.5" />
+                {totalAssigned} / 45 {isRtl ? 'مُعيّن' : 'assigned'}
+              </span>
+            </div>
+
+            {/* 5 Tabs Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 p-2.5">
+              <div className="flex flex-wrap gap-1.5">
+                {fastMovingTabs.map((tab, tabIndex) => {
+                  const isActive = tabIndex === activeFastMovingTabIndex;
+                  const filledCount = tab.productIds.filter((id) => id !== null && productsById.has(id)).length;
+                  return (
+                    <button
+                      key={tabIndex}
+                      type="button"
+                      onClick={() => setActiveFastMovingTabIndex(tabIndex)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                        isActive
+                          ? 'bg-white text-blue-800 shadow-sm ring-1 ring-slate-200'
+                          : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                      }`}
+                    >
+                      <span>{tab.name}</span>
+                      <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono ${
+                        isActive ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-600'
+                      }`}>
+                        {filledCount}/9
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <label className="text-[11px] font-medium text-slate-600">
+                  {isRtl ? 'اسم التبويب:' : 'Tab Name:'}
+                </label>
+                <input
+                  key={activeFastMovingTabIndex}
+                  type="text"
+                  defaultValue={currentFmTab.name}
+                  maxLength={24}
+                  onBlur={(e) => void renameFastMovingTab(activeFastMovingTabIndex, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  className="w-32 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* 9 Cards Grid (3x3) */}
+            <div className="p-4 sm:p-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {currentFmTab.productIds.map((productId, slotIndex) => {
+                  const assignedProduct = productId !== null ? productsById.get(productId) : undefined;
+                  return (
+                    <div
+                      key={slotIndex}
+                      className={`group relative flex min-h-[120px] flex-col rounded-xl border transition-all ${
+                        assignedProduct
+                          ? 'border-blue-200 bg-white shadow-xs hover:border-blue-400 hover:shadow-md'
+                          : 'border-dashed border-slate-300 bg-slate-50/70 hover:border-blue-400 hover:bg-blue-50/30'
+                      }`}
+                    >
+                      {assignedProduct && (
+                        <button
+                          type="button"
+                          disabled={fastMovingSaving}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void assignProductToSlot(activeFastMovingTabIndex, slotIndex, null);
+                          }}
+                          title={isRtl ? 'إفراغ البطاقة' : 'Clear card'}
+                          aria-label={isRtl ? 'إفراغ البطاقة' : 'Clear card'}
+                          className="absolute end-2 top-2 z-10 rounded-md bg-white/90 p-1 text-slate-400 shadow-xs ring-1 ring-slate-200 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={fastMovingSaving}
+                        onClick={() => {
+                          setFastMovingSearch('');
+                          setFastMovingPickerSlot({ tabIndex: activeFastMovingTabIndex, slotIndex });
+                        }}
+                        className="flex flex-1 flex-col items-center justify-center gap-2 p-3 text-center"
+                      >
+                        {assignedProduct ? (
+                          <>
+                            <div className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-slate-50">
+                              {assignedProduct.imagePath || assignedProduct.imageData ? (
+                                <ProductImage
+                                  imagePath={assignedProduct.imagePath}
+                                  imageData={assignedProduct.imageData}
+                                  alt={assignedProduct.name}
+                                  className="h-full w-full object-contain p-1"
+                                />
+                              ) : (
+                                <Zap className="h-5 w-5 text-amber-500" />
+                              )}
+                            </div>
+                            <div className="w-full min-w-0">
+                              <div className="truncate text-xs font-bold text-slate-900" title={assignedProduct.name}>
+                                {assignedProduct.name}
+                              </div>
+                              {assignedProduct.nameAr && (
+                                <div className="truncate text-[10px] text-slate-500" dir="rtl">
+                                  {assignedProduct.nameAr}
+                                </div>
+                              )}
+                              <div className="mt-1 font-mono text-xs font-bold text-blue-700">
+                                {c} {assignedProduct.retailPrice.toFixed(2)}
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex h-10 w-10 items-center justify-center rounded-full border border-dashed border-slate-300 bg-white text-slate-400 group-hover:border-blue-400 group-hover:text-blue-600">
+                              <Plus className="h-5 w-5" />
+                            </div>
+                            <div>
+                              <div className="text-xs font-semibold text-slate-600 group-hover:text-blue-700">
+                                {isRtl ? `بطاقة #${slotIndex + 1}` : `Card #${slotIndex + 1}`}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {isRtl ? 'انقر لاختيار منتج' : 'Click to choose product'}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Product Picker Modal */}
+            {fastMovingPickerSlot && createPortal(
+              <div
+                className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4"
+                role="dialog"
+                aria-modal="true"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setFastMovingPickerSlot(null);
+                }}
+              >
+                <div className="flex max-h-[85dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                  <header className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {isRtl
+                          ? `اختر منتجاً — ${fastMovingTabs[fastMovingPickerSlot.tabIndex]?.name} · بطاقة #${fastMovingPickerSlot.slotIndex + 1}`
+                          : `Choose Product — ${fastMovingTabs[fastMovingPickerSlot.tabIndex]?.name} · Card #${fastMovingPickerSlot.slotIndex + 1}`}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFastMovingPickerSlot(null)}
+                      className="rounded-lg p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </header>
+
+                  <div className="border-b border-slate-200 p-3">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        autoFocus
+                        value={fastMovingSearch}
+                        onChange={(e) => setFastMovingSearch(e.target.value)}
+                        placeholder={isRtl ? 'ابحث باسم المنتج أو الرمز أو الباركود...' : 'Search by product name, SKU, barcode, or category...'}
+                        className="w-full rounded-lg border border-slate-300 bg-white py-2 ps-9 pe-3 text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-3">
+                    {pickerProducts.length === 0 ? (
+                      <div className="py-10 text-center text-xs text-slate-500">
+                        {isRtl ? 'لا توجد منتجات مطابقة.' : 'No matching products found.'}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {pickerProducts.slice(0, 60).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => void assignProductToSlot(fastMovingPickerSlot.tabIndex, fastMovingPickerSlot.slotIndex, p.id)}
+                            className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5 text-start transition-colors hover:border-blue-500 hover:bg-blue-50/50"
+                          >
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-slate-50">
+                              {p.imagePath || p.imageData ? (
+                                <ProductImage
+                                  imagePath={p.imagePath}
+                                  imageData={p.imageData}
+                                  alt={p.name}
+                                  className="h-full w-full object-contain p-0.5"
+                                />
+                              ) : (
+                                <Zap className="h-4 w-4 text-slate-300" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-bold text-slate-900">{p.name}</div>
+                              {p.nameAr && (
+                                <div className="truncate text-[10px] text-slate-500" dir="rtl">{p.nameAr}</div>
+                              )}
+                              <div className="mt-0.5 flex items-center gap-2 text-[10px] text-slate-500">
+                                <span className="font-mono">{p.sku}</span>
+                                <span>{p.category}</span>
+                              </div>
+                            </div>
+                            <div className="shrink-0 font-mono text-xs font-bold text-blue-700">
+                              {c}{p.retailPrice.toFixed(2)}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {pickerProducts.length > 60 && (
+                      <p className="mt-2 text-center text-[11px] text-slate-500">
+                        {isRtl
+                          ? `يتم عرض أول 60 منتجاً من أصل ${pickerProducts.length}. ابحث لتضييق النتائج.`
+                          : `Showing first 60 of ${pickerProducts.length} products. Type to narrow down.`}
+                      </p>
+                    )}
+                  </div>
+
+                  <footer className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-4 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => void assignProductToSlot(fastMovingPickerSlot.tabIndex, fastMovingPickerSlot.slotIndex, null)}
+                      className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                    >
+                      {isRtl ? 'إفراغ البطاقة' : 'Clear Slot'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFastMovingPickerSlot(null)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      {isRtl ? 'إغلاق' : 'Close'}
+                    </button>
+                  </footer>
+                </div>
+              </div>,
+              document.body
+            )}
+          </section>
+        );
+      })() : (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
           <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
@@ -2192,6 +2583,34 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <Plus className="h-4 w-4" />
               {isRtl ? 'إضافة' : 'Add'} {managementType === 'taxRate' ? (isRtl ? 'ضريبة' : 'Tax Rate') : managementType === 'category' ? (isRtl ? 'تصنيف' : 'Category') : managementType === 'brand' ? (isRtl ? 'علامة تجارية' : 'Brand') : (isRtl ? 'وحدة' : 'Unit')}
             </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-amber-50/50 px-4 py-2.5 sm:px-5">
+            <div className="min-w-0">
+              <span className="block text-xs font-semibold text-slate-800">
+                {isRtl ? 'عرض صور المنتجات في البطاقات سريعة الحركة' : 'Show Product Images on Fast Moving Cards'}
+              </span>
+              <span className="block text-[11px] text-slate-500">
+                {isRtl
+                  ? 'عند التعطيل (الافتراضي)، تظهر بطاقات نقطة البيع بالاسم والسعر فقط.'
+                  : 'When disabled (default), POS fast moving cards display product name and price only.'}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={isRtl ? 'عرض صور المنتجات في البطاقات سريعة الحركة' : 'Show Product Images on Fast Moving Cards'}
+              checked={Boolean(settings.fastMovingShowImages)}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                if (onSaveFastMovingShowImages) {
+                  void onSaveFastMovingShowImages(enabled);
+                } else if (onSaveSettings) {
+                  void onSaveSettings({ ...settings, fastMovingShowImages: enabled });
+                }
+              }}
+              className="h-4 w-4 shrink-0 accent-blue-700"
+            />
           </div>
 
           <div className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-slate-50 p-2">
@@ -2602,7 +3021,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         >
           <div
             data-theme={theme}
-            className="pos-app-shell bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col"
+            className="pos-app-shell bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[min(590px,calc(100dvh-1rem))] max-h-[calc(100dvh-1rem)] sm:h-[min(590px,calc(100dvh-2rem))] sm:max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col"
           >
             <div className="shrink-0 border-b border-slate-200 px-3 py-2.5 sm:px-5 sm:py-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -3205,6 +3624,69 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               {activeProductTab === 'advanced' && !isServiceInventory && (
               <>
               <section className="rounded-lg border border-slate-200 bg-white p-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-semibold text-slate-800">{isRtl ? 'ضمان المنتج' : 'Product Warranty'}</h3>
+                    <p className="mt-0.5 text-[10px] text-slate-500">
+                      {isRtl
+                        ? 'تحديد مدة الضمان الافتراضية لهذا المنتج لطباعتها على الفاتورة ومتابعة حالة الضمان.'
+                        : 'Set default warranty coverage for this product to print on invoices and track claims.'}
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={isRtl ? 'تفعيل الضمان' : 'Enable Warranty'}
+                    checked={warrantyEnabled}
+                    onChange={(event) => setWarrantyEnabled(event.target.checked)}
+                    className="h-4 w-4 shrink-0 accent-blue-700"
+                  />
+                </div>
+                {warrantyEnabled && (
+                  <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-slate-100 pt-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                        {isRtl ? 'المدة' : 'Duration'}
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={warrantyDuration}
+                        onChange={(event) => setWarrantyDuration(event.target.value)}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                        {isRtl ? 'الوحدة' : 'Unit'}
+                      </label>
+                      <select
+                        value={warrantyUnit}
+                        onChange={(event) => setWarrantyUnit(event.target.value as WarrantyUnit)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
+                      >
+                        <option value="days">{isRtl ? 'أيام' : 'Days'}</option>
+                        <option value="months">{isRtl ? 'أشهر' : 'Months'}</option>
+                        <option value="years">{isRtl ? 'سنوات' : 'Years'}</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-1">
+                      <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                        {isRtl ? 'شروط الضمان (اختياري)' : 'Terms / Note (optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={warrantyTerms}
+                        placeholder={isRtl ? 'مثال: ضد عيوب التصنيع' : 'e.g. Manufacturing defects'}
+                        onChange={(event) => setWarrantyTerms(event.target.value)}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </section>
+              <section className="rounded-lg border border-slate-200 bg-white p-2.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div>
                     <h3 className="font-semibold text-slate-800">{isRtl ? 'الوحدات المتعددة' : 'Multi units'}</h3>
@@ -3580,6 +4062,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div className="col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
                   <div>
                     <span className="block text-xs font-semibold text-slate-800">
+                      {isRtl ? 'منتج سريع الحركة (نقطة البيع)' : 'Fast Moving Product (POS)'}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] text-slate-500">
+                      {isRtl
+                        ? 'عرض هذا المنتج كبطاقة اختيار سريع في شاشة نقطة البيع.'
+                        : 'Display this product as a quick-select card on the POS screen.'}
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={isRtl ? 'منتج سريع الحركة' : 'Fast Moving Product'}
+                    checked={form.fastMoving}
+                    onChange={(e) => setForm({ ...form, fastMoving: e.target.checked })}
+                    className="h-4 w-4 shrink-0 accent-amber-600"
+                  />
+                </div>
+                <div className="col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                  <div>
+                    <span className="block text-xs font-semibold text-slate-800">
                       {isRtl ? 'تفعيل النكهات' : 'Enable Flavors'}
                     </span>
                     <span className="mt-0.5 block text-[10px] text-slate-500">
@@ -3601,15 +4103,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               )}
 
               {activeProductTab === 'history' && editingProduct && (
-                <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3">
-                    <div>
+                <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3">
+                    <div className="min-w-0">
                       <h3 className="font-semibold text-slate-800">{isRtl ? 'سجل المنتج' : 'Product History'}</h3>
                       <p className="mt-0.5 text-[10px] text-slate-500">
                         {isRtl ? 'سجل المشتريات والمبيعات والمرتجعات لهذا المنتج.' : 'Purchases, sales, and returns recorded for this product.'}
                       </p>
                     </div>
-                    <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600">
+                    <label className="flex w-full items-center justify-between gap-2 text-[11px] font-medium text-slate-600 sm:w-auto sm:justify-start">
                       <span>{isRtl ? 'النوع' : 'Type'}</span>
                       <select
                         value={productHistoryFilter}
@@ -3624,21 +4126,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </select>
                     </label>
                   </div>
-                  <div className="max-h-[55vh] overflow-auto">
+                  <div className="entry-grid-scroll max-h-[380px] overflow-auto overscroll-contain">
                     {filteredProductHistoryRows.length > 0 ? (
-                      <table className={`w-full min-w-[760px] border-collapse text-[11px] ${isRtl ? 'text-right' : 'text-left'}`}>
-                        <thead className="sticky top-0 bg-slate-50 text-slate-600">
-                          <tr>
-                            <th className="border-b border-slate-200 px-3 py-2 font-semibold">{isRtl ? 'التاريخ' : 'Date'}</th>
-                            <th className="border-b border-slate-200 px-3 py-2 font-semibold">{isRtl ? 'النوع' : 'Type'}</th>
-                            <th className="border-b border-slate-200 px-3 py-2 font-semibold">{isRtl ? 'المرجع' : 'Reference'}</th>
-                            <th className="border-b border-slate-200 px-3 py-2 font-semibold">{isRtl ? 'الجهة' : 'Party'}</th>
-                            <th className="border-b border-slate-200 px-3 py-2 text-right font-semibold">{isRtl ? 'الكمية' : 'Quantity'}</th>
-                            <th className="border-b border-slate-200 px-3 py-2 text-right font-semibold">{isRtl ? 'السعر' : 'Rate'}</th>
-                            <th className="border-b border-slate-200 px-3 py-2 text-right font-semibold">{isRtl ? 'الإجمالي' : 'Total'}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
+                      <>
+                        {/* Mobile card layout (< sm) */}
+                        <div className="divide-y divide-slate-100 sm:hidden">
                           {filteredProductHistoryRows.map((row) => {
                             const typeLabel = {
                               purchases: isRtl ? 'شراء' : 'Purchase',
@@ -3647,19 +4139,72 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               salesReturns: isRtl ? 'مرتجع بيع' : 'Sales Return',
                             }[row.type];
                             return (
-                              <tr key={row.id} className="text-slate-700">
-                                <td className="whitespace-nowrap px-3 py-2">{new Date(row.date).toLocaleString(isRtl ? 'ar-SA' : 'en-GB')}</td>
-                                <td className="whitespace-nowrap px-3 py-2">{typeLabel}</td>
-                                <td className="whitespace-nowrap px-3 py-2 font-mono">{row.reference || '—'}</td>
-                                <td className="px-3 py-2">{row.party || '—'}</td>
-                                <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">{row.quantity} {row.unit}</td>
-                                <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">{c}{row.rate.toFixed(2)}</td>
-                                <td className="whitespace-nowrap px-3 py-2 text-right font-mono font-semibold tabular-nums">{c}{row.total.toFixed(2)}</td>
-                              </tr>
+                              <div key={row.id} className="space-y-1 p-3 text-[11px] text-slate-700">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                    {typeLabel}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {new Date(row.date).toLocaleString(isRtl ? 'ar-SA' : 'en-GB')}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate font-medium text-slate-900">
+                                    {row.party || '—'}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                                    {row.reference || '—'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 pt-0.5 font-mono tabular-nums">
+                                  <span className="text-slate-600">
+                                    {row.quantity} {row.unit} × {c}{row.rate.toFixed(2)}
+                                  </span>
+                                  <span className="font-semibold text-slate-900">
+                                    {c}{row.total.toFixed(2)}
+                                  </span>
+                                </div>
+                              </div>
                             );
                           })}
-                        </tbody>
-                      </table>
+                        </div>
+
+                        {/* Tablet & Desktop table (>= sm) */}
+                        <table className={`hidden sm:table w-full border-collapse text-[11px] ${isRtl ? 'text-right' : 'text-left'}`}>
+                          <thead className="sticky top-0 bg-slate-50 text-slate-600">
+                            <tr>
+                              <th className="border-b border-slate-200 px-2.5 py-2 font-semibold">{isRtl ? 'التاريخ' : 'Date'}</th>
+                              <th className="border-b border-slate-200 px-2.5 py-2 font-semibold">{isRtl ? 'النوع' : 'Type'}</th>
+                              <th className="border-b border-slate-200 px-2.5 py-2 font-semibold">{isRtl ? 'المرجع' : 'Reference'}</th>
+                              <th className="border-b border-slate-200 px-2.5 py-2 font-semibold">{isRtl ? 'الجهة' : 'Party'}</th>
+                              <th className="border-b border-slate-200 px-2.5 py-2 text-right font-semibold">{isRtl ? 'الكمية' : 'Quantity'}</th>
+                              <th className="border-b border-slate-200 px-2.5 py-2 text-right font-semibold">{isRtl ? 'السعر' : 'Rate'}</th>
+                              <th className="border-b border-slate-200 px-2.5 py-2 text-right font-semibold">{isRtl ? 'الإجمالي' : 'Total'}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredProductHistoryRows.map((row) => {
+                              const typeLabel = {
+                                purchases: isRtl ? 'شراء' : 'Purchase',
+                                purchaseReturns: isRtl ? 'مرتجع شراء' : 'Purchase Return',
+                                sales: isRtl ? 'بيع' : 'Sale',
+                                salesReturns: isRtl ? 'مرتجع بيع' : 'Sales Return',
+                              }[row.type];
+                              return (
+                                <tr key={row.id} className="text-slate-700">
+                                  <td className="whitespace-nowrap px-2.5 py-2">{new Date(row.date).toLocaleString(isRtl ? 'ar-SA' : 'en-GB')}</td>
+                                  <td className="whitespace-nowrap px-2.5 py-2">{typeLabel}</td>
+                                  <td className="whitespace-nowrap px-2.5 py-2 font-mono">{row.reference || '—'}</td>
+                                  <td className="max-w-[160px] truncate px-2.5 py-2" title={row.party || undefined}>{row.party || '—'}</td>
+                                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums">{row.quantity} {row.unit}</td>
+                                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums">{c}{row.rate.toFixed(2)}</td>
+                                  <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono font-semibold tabular-nums">{c}{row.total.toFixed(2)}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </>
                     ) : (
                       <div className="px-4 py-10 text-center text-xs text-slate-500">
                         {isRtl ? 'لا يوجد سجل لهذا المنتج.' : 'No product history found.'}

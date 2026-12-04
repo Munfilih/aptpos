@@ -9,6 +9,7 @@ export interface ErpSaleRow {
   quantity: string;
   unitPrice: string;
   remark: string;
+  serialNumber?: string;
 }
 
 export interface ErpTicketTab {
@@ -19,6 +20,7 @@ export interface ErpTicketTab {
   invoiceNumber?: string;
   editingSaleId?: number;
   editingReceiptNumber?: string;
+  sourceOrderIds?: number[];
   customerId: number | null;
   invoiceDate: string;
   paymentMethod: 'Cash' | 'Card' | 'Credit';
