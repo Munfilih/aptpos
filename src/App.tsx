@@ -7,10 +7,12 @@ import {
   countErpTicketItems,
   createErpTicketFromSale,
   createNewErpTicketTab,
+  ensureErpRowCapacity,
   isErpTicketDirty,
   loadInitialErpTicketsState,
   renumberErpTicketTabs,
   saveErpTicketsState,
+  type ErpSaleRow,
   type ErpTicketTab,
   type ErpTicketTabSummary,
 } from './utils/erpTickets';
@@ -83,6 +85,7 @@ import type {
   PurchaseReturnVoucher,
   Sale,
   SalesOrder,
+  SalesQuotation,
   SalesReturnVoucher,
   StoreSettings,
   SettingsSectionId,
@@ -130,6 +133,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   crNumber: '',
   address: '',
   buildingNo: '',
+  additionalNo: '',
   streetName: '',
   district: '',
   city: '',
@@ -168,6 +172,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   defaultCustomer: 'Walk-in Customer / عميل نقدي',
   posDefaultSearchField: 'barcode',
   rposDefaultSearchField: 'barcode',
+  enableProductImage: false,
   enableFlavorOnBarcodeScan: false,
   allowInvoiceDateEdit: false,
   paymentMethods: ['Cash', 'Card', 'Split'],
@@ -408,8 +413,13 @@ export function App() {
   const handleLauncherOpened = useCallback(() => setOpenLauncherAfterLogin(false), []);
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
+  const [salesDrafts, setSalesDrafts] = useState<Sale[]>([]);
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
   const [salesOrderTicket, setSalesOrderTicket] = useState<ErpTicketTab>(() =>
+    createNewErpTicketTab(1)
+  );
+  const [salesQuotations, setSalesQuotations] = useState<SalesQuotation[]>([]);
+  const [salesQuotationTicket, setSalesQuotationTicket] = useState<ErpTicketTab>(() =>
     createNewErpTicketTab(1)
   );
   const [salesReturnVouchers, setSalesReturnVouchers] = useState<SalesReturnVoucher[]>([]);
@@ -603,18 +613,21 @@ export function App() {
         }
 
         const currentActive = prev.tabs.find((tab) => tab.id === prev.activeTabId);
-        if (currentActive && !isErpTicketDirty(currentActive)) {
+        const blankTab =
+          (currentActive && !isErpTicketDirty(currentActive) ? currentActive : undefined) ||
+          prev.tabs.find((tab) => !isErpTicketDirty(tab));
+        if (blankTab) {
           const restored = createErpTicketFromSale(
             draft,
             products,
-            currentActive.tabNumber,
+            blankTab.tabNumber,
             isAr,
-            currentActive.id
+            blankTab.id
           );
           return {
             activeTabId: restored.id,
             tabs: renumberErpTicketTabs(
-              prev.tabs.map((tab) => (tab.id === currentActive.id ? restored : tab))
+              prev.tabs.map((tab) => (tab.id === blankTab.id ? restored : tab))
             ),
           };
         }
@@ -641,6 +654,217 @@ export function App() {
     [products, settings.appLanguage]
   );
 
+  const handleLoadSalesOrdersToSales = useCallback(
+    (ordersToLoad: SalesOrder[]) => {
+      if (ordersToLoad.length === 0) return;
+      const mergedItems: Array<{
+        productId: number;
+        sku: string;
+        productName: string;
+        quantity: number;
+        unitPrice: number;
+      }> = [];
+      for (const ord of ordersToLoad) {
+        for (const item of ord.items) {
+          const existing = mergedItems.find(
+            (m) => m.productId === item.productId && m.unitPrice === item.unitPrice
+          );
+          if (existing) {
+            existing.quantity += item.quantity;
+          } else {
+            mergedItems.push({
+              productId: item.productId,
+              sku: item.sku,
+              productName: item.productName,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+            });
+          }
+        }
+      }
+      const loadedRows: ErpSaleRow[] = mergedItems.map((item, idx) => {
+        const prod = products.find((p) => p.id === item.productId);
+        return {
+          id: idx + 1,
+          productId: item.productId,
+          barcode: prod?.barcode || item.sku || '',
+          productSearch: item.productName,
+          unitId: '',
+          quantity: String(item.quantity),
+          unitPrice: String(item.unitPrice),
+          remark: '',
+        };
+      });
+      const padded = ensureErpRowCapacity(loadedRows, loadedRows.length + 1);
+      const firstWithCustomer = ordersToLoad.find((o) => o.customerId != null);
+      const totalDiscount = ordersToLoad.reduce(
+        (sum, o) => sum + Number(o.discountAmount || 0),
+        0
+      );
+      const orderRefs = ordersToLoad.map((o) => o.orderNumber).join(', ');
+      const extraNotes = ordersToLoad
+        .map((o) => o.notes)
+        .filter(Boolean)
+        .join(' · ');
+      const orderIds = ordersToLoad.map((o) => o.id);
+
+      setErpTicketsState((prev) => {
+        const currentActive = prev.tabs.find((tab) => tab.id === prev.activeTabId);
+        const blankTab =
+          (currentActive && !isErpTicketDirty(currentActive) ? currentActive : undefined) ||
+          prev.tabs.find((tab) => !isErpTicketDirty(tab));
+
+        const applyOrderToTab = (base: ErpTicketTab): ErpTicketTab => ({
+          ...base,
+          isHeld: false,
+          sourceOrderIds: Array.from(new Set([...(base.sourceOrderIds || []), ...orderIds])),
+          customerId: firstWithCustomer?.customerId ?? null,
+          discountType: 'fixed',
+          discountValue: String(Math.round((totalDiscount + Number.EPSILON) * 100) / 100),
+          notes: [
+            ordersToLoad.length > 1 ? `Orders: ${orderRefs}` : `Order ${orderRefs}`,
+            extraNotes,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          rateIncludesTax: ordersToLoad[0].taxType === 'inclusive',
+          rows: padded.rows,
+          nextRowId: padded.nextRowId,
+        });
+
+        if (blankTab) {
+          const updated = applyOrderToTab(blankTab);
+          return {
+            activeTabId: updated.id,
+            tabs: renumberErpTicketTabs(
+              prev.tabs.map((tab) => (tab.id === blankTab.id ? updated : tab))
+            ),
+          };
+        }
+
+        const updatedExisting = prev.tabs.map((tab) =>
+          tab.id === prev.activeTabId && isErpTicketDirty(tab)
+            ? { ...tab, isHeld: true }
+            : tab
+        );
+        const newTab = applyOrderToTab(createNewErpTicketTab(updatedExisting.length + 1));
+        return {
+          activeTabId: newTab.id,
+          tabs: renumberErpTicketTabs([...updatedExisting, newTab]),
+        };
+      });
+      setActiveTab('sales-entry');
+      postCustomerDisplayMessage({ type: 'ticket-opened' });
+    },
+    [products]
+  );
+
+  const handleLoadSalesQuotationsToSales = useCallback(
+    (quotationsToLoad: SalesQuotation[]) => {
+      if (quotationsToLoad.length === 0) return;
+      const mergedItems: Array<{
+        productId: number;
+        sku: string;
+        productName: string;
+        quantity: number;
+        unitPrice: number;
+      }> = [];
+      for (const q of quotationsToLoad) {
+        for (const item of q.items) {
+          const existing = mergedItems.find(
+            (m) => m.productId === item.productId && m.unitPrice === item.unitPrice
+          );
+          if (existing) {
+            existing.quantity += item.quantity;
+          } else {
+            mergedItems.push({
+              productId: item.productId,
+              sku: item.sku,
+              productName: item.productName,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+            });
+          }
+        }
+      }
+      const loadedRows: ErpSaleRow[] = mergedItems.map((item, idx) => {
+        const prod = products.find((p) => p.id === item.productId);
+        return {
+          id: idx + 1,
+          productId: item.productId,
+          barcode: prod?.barcode || item.sku || '',
+          productSearch: item.productName,
+          unitId: '',
+          quantity: String(item.quantity),
+          unitPrice: String(item.unitPrice),
+          remark: '',
+        };
+      });
+      const padded = ensureErpRowCapacity(loadedRows, loadedRows.length + 1);
+      const firstWithCustomer = quotationsToLoad.find((q) => q.customerId != null);
+      const totalDiscount = quotationsToLoad.reduce(
+        (sum, q) => sum + Number(q.discountAmount || 0),
+        0
+      );
+      const qRefs = quotationsToLoad.map((q) => q.quotationNumber).join(', ');
+      const extraNotes = quotationsToLoad
+        .map((q) => q.notes)
+        .filter(Boolean)
+        .join(' · ');
+
+      setErpTicketsState((prev) => {
+        const currentActive = prev.tabs.find((tab) => tab.id === prev.activeTabId);
+        const blankTab =
+          (currentActive && !isErpTicketDirty(currentActive) ? currentActive : undefined) ||
+          prev.tabs.find((tab) => !isErpTicketDirty(tab));
+
+        const applyQuotationToTab = (base: ErpTicketTab): ErpTicketTab => ({
+          ...base,
+          isHeld: false,
+          sourceQuotationIds: Array.from(
+            new Set([...(base.sourceQuotationIds || []), ...quotationsToLoad.map((q) => q.id)])
+          ),
+          customerId: firstWithCustomer?.customerId ?? null,
+          discountType: 'fixed',
+          discountValue: String(Math.round((totalDiscount + Number.EPSILON) * 100) / 100),
+          notes: [
+            quotationsToLoad.length > 1 ? `Quotations: ${qRefs}` : `Quotation ${qRefs}`,
+            extraNotes,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          rateIncludesTax: quotationsToLoad[0].taxType === 'inclusive',
+          rows: padded.rows,
+          nextRowId: padded.nextRowId,
+        });
+
+        if (blankTab) {
+          const updated = applyQuotationToTab(blankTab);
+          return {
+            activeTabId: updated.id,
+            tabs: renumberErpTicketTabs(
+              prev.tabs.map((tab) => (tab.id === blankTab.id ? updated : tab))
+            ),
+          };
+        }
+
+        const updatedExisting = prev.tabs.map((tab) =>
+          tab.id === prev.activeTabId && isErpTicketDirty(tab)
+            ? { ...tab, isHeld: true }
+            : tab
+        );
+        const newTab = applyQuotationToTab(createNewErpTicketTab(updatedExisting.length + 1));
+        return {
+          activeTabId: newTab.id,
+          tabs: renumberErpTicketTabs([...updatedExisting, newTab]),
+        };
+      });
+      setActiveTab('sales-entry');
+      postCustomerDisplayMessage({ type: 'ticket-opened' });
+    },
+    [products]
+  );
+
   const handleNavigateErpInvoice = useCallback(
     (sale: Sale) => {
       const isAr = settings.appLanguage === 'ar';
@@ -664,6 +888,7 @@ export function App() {
     },
     [products, settings.appLanguage]
   );
+
 
   const erpTicketSummaries = useMemo<ErpTicketTabSummary[]>(
     () =>
@@ -974,6 +1199,8 @@ export function App() {
         ledgerOpeningBalancesRes,
         warrantyClaimsRes,
         salesOrdersRes,
+        salesQuotationsRes,
+        salesDraftsRes,
       ] = await Promise.all([
         fetch('/api/products'),
         fetch('/api/sales'),
@@ -989,6 +1216,8 @@ export function App() {
         fetch('/api/ledger/opening-balances'),
         fetch('/api/warranty-claims'),
         fetch('/api/sales-orders'),
+        fetch('/api/sales-quotations'),
+        fetch('/api/sales-drafts'),
       ]);
 
       if (setRes.status === 403 || prodRes.status === 403) {
@@ -1032,6 +1261,8 @@ export function App() {
       if (returnsRes.ok) setSalesReturnVouchers(await returnsRes.json());
       if (warrantyClaimsRes.ok) setWarrantyClaims(await warrantyClaimsRes.json());
       if (salesOrdersRes.ok) setSalesOrders(await salesOrdersRes.json());
+      if (salesQuotationsRes.ok) setSalesQuotations(await salesQuotationsRes.json());
+      if (salesDraftsRes.ok) setSalesDrafts(await salesDraftsRes.json());
       if (!bankAccountsRes.ok) {
         throw new Error(`Loading bank accounts failed (HTTP ${bankAccountsRes.status}).`);
       }
@@ -1539,15 +1770,19 @@ export function App() {
     setProducts(await res.json());
   }, []);
 
-  const refreshCustomers = async () => {
+  const refreshCustomers = useCallback(async () => {
     const res = await fetch('/api/customers');
     if (res.ok) setCustomers(await res.json());
-  };
+  }, []);
 
   const refreshVendors = useCallback(async () => {
     const res = await fetch('/api/vendors');
     if (res.ok) setVendors(await res.json());
   }, []);
+
+  const refreshParties = useCallback(async () => {
+    await Promise.all([refreshCustomers(), refreshVendors()]);
+  }, [refreshCustomers, refreshVendors]);
 
   const refreshPurchases = useCallback(async () => {
     const res = await fetch('/api/purchases');
@@ -1575,6 +1810,15 @@ export function App() {
     if (!res.ok) {
       const data = await res.json();
       throw new Error(data.error || 'Failed to delete sale.');
+    }
+    await fetchAll();
+  };
+
+  const handleDeleteSalesDraft = async (draftId: number) => {
+    const res = await fetch(`/api/sales-drafts/${draftId}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const data = await res.json();
+      throw new Error(data.error || 'Failed to delete sales draft.');
     }
     await fetchAll();
   };
@@ -2085,8 +2329,11 @@ export function App() {
       case 'sales-entry':
         return canAddSales || (flyErpInvoiceToEdit?.appScreenMode === 'flyerp' && canEditSales);
       case 'sales':
-      case 'sales-orders':
         return hasAnyModuleAccess(currentUser, 'sales');
+      case 'sales-orders':
+        return hasAnyModuleAccess(currentUser, 'sales-order');
+      case 'sales-quotations':
+        return hasAnyModuleAccess(currentUser, 'sales-quotation');
       case 'return-register':
         return canAddSalesReturn;
       case 'return-history':
@@ -2110,8 +2357,9 @@ export function App() {
       case 'accounts':
         return hasAnyModuleAccess(currentUser, 'accounts');
       case 'banking':
+        return hasAnyModuleAccess(currentUser, 'banking');
       case 'ledger':
-        return hasAnyModuleAccess(currentUser, 'accounts');
+        return hasAnyModuleAccess(currentUser, 'ledger');
       case 'reports':
         return hasAnyModuleAccess(currentUser, 'reports');
       case 'shift':
@@ -2121,7 +2369,7 @@ export function App() {
       case 'zatca':
         return hasAnyModuleAccess(currentUser, 'zatca');
       case 'warranty':
-        return hasAnyModuleAccess(currentUser, 'sales') || hasAnyModuleAccess(currentUser, 'inventory');
+        return hasAnyModuleAccess(currentUser, 'warranty');
       case 'settings':
         return hasAnyModuleAccess(currentUser, 'settings');
       default:
@@ -2179,7 +2427,7 @@ export function App() {
   const launcherSummary = useMemo<LauncherSummaryData>(() => {
     const todayKey = toLocalDateKey(new Date());
     const completedSales = sales.filter((s) => s.status === 'COMPLETED');
-    const draftSalesCount = sales.filter((s) => s.status === 'DRAFT').length;
+    const draftSalesCount = salesDrafts.length;
     let todaySalesTotal = 0;
     let todaySalesCount = 0;
     let todayCashSales = 0;
@@ -2306,6 +2554,18 @@ export function App() {
       : 0;
     const cashbookBalance = openingBal + cashbookInTotal - cashbookOutTotal;
 
+    const pendingSalesOrders = salesOrders.filter(
+      (order) => order.status === 'draft' || order.status === 'confirmed'
+    );
+    const salesOrderOpenCount = pendingSalesOrders.length;
+    const salesOrderTotal = pendingSalesOrders.reduce((sum, order) => sum + Number(order.total || 0), 0);
+
+    const openSalesQuotations = salesQuotations.filter(
+      (q) => q.status !== 'invoiced' && q.status !== 'cancelled'
+    );
+    const salesQuotationOpenCount = openSalesQuotations.length;
+    const salesQuotationTotal = openSalesQuotations.reduce((sum, q) => sum + Number(q.total || 0), 0);
+
     const shiftMode: 'daily' | 'manual' | 'off' =
       settings.enableCounterShift === false
         ? 'off'
@@ -2343,6 +2603,12 @@ export function App() {
       purchaseReturnCount: purchaseReturnVouchers.length,
       purchaseReturnTotal,
       todayPurchaseReturnCount,
+      salesOrderCount: pendingSalesOrders.length,
+      salesOrderOpenCount,
+      salesOrderTotal,
+      salesQuotationCount: salesQuotations.length,
+      salesQuotationOpenCount,
+      salesQuotationTotal,
       cashbookBalance,
       cashbookInTotal,
       cashbookOutTotal,
@@ -2367,6 +2633,9 @@ export function App() {
     purchaseReturnVouchers,
     purchases,
     sales,
+    salesDrafts,
+    salesOrders,
+    salesQuotations,
     salesReturnVouchers,
     settings,
     vendors.length,
@@ -2501,6 +2770,7 @@ export function App() {
                 products={products}
                 customers={customers}
                 sales={sales}
+                salesDrafts={salesDrafts}
                 settings={settings}
                 editingSale={flyErpInvoiceToEdit}
                 onInvoiceTypeChange={setBillingInvoiceType}
@@ -2508,9 +2778,9 @@ export function App() {
                 onLoadDraft={(draft) => {
                   setFlyErpInvoiceToEdit(draft);
                 }}
-                onDeleteDraft={canDeleteSales ? async (saleId) => {
-                  await handleDeleteSale(saleId);
-                  if (flyErpInvoiceToEdit?.id === saleId) {
+                onDeleteDraft={canDeleteSales ? async (draftId) => {
+                  await handleDeleteSalesDraft(draftId);
+                  if (flyErpInvoiceToEdit?.id === draftId && flyErpInvoiceToEdit?.status === 'DRAFT') {
                     setFlyErpInvoiceToEdit(null);
                   }
                 } : undefined}
@@ -2548,6 +2818,7 @@ export function App() {
                 products={products}
                 customers={customers}
                 sales={sales}
+                salesDrafts={salesDrafts}
                 purchases={purchases}
                 settings={settings}
                 ticket={activeErpTicket}
@@ -2560,8 +2831,58 @@ export function App() {
                   hasPermission('sales') ? () => setActiveTab('sales') : undefined
                 }
                 salesOrders={salesOrders}
+                salesQuotations={salesQuotations}
+                onLoadSalesQuotationsToSales={handleLoadSalesQuotationsToSales}
+                onSalesQuotationsInvoiced={(quotationIds, sale) => {
+                  setSalesQuotations((prev) =>
+                    prev.map((q) =>
+                      quotationIds.includes(q.id)
+                        ? {
+                            ...q,
+                            status: 'invoiced',
+                            convertedSaleId: sale.id,
+                            convertedReceiptNumber: sale.receiptNumber,
+                          }
+                        : q
+                    )
+                  );
+                }}
+                onConvertSalesQuotationToOrder={async (quotationId) => {
+                  const res = await fetch(`/api/sales-quotations/${quotationId}/convert-to-order`, {
+                    method: 'POST',
+                  });
+                  const body = await res.json();
+                  if (!res.ok) throw new Error(body?.error || 'Failed to convert quotation to order');
+                  setSalesQuotations((prev) =>
+                    prev.map((q) => (q.id === quotationId ? body.quotation : q))
+                  );
+                  setSalesOrders((prev) => [body.order, ...prev]);
+                  await fetchAll();
+                  return body as { quotation: SalesQuotation; order: SalesOrder };
+                }}
                 onOpenSalesOrders={
-                  hasPermission('sales') ? () => setActiveTab('sales-orders') : undefined
+                  hasPermission('sales-orders') ? () => setActiveTab('sales-orders') : undefined
+                }
+                onOpenSalesQuotations={
+                  hasPermission('sales-quotations') ? () => setActiveTab('sales-quotations') : undefined
+                }
+                onOpenSalesReturn={
+                  hasPermission('return-register') ? () => setActiveTab('return-register') : undefined
+                }
+                onLoadSalesOrdersToSales={handleLoadSalesOrdersToSales}
+                onDeleteSalesOrder={
+                  canDeleteSales
+                    ? async (orderId) => {
+                        const res = await fetch(`/api/sales-orders/${orderId}`, { method: 'DELETE' });
+                        const body = await res.json().catch(() => null);
+                        if (!res.ok) throw new Error(body?.error || 'Failed to delete sales order');
+                        setSalesOrders((prev) => prev.filter((o) => o.id !== orderId));
+                        setSalesOrderTicket((prev) =>
+                          prev.editingSaleId === orderId ? createNewErpTicketTab(1) : prev
+                        );
+                        await fetchAll();
+                      }
+                    : undefined
                 }
                 onSalesOrdersInvoiced={(orderIds, sale) => {
                   setSalesOrders((prev) =>
@@ -2607,12 +2928,12 @@ export function App() {
                 canEditInvoice={canEditSales}
                 onDeleteDraft={
                   canDeleteSales
-                    ? async (saleId) => {
-                        await handleDeleteSale(saleId);
+                    ? async (draftId) => {
+                        await handleDeleteSalesDraft(draftId);
                         setErpTicketsState((prev) => ({
                           ...prev,
                           tabs: prev.tabs.map((tab) =>
-                            tab.editingSaleId === saleId
+                            tab.editingSaleId === draftId
                               ? {
                                   ...createNewErpTicketTab(tab.tabNumber, tab.id),
                                   label: tab.label,
@@ -2753,6 +3074,11 @@ export function App() {
                 returnToSourceAfterCreate={Boolean(productCreateReturnTab)}
                 onProductCreated={handleProductCreatedFromRegister}
                 onProductCreateCancelled={handleProductCreateCancelled}
+                warrantyClaims={warrantyClaims}
+                onRefreshWarrantyClaims={async () => {
+                  const res = await fetch('/api/warranty-claims');
+                  if (res.ok) setWarrantyClaims(await res.json());
+                }}
               />
             </div>
           )}
@@ -2799,7 +3125,7 @@ export function App() {
                 settings={settings}
                 onRefreshPurchases={refreshPurchases}
                 onRefreshProducts={refreshProducts}
-                onRefreshVendors={refreshVendors}
+                onRefreshVendors={refreshParties}
                 onDeletePurchase={canDeletePurchase ? handleDeletePurchase : undefined}
                 onEditPurchase={canEditPurchase ? handleEditPurchase : undefined}
                 onCreatePurchaseReturn={
@@ -2886,7 +3212,7 @@ export function App() {
                   <CustomersView
                     customers={customers}
                     settings={settings}
-                    onRefresh={refreshCustomers}
+                    onRefresh={refreshParties}
                   />
                 )}
 
@@ -2894,7 +3220,7 @@ export function App() {
                   <VendorsView
                     vendors={vendors}
                     settings={settings}
-                    onRefresh={refreshVendors}
+                    onRefresh={refreshParties}
                   />
                 )}
 
@@ -2925,12 +3251,41 @@ export function App() {
               settings={settings}
               ticket={salesOrderTicket}
               salesOrders={salesOrders}
+              salesQuotations={salesQuotations}
+              onConvertSalesQuotationToOrder={async (quotationId) => {
+                const res = await fetch(`/api/sales-quotations/${quotationId}/convert-to-order`, {
+                  method: 'POST',
+                });
+                const body = await res.json();
+                if (!res.ok) throw new Error(body?.error || 'Failed to convert quotation to order');
+                setSalesQuotations((prev) =>
+                  prev.map((q) => (q.id === quotationId ? body.quotation : q))
+                );
+                setSalesOrders((prev) => [body.order, ...prev]);
+                await fetchAll();
+                return body as { quotation: SalesQuotation; order: SalesOrder };
+              }}
               onUpdateTicket={(updater) =>
                 setSalesOrderTicket((prev) => updater(prev))
               }
               onClearTicket={() => setSalesOrderTicket(createNewErpTicketTab(1))}
               onCompleteTicket={() => setSalesOrderTicket(createNewErpTicketTab(1))}
               onSaleCompleted={() => {}}
+              onLoadSalesOrdersToSales={handleLoadSalesOrdersToSales}
+              onDeleteSalesOrder={
+                canDeleteSales
+                  ? async (orderId) => {
+                      const res = await fetch(`/api/sales-orders/${orderId}`, { method: 'DELETE' });
+                      const body = await res.json().catch(() => null);
+                      if (!res.ok) throw new Error(body?.error || 'Failed to delete sales order');
+                      setSalesOrders((prev) => prev.filter((o) => o.id !== orderId));
+                      setSalesOrderTicket((prev) =>
+                        prev.editingSaleId === orderId ? createNewErpTicketTab(1) : prev
+                      );
+                      await fetchAll();
+                    }
+                  : undefined
+              }
               onSaveSalesOrder={async (input, editingOrderId) => {
                 const endpoint = editingOrderId
                   ? `/api/sales-orders/${editingOrderId}`
@@ -2965,6 +3320,84 @@ export function App() {
                 const pRes = await fetch('/api/products');
                 if (pRes.ok) setProducts(await pRes.json());
                 return body as { order: SalesOrder; sale: Sale };
+              }}
+              onOpenSalesHistory={
+                hasPermission('sales') ? () => setActiveTab('sales') : undefined
+              }
+              onCustomerCreated={(customer) =>
+                setCustomers((prev) =>
+                  prev.some((c) => c.id === customer.id) ? prev : [customer, ...prev]
+                )
+              }
+              onInvoiceTypeChange={setBillingInvoiceType}
+            />
+          )}
+
+          {effectiveTab === 'sales-quotations' && (
+            <ErpSalesView
+              documentMode="sales-quotation"
+              cashierName={currentUser.displayName}
+              products={products}
+              customers={customers}
+              sales={sales}
+              purchases={purchases}
+              settings={settings}
+              ticket={salesQuotationTicket}
+              salesOrders={salesOrders}
+              salesQuotations={salesQuotations}
+              onUpdateTicket={(updater) =>
+                setSalesQuotationTicket((prev) => updater(prev))
+              }
+              onClearTicket={() => setSalesQuotationTicket(createNewErpTicketTab(1))}
+              onCompleteTicket={() => setSalesQuotationTicket(createNewErpTicketTab(1))}
+              onSaleCompleted={() => {}}
+              onLoadSalesQuotationsToSales={handleLoadSalesQuotationsToSales}
+              onConvertSalesQuotationToOrder={async (quotationId) => {
+                const res = await fetch(`/api/sales-quotations/${quotationId}/convert-to-order`, {
+                  method: 'POST',
+                });
+                const body = await res.json();
+                if (!res.ok) throw new Error(body?.error || 'Failed to convert quotation to order');
+                setSalesQuotations((prev) =>
+                  prev.map((q) => (q.id === quotationId ? body.quotation : q))
+                );
+                setSalesOrders((prev) => [body.order, ...prev]);
+                await fetchAll();
+                return body as { quotation: SalesQuotation; order: SalesOrder };
+              }}
+              onDeleteSalesQuotation={
+                canDeleteSales
+                  ? async (quotationId) => {
+                      const res = await fetch(`/api/sales-quotations/${quotationId}`, { method: 'DELETE' });
+                      const body = await res.json().catch(() => null);
+                      if (!res.ok) throw new Error(body?.error || 'Failed to delete sales quotation');
+                      setSalesQuotations((prev) => prev.filter((q) => q.id !== quotationId));
+                      setSalesQuotationTicket((prev) =>
+                        prev.editingSaleId === quotationId ? createNewErpTicketTab(1) : prev
+                      );
+                      await fetchAll();
+                    }
+                  : undefined
+              }
+              onSaveSalesQuotation={async (input, editingQuotationId) => {
+                const endpoint = editingQuotationId
+                  ? `/api/sales-quotations/${editingQuotationId}`
+                  : '/api/sales-quotations';
+                const method = editingQuotationId ? 'PUT' : 'POST';
+                const res = await fetch(endpoint, {
+                  method,
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(input),
+                });
+                const body = await res.json();
+                if (!res.ok) throw new Error(body?.error || 'Failed to save sales quotation');
+                setSalesQuotations((prev) =>
+                  editingQuotationId
+                    ? prev.map((q) => (q.id === editingQuotationId ? body : q))
+                    : [body, ...prev]
+                );
+                await fetchAll();
+                return body as SalesQuotation;
               }}
               onOpenSalesHistory={
                 hasPermission('sales') ? () => setActiveTab('sales') : undefined

@@ -408,11 +408,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({
           return;
         }
         if (status === 'pending') {
-          setError(
-            isRtl
-              ? 'طلب العرض لهذا النظام قيد المراجعة. يرجى انتظار مزود الخدمة.'
-              : 'A demo request for this system is pending approval. Please wait for the service provider.'
-          );
+          onDemoRegistrationRequested(data.user, status);
           return;
         }
         if (status === 'deactivated') {

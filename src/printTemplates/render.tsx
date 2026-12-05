@@ -12,6 +12,7 @@ import {
 } from './catalog';
 import { DocumentTemplate } from './DocumentTemplate';
 import { FlyErpInvoiceTemplate } from './FlyErpInvoiceTemplate';
+import { QuotationTemplate } from './QuotationTemplate';
 import { toVoucherDocumentData } from './VoucherTemplate';
 import type {
   PrintDocumentData,
@@ -186,7 +187,9 @@ function documentHtml(
   const markup = renderToStaticMarkup(
     template.variant === 'flyerp'
       ? <FlyErpInvoiceTemplate data={data} />
-      : <DocumentTemplate data={data} format={template.format} variant={template.variant} />
+      : template.variant === 'quotation'
+        ? <QuotationTemplate data={data} format={template.format} />
+        : <DocumentTemplate data={data} format={template.format} variant={template.variant} />
   );
   const documentTitle = data.number || data.title;
   return `<!doctype html>
@@ -207,7 +210,7 @@ function documentHtml(
         min-height: ${sheet ? `${pageHeightMm}mm` : '0'};
         background: #fff;
         color: ${sheet ? '#111827' : '#000000'};
-        ${sheet ? '' : '-webkit-font-smoothing: none; text-rendering: geometricPrecision;'}
+        ${sheet ? '' : 'font-family: "DejaVu Sans", Arial, Tahoma, sans-serif; -webkit-font-smoothing: none; text-rendering: geometricPrecision;'}
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
       }
@@ -449,7 +452,7 @@ export function resolveInvoiceQrCodeSizeMm(value: number | undefined): number {
 }
 
 export async function createVoucherTemplateJob(
-  documentType: Extract<PrintDocumentType, 'sales-invoice' | 'sales-return' | 'purchase-invoice' | 'purchase-return'>,
+  documentType: Extract<PrintDocumentType, 'sales-invoice' | 'sales-quotation' | 'sales-return' | 'purchase-invoice' | 'purchase-return'>,
   voucherId: number,
   settings: StoreSettings,
   format: PaperWidth,

@@ -134,6 +134,13 @@ export const FlyErpSideNav: React.FC<FlyErpSideNavProps> = ({
           tab: 'sales-orders',
         },
         {
+          id: 'sales-quotations',
+          label: 'Sales Quotations',
+          labelAr: 'عروض الأسعار',
+          icon: FileText,
+          tab: 'sales-quotations',
+        },
+        {
           id: 'return-register',
           label: 'Sales Return',
           labelAr: 'مرتجع مبيعات',

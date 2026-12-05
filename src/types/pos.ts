@@ -9,7 +9,9 @@ export type SettingsSectionId =
   | 'general'
   | 'business'
   | 'billing'
+  | 'voucher-numbers'
   | 'zatca'
+  | 'zatca-settings'
   | 'print'
   | 'customers'
   | 'payment'
@@ -71,6 +73,8 @@ export interface NetworkServerInfo {
 export const APP_COMPONENTS = [
   { id: 'register', label: 'Counter', labelAr: 'نقطة البيع' },
   { id: 'inventory', label: 'Inventory', labelAr: 'المخزون' },
+  { id: 'barcode-print', label: 'Barcode Printing', labelAr: 'طباعة الباركود' },
+  { id: 'warranty', label: 'Warranty & Claims', labelAr: 'الضمان والمطالبات' },
   { id: 'purchases', label: 'Purchases', labelAr: 'المشتريات' },
   { id: 'purchase-history', label: 'Purchase History', labelAr: 'سجل المشتريات' },
   { id: 'purchase-return-register', label: 'Purchase Returns', labelAr: 'مرتجعات المشتريات' },
@@ -92,6 +96,7 @@ export const APP_COMPONENTS = [
   { id: 'salary-process', label: 'Salary Process', labelAr: 'معالجة الرواتب' },
   { id: 'shift', label: 'Shift', labelAr: 'الوردية' },
   { id: 'files', label: 'Files', labelAr: 'الملفات' },
+  { id: 'zatca', label: 'E-Invoicing (ZATCA)', labelAr: 'الفوترة الإلكترونية' },
   { id: 'settings', label: 'Settings', labelAr: 'الإعدادات' },
 ] as const;
 
@@ -204,6 +209,10 @@ export interface Customer {
   country?: string;
   vatNumber?: string;
   crNumber?: string;
+  creditLimit?: number;
+  creditDays?: number;
+  isVendor?: boolean;
+  linkedVendorId?: number | null;
   notes: string;
   createdAt: string;
   totalSpent: number;
@@ -226,6 +235,8 @@ export interface Vendor {
   country?: string;
   taxNumber: string;
   crNumber?: string;
+  isCustomer?: boolean;
+  linkedCustomerId?: number | null;
   createdAt: string;
   totalPurchased: number;
   purchasesCount: number;
@@ -264,6 +275,9 @@ export interface Product {
   reorderLevel: number;
   unit: string;
   multiUnits?: ProductMultiUnit[];
+  defaultSalesUnitId?: string;
+  defaultPurchaseUnitId?: string;
+  defaultReportUnitId?: string;
   additionalBarcodes?: ProductAdditionalBarcode[];
   updatedAt: string;
 }
@@ -274,6 +288,7 @@ export interface CartItem {
   quantity: number;
   unitId?: string;
   unitName?: string;
+  baseUnit?: string;
   unitsPerBase?: number;
   lineId?: string;
   scannedBarcode?: string;
@@ -298,6 +313,7 @@ export interface SaleItem {
   lineTotal: number;
   unitId?: string;
   unitName?: string;
+  baseUnit?: string;
   unitsPerBase?: number;
   unitCost?: number;
   returnedQuantity?: number;
@@ -345,6 +361,7 @@ export interface Sale {
   createdAt: string;
   invoiceDate?: string;
   cashierName: string;
+  employeeName?: string;
   customerName: string;
   customerId?: number | null;
   subtotal: number;
@@ -377,6 +394,7 @@ export interface CreateSaleReturnInput {
 
 export interface CreateSalesReturnVoucherInput {
   cashierName: string;
+  employeeName?: string;
   paymentMethod: PaymentMethod;
   sales: Array<{
     saleId: number;
@@ -404,6 +422,7 @@ export interface SalesReturnVoucher {
   voucherNumber: string;
   createdAt: string;
   cashierName: string;
+  employeeName?: string;
   paymentMethod: PaymentMethod;
   refundAmount: number;
   taxRefundAmount: number;
@@ -417,6 +436,112 @@ export type SalesOrderStatus =
   | 'partially_invoiced'
   | 'invoiced'
   | 'cancelled';
+
+export type SalesQuotationStatus =
+  | 'draft'
+  | 'sent'
+  | 'accepted'
+  | 'invoiced'
+  | 'cancelled';
+
+export interface SalesQuotationItem {
+  id: number;
+  quotationId: number;
+  productId: number;
+  sku: string;
+  productName: string;
+  nameAr?: string;
+  quantity: number;
+  unitPrice: number;
+  discountAmount: number;
+  taxAmount: number;
+  lineTotal: number;
+  unitName?: string;
+}
+
+export type QuotationListMarkerType = 'none' | 'alpha' | 'number' | 'bullet';
+export type QuotationSectionPlacement = 'before' | 'after';
+
+export interface QuotationSubSection {
+  id: string;
+  subHeading: string;
+  description: string;
+}
+
+export interface QuotationExtraSection {
+  id: string;
+  placement: QuotationSectionPlacement;
+  heading: string;
+  description: string;
+  headingType: QuotationListMarkerType;
+  subHeadingType: QuotationListMarkerType;
+  subSections: QuotationSubSection[];
+}
+
+export interface SalesQuotation {
+  id: number;
+  quotationNumber: string;
+  quotationHeader: string;
+  createdAt: string;
+  updatedAt: string;
+  quotationDate: string;
+  validUntilDate?: string;
+  status: SalesQuotationStatus;
+  customerId?: number;
+  customerName: string;
+  customerPhone?: string;
+  customerTaxNumber?: string;
+  invoiceType: 'b2c' | 'b2b';
+  taxType: 'inclusive' | 'exclusive';
+  subtotal: number;
+  discountAmount: number;
+  taxAmount: number;
+  total: number;
+  paymentMethod: PaymentMethod;
+  notes?: string;
+  cashierName: string;
+  employeeName?: string;
+  convertedSaleId?: number;
+  convertedReceiptNumber?: string;
+  extraDetails?: QuotationExtraSection[];
+  items: SalesQuotationItem[];
+}
+
+export interface CreateSalesQuotationItemInput {
+  productId: number;
+  sku: string;
+  productName: string;
+  nameAr?: string;
+  quantity: number;
+  unitPrice: number;
+  discountAmount: number;
+  taxAmount: number;
+  lineTotal: number;
+  unitName?: string;
+}
+
+export interface CreateSalesQuotationInput {
+  quotationHeader?: string;
+  quotationDate: string;
+  validUntilDate?: string;
+  status: 'draft' | 'sent';
+  customerId?: number;
+  customerName: string;
+  customerPhone?: string;
+  customerTaxNumber?: string;
+  invoiceType: 'b2c' | 'b2b';
+  taxType: 'inclusive' | 'exclusive';
+  subtotal: number;
+  discountAmount: number;
+  taxAmount: number;
+  total: number;
+  paymentMethod: PaymentMethod;
+  notes?: string;
+  cashierName: string;
+  employeeName?: string;
+  extraDetails?: QuotationExtraSection[];
+  items: CreateSalesQuotationItemInput[];
+}
 
 export interface SalesOrderItem {
   id: number;
@@ -456,6 +581,7 @@ export interface SalesOrder {
   paymentMethod: PaymentMethod;
   notes?: string;
   cashierName: string;
+  employeeName?: string;
   convertedSaleId?: number;
   convertedReceiptNumber?: string;
   items: SalesOrderItem[];
@@ -492,6 +618,7 @@ export interface CreateSalesOrderInput {
   paymentMethod: PaymentMethod;
   notes?: string;
   cashierName: string;
+  employeeName?: string;
   items: CreateSalesOrderItemInput[];
 }
 
@@ -520,6 +647,7 @@ export interface PurchaseEntry {
   paidAmount: number;
   paymentStatus: 'PAID' | 'PENDING' | 'PARTIAL';
   notes: string;
+  employeeName?: string;
   items: PurchaseItem[];
 }
 
@@ -547,6 +675,7 @@ export interface PurchaseReturnVoucher {
   taxAmount: number;
   total: number;
   notes: string;
+  employeeName?: string;
   items: PurchaseReturnItem[];
 }
 
@@ -557,6 +686,7 @@ export interface CreatePurchaseReturnInput {
     quantity: number;
   }>;
   notes?: string;
+  employeeName?: string;
 }
 
 export interface CashbookEntry {
@@ -569,6 +699,7 @@ export interface CashbookEntry {
   description: string;
   amount: number;
   reference: string;
+  employeeName?: string;
   createdBy: string;
   createdAt: string;
 }
@@ -768,6 +899,7 @@ export interface CreateCashbookEntryInput {
   description: string;
   amount: number;
   reference?: string;
+  employeeName?: string;
   createdBy: string;
 }
 
@@ -775,6 +907,7 @@ export type PaperWidth = '80mm' | '58mm' | 'A4' | 'A5' | 'Custom';
 
 export type PrintDocumentType =
   | 'sales-invoice'
+  | 'sales-quotation'
   | 'cash-receipt'
   | 'bank-receipt'
   | 'sales-return'
@@ -854,6 +987,27 @@ export interface ScreenSaverImageItem {
   transition: ScreenSaverTransitionEffect;
 }
 
+export type VoucherNumberType =
+  | 'salesInvoice'
+  | 'salesDraft'
+  | 'salesReturn'
+  | 'purchase'
+  | 'purchaseReturn'
+  | 'salesOrder'
+  | 'salesQuotation'
+  | 'warrantyClaim'
+  | 'cashbookReceipt'
+  | 'cashbookPayment';
+
+export interface VoucherNumberRule {
+  prefix: string;
+  nextNumber: number;
+  padding: number;
+  includeYear: boolean;
+}
+
+export type VoucherNumberSettings = Partial<Record<VoucherNumberType, Partial<VoucherNumberRule>>>;
+
 export interface StoreSettings {
   storeName: string;
   storeNameAr?: string; // اسم المتجر / الشركة بالعربية
@@ -862,6 +1016,7 @@ export interface StoreSettings {
   crNumber?: string; // السجل التجاري (Commercial Registration)
   address: string;
   buildingNo?: string; // رقم المبنى (Building No.)
+  additionalNo?: string; // الرقم الإضافي (Additional Number)
   streetName?: string; // اسم الشارع (Street Name)
   district?: string; // الحي (District)
   city?: string; // المدينة (City - Riyadh, Jeddah, etc.)
@@ -913,6 +1068,7 @@ export interface StoreSettings {
   rposDefaultSearchField?: 'barcode' | 'all';
   fastMovingTabs?: FastMovingTabConfig[];
   fastMovingShowImages?: boolean;
+  enableProductImage?: boolean;
   enableFlavorOnBarcodeScan?: boolean;
   enableCounterShift?: boolean;
   enableDailyCounterShift?: boolean;
@@ -921,6 +1077,7 @@ export interface StoreSettings {
   dailyShiftCloseNextDay?: boolean;
   zatcaPhase?: '1' | '2';
   enableZatcaEinvoice?: boolean;
+  voucherNumbering?: VoucherNumberSettings;
 
   // Application language
   appLanguage?: 'en' | 'ar';

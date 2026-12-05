@@ -32,6 +32,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [togglingVendorId, setTogglingVendorId] = useState<number | null>(null);
 
   const filtered = useMemo(() => {
     if (!search.trim()) return customers;
@@ -73,13 +74,37 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     await onRefresh();
   };
 
+  const handleToggleIsVendor = async (cust: Customer) => {
+    if (cust.name === 'Walk-in Customer' || togglingVendorId === cust.id) return;
+    setTogglingVendorId(cust.id);
+    try {
+      const res = await fetch(`/api/customers/${cust.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isVendor: !cust.isVendor }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || (isRtl ? 'فشل تحديث حالة المورد.' : 'Failed to update vendor status.'));
+      }
+      await onRefresh();
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : (isRtl ? 'فشل التحديث.' : 'Update failed.'));
+      setTimeout(() => setActionNotice(null), 3000);
+    } finally {
+      setTogglingVendorId(null);
+    }
+  };
+
   const handleExportCsv = () => {
-    const headers = ['Name', 'Phone', 'Email', 'Address', 'Total Spent', 'Orders Count', 'Notes'];
+    const headers = ['Name', 'Phone', 'Email', 'Address', 'Credit Limit', 'Credit Days', 'Total Spent', 'Orders Count', 'Notes'];
     const rows = filtered.map((c) => [
       `"${c.name.replace(/"/g, '""')}"`,
       `"${c.phone}"`,
       `"${c.email}"`,
       `"${c.address.replace(/"/g, '""')}"`,
+      (c.creditLimit || 0).toFixed(2),
+      c.creditDays || 0,
       c.totalSpent.toFixed(2),
       c.ordersCount,
       `"${(c.notes || '').replace(/"/g, '""')}"`,
@@ -213,9 +238,21 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100">
-                  <span className="text-[11px] text-slate-500 font-mono">
-                    {cust.ordersCount} {isRtl ? 'طلب' : (cust.ordersCount === 1 ? 'order' : 'orders')}
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] text-slate-500 font-mono">
+                      {cust.ordersCount} {isRtl ? 'طلب' : (cust.ordersCount === 1 ? 'order' : 'orders')}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(cust.isVendor)}
+                        disabled={cust.name === 'Walk-in Customer' || togglingVendorId === cust.id}
+                        onChange={() => handleToggleIsVendor(cust)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 disabled:opacity-40"
+                      />
+                      <span>{isRtl ? 'مورد' : 'Is a Vendor'}</span>
+                    </label>
+                  </div>
                   <span className="font-mono font-bold text-slate-900">
                     {c}{cust.totalSpent.toFixed(2)}
                   </span>
@@ -234,6 +271,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 <th className="py-2.5 px-4">{isRtl ? 'الهاتف' : 'Phone'}</th>
                 <th className="py-2.5 px-4">{isRtl ? 'البريد الإلكتروني' : 'Email'}</th>
                 <th className="py-2.5 px-4">{isRtl ? 'العنوان' : 'Address'}</th>
+                <th className="py-2.5 px-4 text-center">{isRtl ? 'مورد؟' : 'Is a Vendor'}</th>
                 <th className={`py-2.5 px-4 ${isRtl ? 'text-left' : 'text-right'}`}>{isRtl ? 'الطلبات' : 'Orders'}</th>
                 <th className={`py-2.5 px-4 ${isRtl ? 'text-left' : 'text-right'}`}>{isRtl ? 'إجمالي الإنفاق' : 'Total Spent'}</th>
                 <th className={`py-2.5 px-4 ${isRtl ? 'text-left' : 'text-right'}`}>{isRtl ? 'إجراءات' : 'Actions'}</th>
@@ -242,7 +280,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
             <tbody className="divide-y divide-slate-100 text-xs">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-500">
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
                     {isRtl ? 'لا يوجد عملاء. اضغط "عميل جديد" للإضافة.' : 'No customer accounts found. Click "New Customer" to register one.'}
                   </td>
                 </tr>
@@ -294,6 +332,16 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
+                    </td>
+                    <td className="py-3 px-4 text-center whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(cust.isVendor)}
+                        disabled={cust.name === 'Walk-in Customer' || togglingVendorId === cust.id}
+                        onChange={() => handleToggleIsVendor(cust)}
+                        aria-label={isRtl ? `تعيين ${cust.name} كمورد` : `Mark ${cust.name} as vendor`}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      />
                     </td>
                     <td className={`py-3 px-4 ${isRtl ? 'text-left' : 'text-right'} font-mono text-slate-600 tabular-nums whitespace-nowrap`}>
                       {cust.ordersCount}

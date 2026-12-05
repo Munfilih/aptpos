@@ -25,6 +25,7 @@ import {
   History as HistoryIcon,
   Zap,
 } from 'lucide-react';
+import { formatUnitConversionDetail } from '../utils/unitConversion';
 import type {
   CartItem,
   Customer,
@@ -37,6 +38,7 @@ import type {
   StoreSettings,
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
+import { formatVoucherNumber, resolveVoucherNumberRule } from '../utils/voucherNumbering';
 import { ProductImage } from './ProductImage';
 import { getPaymentMethods } from '../utils/paymentMethods';
 import { getKotNumberFromInvoice } from '../utils/documentNumbers';
@@ -1368,6 +1370,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const addToCart = (product: Product, unitId?: string, scannedBarcode?: string, chosenFlavor?: string) => {
     setFeedback(null);
     const isBarcodeScan = Boolean(scannedBarcode);
+    const resolvedUnitId =
+      unitId === undefined &&
+      !scannedBarcode &&
+      product.defaultSalesUnitId &&
+      product.multiUnits?.some((entry) => entry.id === product.defaultSalesUnitId)
+        ? product.defaultSalesUnitId
+        : unitId;
     const shouldPromptFlavor =
       !chosenFlavor &&
       product.enableFlavors &&
@@ -1375,11 +1384,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       product.flavors.length > 0 &&
       (!isBarcodeScan || settings.enableFlavorOnBarcodeScan === true);
     if (shouldPromptFlavor) {
-      setFlavorPickerRequest({ product, unitId, scannedBarcode });
+      setFlavorPickerRequest({ product, unitId: resolvedUnitId, scannedBarcode });
       return;
     }
-    const unit = getUnitDetails(product, unitId);
-    if (unitId && !unit.unitId) {
+    const unit = getUnitDetails(product, resolvedUnitId);
+    if (resolvedUnitId && !unit.unitId) {
       setFeedback({ type: 'error', text: `The selected unit is not available for ${product.name}.` });
       return;
     }
@@ -1432,9 +1441,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           : originalItem?.unitPrice ?? effectiveUnitPrice);
     const productForCart: Product = {
       ...product,
-      name: chosenFlavor ? `${product.name} (${chosenFlavor})` : product.name,
+      name: chosenFlavor ? `${product.name} ${chosenFlavor}` : product.name,
       nameAr: product.nameAr
-        ? (chosenFlavor ? `${product.nameAr} (${chosenFlavor})` : product.nameAr)
+        ? (chosenFlavor ? `${product.nameAr} ${chosenFlavor}` : product.nameAr)
         : product.nameAr,
       stock: product.stock + getOriginalBaseUnits(product.id),
       unit: unit.unitName,
@@ -1514,7 +1523,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     );
     const price = Number(ticketEditPrice);
     const quantity = Number(ticketEditQuantity);
-    const unit = item ? getUnitDetails(item.product, ticketEditUnitId || undefined) : null;
+    const sourceProduct = item
+      ? products.find((entry) => entry.id === item.product.id) || item.product
+      : null;
+    const unit = sourceProduct ? getUnitDetails(sourceProduct, ticketEditUnitId || undefined) : null;
 
     if (
       item?.product.retailPrice === 0 &&
@@ -2564,6 +2576,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       : undefined
   );
 
+  const ongoingInvoiceNumber =
+    activeTab.invoiceNumber ||
+    formatVoucherNumber(
+      resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice'),
+      resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice').nextNumber
+    );
+
   const kotPrintData = getKotPrintData(
     activeTab.invoiceNumber ? getKotNumberFromInvoice(activeTab.invoiceNumber) : ''
   );
@@ -2656,6 +2675,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           </button>
 
         </div>
+
+        <span
+          className="inline-flex shrink-0 items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-800"
+          title={isRtl ? 'رقم الفاتورة الحالية' : 'Ongoing Invoice Number'}
+        >
+          {isRtl ? `فاتورة ${ongoingInvoiceNumber}` : `Invoice ${ongoingInvoiceNumber}`}
+        </span>
 
       </header>
 
@@ -3328,6 +3354,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       ? lineSubtotal
                       : Number((lineSubtotal + lineTax).toFixed(2));
                   const lineId = getCartItemLineId(item);
+                  const baseProductUnit =
+                    products.find((entry) => entry.id === item.product.id)?.unit || item.product.unit;
+                  const unitConversionDetail = formatUnitConversionDetail(
+                    item.unitName,
+                    item.unitsPerBase,
+                    baseProductUnit
+                  );
                   return (
                     <div
                       key={lineId}
@@ -3346,6 +3379,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         <div className="flex min-w-0 flex-1 items-baseline justify-between gap-3">
                           <span className="min-w-0 truncate text-left text-xs font-bold text-slate-900">
                             {item.product.name}
+                            {unitConversionDetail ? ` ${unitConversionDetail}` : ''}
                           </span>
                           <span dir="rtl" className="min-w-0 truncate text-right text-xs font-bold text-slate-700">
                             {item.product.nameAr || ''}
@@ -3564,6 +3598,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                           ? lineSubtotal
                           : Number((lineSubtotal + lineTax).toFixed(2));
                       const lineId = getCartItemLineId(item);
+                      const baseProductUnit =
+                        products.find((entry) => entry.id === item.product.id)?.unit || item.product.unit;
+                      const unitConversionDetail = formatUnitConversionDetail(
+                        item.unitName,
+                        item.unitsPerBase,
+                        baseProductUnit
+                      );
                       return (
                         <div
                             key={lineId}
@@ -3582,6 +3623,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                             <div className="flex min-w-0 flex-1 items-baseline justify-between gap-3">
                               <span className="min-w-0 truncate text-left text-xs font-bold text-slate-900">
                                 {item.product.name}
+                                {unitConversionDetail ? ` ${unitConversionDetail}` : ''}
                               </span>
                               <span dir="rtl" className="min-w-0 truncate text-right text-xs font-bold text-slate-700">
                                 {item.product.nameAr || ''}
@@ -4062,7 +4104,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                     const nextUnitId = event.target.value;
                     setTicketEditUnitId(nextUnitId);
                     if (editingCartItem) {
-                      const unit = getUnitDetails(editingCartItem.product, nextUnitId || undefined);
+                      const sourceProduct =
+                        products.find((entry) => entry.id === editingCartItem.product.id) ||
+                        editingCartItem.product;
+                      const unit = getUnitDetails(sourceProduct, nextUnitId || undefined);
                       setTicketEditPrice(String(unit.unitPrice));
                       if (unit.unitId) setTicketEditQuantity('1');
                     }
@@ -4070,7 +4115,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 >
                   <option value="">
-                    {editingCartItem?.product.unit || (isRtl ? 'الوحدة الأساسية' : 'Base unit')}
+                    {products.find((entry) => entry.id === editingCartItem?.product.id)?.unit ||
+                      editingCartItem?.product.unit ||
+                      (isRtl ? 'الوحدة الأساسية' : 'Base unit')}
                   </option>
                   {editingCartItem?.product.multiUnits?.map((unit) => (
                     <option key={unit.id} value={unit.id}>
@@ -4090,6 +4137,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   max={editingCartItem?.product.retailPrice === 0 ? '9999.99' : undefined}
                   step={editingCartItem?.product.retailPrice === 0 ? '0.01' : 'any'}
                   ref={ticketEditPriceInputRef}
+                  data-enter-ignore={editingCartItem?.product.retailPrice === 0 ? 'true' : undefined}
                   required
                   value={ticketEditPrice}
                   onChange={(event) => {

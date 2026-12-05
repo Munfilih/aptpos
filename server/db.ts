@@ -55,6 +55,10 @@ import type {
   SalesOrderItem,
   SalesOrderStatus,
   CreateSalesOrderInput,
+  SalesQuotation,
+  SalesQuotationItem,
+  SalesQuotationStatus,
+  CreateSalesQuotationInput,
   SalesReturnVoucher,
   CreateSalesReturnVoucherInput,
   WarrantyClaim,
@@ -66,9 +70,12 @@ import type {
   UserAccount,
   UserSession,
   Vendor,
+  VoucherNumberSettings,
+  VoucherNumberType,
 } from '../src/types/pos';
 import { APP_COMPONENTS, APP_VERSIONS } from '../src/types/pos';
 import { parseVersionComponentPolicies } from '../src/utils/versionComponentPolicies';
+import { formatVoucherNumber, resolveVoucherNumberRule } from '../src/utils/voucherNumbering';
 import { calculateSaleReturnRefund } from '../src/utils/saleReturns';
 import { calculateSalesTax } from '../src/utils/salesTax';
 import { isFlyErpServiceCategory } from '../src/utils/flyErpServices';
@@ -286,6 +293,54 @@ function initSchema(database: Database): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS sales_drafts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      draft_number TEXT UNIQUE NOT NULL,
+      created_at TEXT NOT NULL,
+      cashier_name TEXT NOT NULL,
+      customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer / عميل نقدي',
+      customer_id INTEGER,
+      invoice_date TEXT,
+      subtotal REAL NOT NULL,
+      discount_type TEXT NOT NULL DEFAULT 'fixed',
+      discount_value REAL NOT NULL DEFAULT 0,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      tax_rate REAL NOT NULL DEFAULT 15.0,
+      tax_type TEXT,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL,
+      payment_method TEXT NOT NULL,
+      amount_tendered REAL NOT NULL,
+      change_due REAL NOT NULL DEFAULT 0,
+      app_screen_mode TEXT NOT NULL DEFAULT 'erp'
+    );
+
+    CREATE TABLE IF NOT EXISTS sales_draft_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      draft_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      sku TEXT NOT NULL,
+      product_name TEXT NOT NULL,
+      name_ar TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL,
+      unit_price REAL NOT NULL,
+      line_total REAL NOT NULL,
+      unit_id TEXT NOT NULL DEFAULT '',
+      unit_name TEXT NOT NULL DEFAULT '',
+      units_per_base INTEGER NOT NULL DEFAULT 1,
+      tax_rate REAL,
+      tax_amount REAL,
+      discount_amount REAL,
+      unit_cost REAL,
+      warranty_duration INTEGER,
+      warranty_unit TEXT DEFAULT '',
+      warranty_expires_at TEXT DEFAULT '',
+      warranty_terms TEXT DEFAULT '',
+      serial_number TEXT DEFAULT '',
+      FOREIGN KEY (draft_id) REFERENCES sales_drafts(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS sale_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       sale_id INTEGER NOT NULL,
@@ -363,7 +418,8 @@ function initSchema(database: Database): void {
       notes TEXT,
       cashier_name TEXT NOT NULL DEFAULT 'System',
       converted_sale_id INTEGER,
-      converted_receipt_number TEXT
+      converted_receipt_number TEXT,
+      extra_details_json TEXT NOT NULL DEFAULT '[]'
     );
 
     CREATE TABLE IF NOT EXISTS sales_order_items (
@@ -381,6 +437,49 @@ function initSchema(database: Database): void {
       line_total REAL NOT NULL DEFAULT 0,
       unit_name TEXT,
       FOREIGN KEY (order_id) REFERENCES sales_orders(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS sales_quotations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      quotation_number TEXT UNIQUE NOT NULL,
+      quotation_header TEXT NOT NULL DEFAULT 'Sales Quotation',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      quotation_date TEXT NOT NULL,
+      valid_until_date TEXT,
+      status TEXT NOT NULL DEFAULT 'sent',
+      customer_id INTEGER,
+      customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
+      customer_phone TEXT,
+      customer_tax_number TEXT,
+      invoice_type TEXT NOT NULL DEFAULT 'b2c',
+      tax_type TEXT NOT NULL DEFAULT 'inclusive',
+      subtotal REAL NOT NULL DEFAULT 0,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'Cash',
+      notes TEXT,
+      cashier_name TEXT NOT NULL DEFAULT 'System',
+      converted_sale_id INTEGER,
+      converted_receipt_number TEXT,
+      extra_details_json TEXT NOT NULL DEFAULT '[]'
+    );
+
+    CREATE TABLE IF NOT EXISTS sales_quotation_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      quotation_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      sku TEXT NOT NULL,
+      product_name TEXT NOT NULL,
+      name_ar TEXT,
+      quantity REAL NOT NULL DEFAULT 1,
+      unit_price REAL NOT NULL DEFAULT 0,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      line_total REAL NOT NULL DEFAULT 0,
+      unit_name TEXT,
+      FOREIGN KEY (quotation_id) REFERENCES sales_quotations(id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS settings (
@@ -575,6 +674,10 @@ function initSchema(database: Database): void {
       country TEXT NOT NULL DEFAULT 'Saudi Arabia',
       vat_number TEXT NOT NULL DEFAULT '',
       cr_number TEXT NOT NULL DEFAULT '',
+      credit_limit REAL NOT NULL DEFAULT 0,
+      credit_days INTEGER NOT NULL DEFAULT 0,
+      is_vendor INTEGER NOT NULL DEFAULT 0,
+      linked_vendor_id INTEGER,
       notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     );
@@ -595,6 +698,8 @@ function initSchema(database: Database): void {
       country TEXT NOT NULL DEFAULT 'Saudi Arabia',
       tax_number TEXT NOT NULL DEFAULT '',
       cr_number TEXT NOT NULL DEFAULT '',
+      is_customer INTEGER NOT NULL DEFAULT 0,
+      linked_customer_id INTEGER,
       created_at TEXT NOT NULL
     );
 
@@ -733,6 +838,10 @@ function initSchema(database: Database): void {
     'ALTER TABLE customers ADD COLUMN country TEXT DEFAULT "Saudi Arabia"',
     'ALTER TABLE customers ADD COLUMN vat_number TEXT DEFAULT ""',
     'ALTER TABLE customers ADD COLUMN cr_number TEXT DEFAULT ""',
+    'ALTER TABLE customers ADD COLUMN credit_limit REAL DEFAULT 0',
+    'ALTER TABLE customers ADD COLUMN credit_days INTEGER DEFAULT 0',
+    'ALTER TABLE customers ADD COLUMN is_vendor INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customers ADD COLUMN linked_vendor_id INTEGER',
     'ALTER TABLE vendors ADD COLUMN name_ar TEXT DEFAULT ""',
     'ALTER TABLE vendors ADD COLUMN building_no TEXT DEFAULT ""',
     'ALTER TABLE vendors ADD COLUMN street_name TEXT DEFAULT ""',
@@ -741,6 +850,17 @@ function initSchema(database: Database): void {
     'ALTER TABLE vendors ADD COLUMN postal_code TEXT DEFAULT ""',
     'ALTER TABLE vendors ADD COLUMN country TEXT DEFAULT "Saudi Arabia"',
     'ALTER TABLE vendors ADD COLUMN cr_number TEXT DEFAULT ""',
+    'ALTER TABLE vendors ADD COLUMN is_customer INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE vendors ADD COLUMN linked_customer_id INTEGER',
+    'ALTER TABLE sales_quotations ADD COLUMN extra_details_json TEXT NOT NULL DEFAULT "[]"',
+    'ALTER TABLE sales ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales_drafts ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales_orders ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales_quotations ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE purchases ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales_return_vouchers ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE purchase_return_vouchers ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE cashbook_entries ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN name_ar TEXT DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN description TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN unit_id TEXT NOT NULL DEFAULT ""',
@@ -768,6 +888,9 @@ function initSchema(database: Database): void {
     'ALTER TABLE products ADD COLUMN warranty_unit TEXT NOT NULL DEFAULT "months"',
     'ALTER TABLE products ADD COLUMN warranty_terms TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE products ADD COLUMN fast_moving INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE products ADD COLUMN default_sales_unit_id TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE products ADD COLUMN default_purchase_unit_id TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE products ADD COLUMN default_report_unit_id TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN warranty_duration INTEGER',
     'ALTER TABLE sale_items ADD COLUMN warranty_unit TEXT DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN warranty_expires_at TEXT DEFAULT ""',
@@ -920,9 +1043,63 @@ function initSchema(database: Database): void {
     );
   }
 
+  const legacyDraftRes = database.exec("SELECT id FROM sales WHERE status = 'DRAFT'");
+  const legacyDraftIds = (legacyDraftRes[0]?.values || []).map((row) => Number(row[0]));
+  if (legacyDraftIds.length > 0) {
+    database.run('BEGIN');
+    try {
+      for (const legacyId of legacyDraftIds) {
+        const sRes = database.exec(
+          `SELECT receipt_number, created_at, cashier_name, customer_name, customer_id, invoice_date,
+                  subtotal, discount_type, discount_value, discount_amount, tax_rate, tax_type,
+                  tax_amount, total, payment_method, amount_tendered, change_due, app_screen_mode
+           FROM sales WHERE id = ?`,
+          [legacyId]
+        );
+        const sRow = sRes[0]?.values[0];
+        if (!sRow) continue;
+        const draftNumber = String(sRow[0] || `DRF-${legacyId}`);
+        database.run(
+          `INSERT OR IGNORE INTO sales_drafts (
+             draft_number, created_at, cashier_name, customer_name, customer_id, invoice_date,
+             subtotal, discount_type, discount_value, discount_amount, tax_rate, tax_type,
+             tax_amount, total, payment_method, amount_tendered, change_due, app_screen_mode
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          sRow as (string | number | null)[]
+        );
+        const newDraftId = Number(database.exec('SELECT last_insert_rowid()')[0]?.values[0]?.[0] || 0);
+        if (newDraftId > 0) {
+          const itemRows = database.exec(
+            `SELECT product_id, sku, product_name, name_ar, description, quantity, unit_price, line_total,
+                    unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost,
+                    warranty_duration, warranty_unit, warranty_expires_at, warranty_terms, serial_number
+             FROM sale_items WHERE sale_id = ? ORDER BY id ASC`,
+            [legacyId]
+          )[0]?.values || [];
+          for (const itemRow of itemRows) {
+            database.run(
+              `INSERT INTO sales_draft_items (
+                 draft_id, product_id, sku, product_name, name_ar, description, quantity, unit_price, line_total,
+                 unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost,
+                 warranty_duration, warranty_unit, warranty_expires_at, warranty_terms, serial_number
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [newDraftId, ...(itemRow as (string | number | null)[])]
+            );
+          }
+        }
+        database.run('DELETE FROM sale_items WHERE sale_id = ?', [legacyId]);
+        database.run('DELETE FROM sales WHERE id = ?', [legacyId]);
+        database.run('DELETE FROM issued_invoice_numbers WHERE invoice_number = ?', [draftNumber]);
+      }
+      database.run('COMMIT');
+    } catch {
+      database.run('ROLLBACK');
+    }
+  }
+
   database.run(
     `INSERT OR IGNORE INTO issued_invoice_numbers (invoice_number, created_at)
-     SELECT receipt_number, created_at FROM sales WHERE receipt_number <> ''`
+     SELECT receipt_number, created_at FROM sales WHERE receipt_number <> '' AND status != 'DRAFT'`
   );
   database.run("DELETE FROM settings WHERE key = 'documentPrefixes'");
   migrateLegacySaleReturns(database);
@@ -1472,8 +1649,20 @@ function mapProductRow(row: unknown[]): Product {
     warrantyTerms: row[23] ? String(row[23]) : '',
     fastMoving: Number(row[24]) === 1,
     multiUnits,
+    defaultSalesUnitId: row[25] ? String(row[25]) : '',
+    defaultPurchaseUnitId: row[26] ? String(row[26]) : '',
+    defaultReportUnitId: row[27] ? String(row[27]) : '',
     additionalBarcodes: [],
   };
+}
+
+function normalizeDefaultUnitId(
+  value: unknown,
+  multiUnits: ProductMultiUnit[]
+): string {
+  const id = typeof value === 'string' ? value.trim() : '';
+  if (!id) return '';
+  return multiUnits.some((unit) => unit.id === id) ? id : '';
 }
 
 function normalizeProductImageData(value: unknown): string {
@@ -1503,7 +1692,7 @@ export async function listProducts(filters?: {
 }): Promise<Product[]> {
   const database = await getDb();
   const res = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
      FROM products ORDER BY name ASC`
   );
   if (!res[0]) return [];
@@ -1778,8 +1967,8 @@ export async function createProduct(
   let newId: number;
   try {
     database.run(
-      `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, updated_at, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, updated_at, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.sku.trim(),
         barcode,
@@ -1805,6 +1994,9 @@ export async function createProduct(
         normalizeWarrantyUnit(input.warrantyUnit),
         (input.warrantyTerms || '').trim(),
         input.fastMoving === true ? 1 : 0,
+        normalizeDefaultUnitId(input.defaultSalesUnitId, multiUnits),
+        normalizeDefaultUnitId(input.defaultPurchaseUnitId, multiUnits),
+        normalizeDefaultUnitId(input.defaultReportUnitId, multiUnits),
       ]
     );
     newId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
@@ -1817,7 +2009,7 @@ export async function createProduct(
   saveDatabase();
 
   const created = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
      FROM products WHERE id = ?`,
     [newId]
   );
@@ -1839,7 +2031,7 @@ export async function updateProduct(
   }
   const database = await getDb();
   const existingRes = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
      FROM products WHERE id = ?`,
     [id]
   );
@@ -1868,7 +2060,7 @@ export async function updateProduct(
   try {
     database.run(
       `UPDATE products
-       SET sku = ?, barcode = ?, name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, updated_at = ?, brand = ?, image_data = ?, image_path = ?, multi_units = ?, requires_itinerary = ?, enable_flavors = ?, flavors = ?, warranty_enabled = ?, warranty_duration = ?, warranty_unit = ?, warranty_terms = ?, fast_moving = ?
+       SET sku = ?, barcode = ?, name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, updated_at = ?, brand = ?, image_data = ?, image_path = ?, multi_units = ?, requires_itinerary = ?, enable_flavors = ?, flavors = ?, warranty_enabled = ?, warranty_duration = ?, warranty_unit = ?, warranty_terms = ?, fast_moving = ?, default_sales_unit_id = ?, default_purchase_unit_id = ?, default_report_unit_id = ?
        WHERE id = ?`,
       [
         input.sku !== undefined ? input.sku.trim() : current.sku,
@@ -1915,6 +2107,18 @@ export async function updateProduct(
         input.fastMoving !== undefined
           ? (input.fastMoving ? 1 : 0)
           : current.fastMoving ? 1 : 0,
+        normalizeDefaultUnitId(
+          input.defaultSalesUnitId !== undefined ? input.defaultSalesUnitId : current.defaultSalesUnitId,
+          multiUnits
+        ),
+        normalizeDefaultUnitId(
+          input.defaultPurchaseUnitId !== undefined ? input.defaultPurchaseUnitId : current.defaultPurchaseUnitId,
+          multiUnits
+        ),
+        normalizeDefaultUnitId(
+          input.defaultReportUnitId !== undefined ? input.defaultReportUnitId : current.defaultReportUnitId,
+          multiUnits
+        ),
         id,
       ]
     );
@@ -1928,7 +2132,7 @@ export async function updateProduct(
   saveDatabase();
 
   const updatedRes = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
      FROM products WHERE id = ?`,
     [id]
   );
@@ -2112,6 +2316,7 @@ export async function getSettings(): Promise<StoreSettings> {
     crNumber: map.crNumber || '',
     address: map.address || '',
     buildingNo: map.buildingNo || '',
+    additionalNo: map.additionalNo || '',
     streetName: map.streetName || '',
     district: map.district || '',
     city: map.city || '',
@@ -2214,6 +2419,7 @@ export async function getSettings(): Promise<StoreSettings> {
     rposDefaultSearchField: (
       map.rposDefaultSearchField === 'all' ? 'all' : 'barcode'
     ) as 'barcode' | 'all',
+    enableProductImage: map.enableProductImage === 'true',
     enableFlavorOnBarcodeScan: map.enableFlavorOnBarcodeScan === 'true',
     enableCounterShift: map.enableCounterShift === 'true',
     enableDailyCounterShift: map.enableDailyCounterShift === 'true',
@@ -2269,6 +2475,23 @@ export async function getSettings(): Promise<StoreSettings> {
       try { return JSON.parse(map.fastMovingTabs); } catch { return undefined; }
     })(),
     fastMovingShowImages: map.fastMovingShowImages === 'true',
+    voucherNumbering: (() => {
+      let parsed: VoucherNumberSettings | undefined;
+      if (map.voucherNumbering) {
+        try { parsed = JSON.parse(map.voucherNumbering) as VoucherNumberSettings; } catch { parsed = undefined; }
+      }
+      const synced: VoucherNumberSettings = { ...(parsed || {}) };
+      const currentYear = new Date().getFullYear();
+      for (const type of Object.keys(VOUCHER_TABLE_SOURCE) as VoucherNumberType[]) {
+        const rule = resolveVoucherNumberRule(parsed, type);
+        const lastDbSeq = getLastVoucherSequenceFromDb(database, type, rule, currentYear);
+        synced[type] = {
+          ...rule,
+          nextNumber: Math.max(rule.nextNumber, lastDbSeq + 1),
+        };
+      }
+      return synced;
+    })(),
     appVersion,
     disabledAppComponents,
     versionComponentPolicies,
@@ -2351,34 +2574,176 @@ export async function clearRegisteredSystemSettings(): Promise<void> {
   saveDatabase();
 }
 
+const VOUCHER_TABLE_SOURCE: Record<
+  VoucherNumberType,
+  { table: string; column: string; where?: string }
+> = {
+  salesInvoice: { table: 'sales', column: 'receipt_number', where: "WHERE status != 'DRAFT'" },
+  salesDraft: { table: 'sales_drafts', column: 'draft_number' },
+  salesReturn: { table: 'sales_return_vouchers', column: 'voucher_number' },
+  purchase: { table: 'purchases', column: 'invoice_number' },
+  purchaseReturn: { table: 'purchase_return_vouchers', column: 'voucher_number' },
+  salesOrder: { table: 'sales_orders', column: 'order_number' },
+  salesQuotation: { table: 'sales_quotations', column: 'quotation_number' },
+  warrantyClaim: { table: 'warranty_claims', column: 'claim_number' },
+  cashbookReceipt: { table: 'cashbook_entries', column: 'reference', where: "WHERE direction = 'IN'" },
+  cashbookPayment: { table: 'cashbook_entries', column: 'reference', where: "WHERE direction = 'OUT'" },
+};
+
+function getLastVoucherSequenceFromDb(
+  database: Database,
+  type: VoucherNumberType,
+  rule: { prefix: string; includeYear: boolean },
+  year: number = new Date().getFullYear()
+): number {
+  const source = VOUCHER_TABLE_SOURCE[type];
+  if (!source) return 0;
+  let rows: unknown[][] = [];
+  try {
+    rows = database.exec(
+      `SELECT ${source.column} FROM ${source.table} ${source.where || ''}`
+    )[0]?.values || [];
+  } catch {
+    return 0;
+  }
+  const expectedPrefix = `${rule.prefix}${rule.includeYear ? `${year}-` : ''}`;
+  let maxSeq = 0;
+  for (const row of rows) {
+    const val = String(row[0] || '').trim();
+    if (!val || !val.startsWith(expectedPrefix)) continue;
+    const remainder = val.slice(expectedPrefix.length);
+    if (!/^\d+$/.test(remainder)) continue;
+    const parsed = Number(remainder);
+    if (Number.isFinite(parsed) && parsed > maxSeq) {
+      maxSeq = parsed;
+    }
+  }
+  return maxSeq;
+}
+
+function allocateNextVoucherNumber(
+  database: Database,
+  type: VoucherNumberType,
+  hasCollision: (candidate: string) => boolean,
+  year: number = new Date().getFullYear()
+): string {
+  const row = database.exec("SELECT value FROM settings WHERE key = 'voucherNumbering'");
+  let current: VoucherNumberSettings | undefined;
+  const raw = row[0]?.values[0]?.[0];
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      current = JSON.parse(raw) as VoucherNumberSettings;
+    } catch {
+      current = undefined;
+    }
+  }
+  const rule = resolveVoucherNumberRule(current, type);
+  const lastDbSeq = getLastVoucherSequenceFromDb(database, type, rule, year);
+  let seq = Math.max(rule.nextNumber, lastDbSeq + 1);
+  let candidate: string;
+  while (true) {
+    candidate = formatVoucherNumber(rule, seq, year);
+    if (!hasCollision(candidate)) break;
+    seq += 1;
+  }
+  const nextSettings: VoucherNumberSettings = {
+    ...(current || {}),
+    [type]: {
+      ...rule,
+      nextNumber: seq + 1,
+    },
+  };
+  database.run(
+    "INSERT OR REPLACE INTO settings (key, value) VALUES ('voucherNumbering', ?)",
+    [JSON.stringify(nextSettings)]
+  );
+  return candidate;
+}
+
+function rollbackLastVoucherNumberIfMatched(
+  database: Database,
+  type: VoucherNumberType,
+  deletedNumber: string,
+  year: number = new Date().getFullYear()
+): void {
+  if (!deletedNumber) return;
+  const row = database.exec("SELECT value FROM settings WHERE key = 'voucherNumbering'");
+  let current: VoucherNumberSettings | undefined;
+  const raw = row[0]?.values[0]?.[0];
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      current = JSON.parse(raw) as VoucherNumberSettings;
+    } catch {
+      current = undefined;
+    }
+  }
+  const rule = resolveVoucherNumberRule(current, type);
+  if (rule.nextNumber <= 1) return;
+  const prevSeq = rule.nextNumber - 1;
+  const expectedPrevNumber = formatVoucherNumber(rule, prevSeq, year);
+  if (deletedNumber !== expectedPrevNumber) return;
+
+  const nextSettings: VoucherNumberSettings = {
+    ...(current || {}),
+    [type]: {
+      ...rule,
+      nextNumber: prevSeq,
+    },
+  };
+  database.run(
+    "INSERT OR REPLACE INTO settings (key, value) VALUES ('voucherNumbering', ?)",
+    [JSON.stringify(nextSettings)]
+  );
+}
+
 export async function createInvoiceNumber(): Promise<string> {
   const database = await getDb();
   const now = new Date();
   database.run('INSERT INTO issued_invoice_numbers (created_at) VALUES (?)', [now.toISOString()]);
   const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
   const year = now.getFullYear();
-  let sequence = 1000 + id;
-  let invoiceNumber: string;
-  while (true) {
-    invoiceNumber = `RCP-${year}-${sequence}`;
-    const existing = database.exec(
-      `SELECT 1
-       FROM issued_invoice_numbers
-       WHERE id <> ? AND invoice_number = ?
-       UNION ALL
-       SELECT 1 FROM sales WHERE receipt_number = ?
-       LIMIT 1`,
-      [id, invoiceNumber, invoiceNumber]
-    );
-    if (!existing[0]?.values.length) break;
-    sequence += 1;
-  }
+  const invoiceNumber = allocateNextVoucherNumber(
+    database,
+    'salesInvoice',
+    (candidate) => {
+      const existing = database.exec(
+        `SELECT 1
+         FROM issued_invoice_numbers
+         WHERE id <> ? AND invoice_number = ?
+         UNION ALL
+         SELECT 1 FROM sales WHERE receipt_number = ?
+         LIMIT 1`,
+        [id, candidate, candidate]
+      );
+      return Boolean(existing[0]?.values.length);
+    },
+    year
+  );
   database.run(
     'UPDATE issued_invoice_numbers SET invoice_number = ? WHERE id = ?',
     [invoiceNumber, id]
   );
   saveDatabase();
   return invoiceNumber;
+}
+
+export async function createDraftNumber(): Promise<string> {
+  const database = await getDb();
+  const now = new Date();
+  const draftNumber = allocateNextVoucherNumber(
+    database,
+    'salesDraft',
+    (candidate) => {
+      const existing = database.exec(
+        'SELECT 1 FROM sales_drafts WHERE draft_number = ? LIMIT 1',
+        [candidate]
+      );
+      return Boolean(existing[0]?.values.length);
+    },
+    now.getFullYear()
+  );
+  saveDatabase();
+  return draftNumber;
 }
 
 export async function listSales(): Promise<Sale[]> {
@@ -2388,7 +2753,7 @@ export async function listSales(): Promise<Sale[]> {
             subtotal, discount_type, discount_value, discount_amount,
             tax_rate, tax_amount, total, payment_method,
             amount_tendered, change_due, status, tax_type, customer_id, invoice_date,
-            app_screen_mode
+            app_screen_mode, employee_name
      FROM sales ORDER BY id DESC`
   );
 
@@ -2399,7 +2764,7 @@ export async function listSales(): Promise<Sale[]> {
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
             p.tax_rate AS product_tax_rate, si.description, si.unit_cost,
-            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number
+            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number, p.unit AS base_unit
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      ORDER BY si.id ASC`
@@ -2435,6 +2800,7 @@ export async function listSales(): Promise<Sale[]> {
         warrantyExpiresAt: row[20] ? String(row[20]) : undefined,
         warrantyTerms: row[21] ? String(row[21]) : undefined,
         serialNumber: row[22] ? String(row[22]) : undefined,
+        baseUnit: row[23] ? String(row[23]) : undefined,
       };
       const list = itemsBySale.get(item.saleId) || [];
       list.push(item);
@@ -2490,6 +2856,7 @@ export async function listSales(): Promise<Sale[]> {
       receiptNumber: String(row[1]),
       createdAt: String(row[2]),
       cashierName: String(row[3]),
+      employeeName: row[20] ? String(row[20]) : undefined,
       customerName: String(row[4]),
       customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
       invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
@@ -2532,7 +2899,7 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
             subtotal, discount_type, discount_value, discount_amount,
             tax_rate, tax_amount, total, payment_method,
             amount_tendered, change_due, status, tax_type, customer_id, invoice_date,
-            app_screen_mode
+            app_screen_mode, employee_name
      FROM sales WHERE id = ? LIMIT 1`,
     [saleId]
   );
@@ -2544,7 +2911,7 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
             p.tax_rate AS product_tax_rate, si.description, si.unit_cost,
-            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number
+            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number, p.unit AS base_unit
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      WHERE si.sale_id = ?
@@ -2595,6 +2962,7 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
       warrantyExpiresAt: iRow[20] ? String(iRow[20]) : undefined,
       warrantyTerms: iRow[21] ? String(iRow[21]) : undefined,
       serialNumber: iRow[22] ? String(iRow[22]) : undefined,
+      baseUnit: iRow[23] ? String(iRow[23]) : undefined,
       returnedQuantity: returnedQuantities.get(itemId) || 0,
     };
   });
@@ -2669,6 +3037,7 @@ export interface CreateSaleInput {
   taxType?: 'inclusive' | 'exclusive';
   invoiceDate?: string;
   invoiceNumber?: string;
+  employeeName?: string;
   discountType: 'percent' | 'fixed';
   discountValue: number;
   paymentMethod: PaymentMethod;
@@ -2687,15 +3056,339 @@ export interface CreateSaleInput {
   }>;
 }
 
-export async function createSale(input: CreateSaleInput): Promise<{
+export async function listSalesDrafts(): Promise<Sale[]> {
+  const database = await getDb();
+  const draftsRes = database.exec(
+    `SELECT id, draft_number, created_at, cashier_name, customer_name,
+            subtotal, discount_type, discount_value, discount_amount,
+            tax_rate, tax_amount, total, payment_method,
+            amount_tendered, change_due, tax_type, customer_id, invoice_date,
+            app_screen_mode, employee_name
+     FROM sales_drafts ORDER BY id DESC`
+  );
+  if (!draftsRes[0]) return [];
+
+  const itemsRes = database.exec(
+    `SELECT di.id, di.draft_id, di.product_id, di.sku, di.product_name, di.quantity,
+            di.unit_price, di.line_total, di.name_ar, di.unit_id, di.unit_name,
+            di.units_per_base, di.tax_rate, di.tax_amount, di.discount_amount,
+            p.tax_rate AS product_tax_rate, di.description, di.unit_cost,
+            di.warranty_duration, di.warranty_unit, di.warranty_expires_at, di.warranty_terms, di.serial_number
+     FROM sales_draft_items di
+     LEFT JOIN products p ON p.id = di.product_id
+     ORDER BY di.id ASC`
+  );
+  const itemsByDraft = new Map<number, SaleItem[]>();
+  if (itemsRes[0]) {
+    for (const row of itemsRes[0].values) {
+      const item: SaleItem = {
+        id: Number(row[0]),
+        saleId: Number(row[1]),
+        productId: Number(row[2]),
+        sku: String(row[3]),
+        productName: String(row[4]),
+        description: row[16] ? String(row[16]) : undefined,
+        quantity: Number(row[5]),
+        unitPrice: Number(row[6]),
+        lineTotal: Number(row[7]),
+        nameAr: row[8] ? String(row[8]) : undefined,
+        unitId: row[9] ? String(row[9]) : undefined,
+        unitName: row[10] ? String(row[10]) : undefined,
+        unitsPerBase: Number(row[11] || 1),
+        taxRate: row[12] !== null && row[12] !== undefined
+          ? Number(row[12])
+          : row[15] !== null && row[15] !== undefined
+            ? Number(row[15])
+            : undefined,
+        taxAmount: row[13] === null || row[13] === undefined ? undefined : Number(row[13]),
+        discountAmount: row[14] === null || row[14] === undefined ? undefined : Number(row[14]),
+        unitCost: row[17] === null || row[17] === undefined ? undefined : Number(row[17]),
+        warrantyDuration: row[18] !== null && row[18] !== undefined ? Number(row[18]) : undefined,
+        warrantyUnit: row[19] ? normalizeWarrantyUnit(row[19]) : undefined,
+        warrantyExpiresAt: row[20] ? String(row[20]) : undefined,
+        warrantyTerms: row[21] ? String(row[21]) : undefined,
+        serialNumber: row[22] ? String(row[22]) : undefined,
+      };
+      const list = itemsByDraft.get(item.saleId) || [];
+      list.push(item);
+      itemsByDraft.set(item.saleId, list);
+    }
+  }
+
+  return draftsRes[0].values.map((row) => {
+    const draftId = Number(row[0]);
+    const createdAt = String(row[2]);
+    return {
+      id: draftId,
+      receiptNumber: String(row[1]),
+      createdAt,
+      invoiceDate: row[17] ? String(row[17]) : createdAt.slice(0, 10),
+      cashierName: String(row[3]),
+      employeeName: row[19] ? String(row[19]) : undefined,
+      customerName: String(row[4]),
+      customerId: row[16] === null || row[16] === undefined ? undefined : Number(row[16]),
+      subtotal: Number(row[5]),
+      discountType: row[6] === 'percent' ? 'percent' : 'fixed',
+      discountValue: Number(row[7]),
+      discountAmount: Number(row[8]),
+      taxRate: Number(row[9]),
+      taxType: row[15] === 'exclusive' ? 'exclusive' : row[15] === 'inclusive' ? 'inclusive' : undefined,
+      taxAmount: Number(row[10]),
+      total: Number(row[11]),
+      paymentMethod: String(row[12]) as PaymentMethod,
+      amountTendered: Number(row[13]),
+      changeDue: Number(row[14]),
+      status: 'DRAFT',
+      appScreenMode:
+        row[18] === 'rpos' || row[18] === 'erp' || row[18] === 'flyerp'
+          ? row[18]
+          : 'erp',
+      items: itemsByDraft.get(draftId) || [],
+    };
+  });
+}
+
+export async function createSalesDraft(input: CreateSaleInput): Promise<{
   sale: Sale;
   queuedOfflinePrint: boolean;
 }> {
   const database = await getDb();
   const settings = await getSettings();
-  const saleStatus: 'COMPLETED' | 'DRAFT' = input.status === 'DRAFT' ? 'DRAFT' : 'COMPLETED';
+  const appScreenMode = input.appScreenMode || 'erp';
+  const saleTaxType = input.taxType ?? settings.taxType;
+  if (!input.items || input.items.length === 0) {
+    throw new Error('Draft cannot be empty.');
+  }
+
+  const resolvedItems: Array<{
+    product: Product;
+    quantity: number;
+    unitPrice: number;
+    lineTotal: number;
+    unitId: string;
+    unitName: string;
+    unitsPerBase: number;
+    taxRate: number;
+    description: string;
+    serialNumber: string;
+    warrantyDuration: number | undefined;
+    warrantyUnit: WarrantyUnit | undefined;
+    warrantyTerms: string;
+  }> = [];
+
+  for (const item of input.items) {
+    const prodRes = database.exec(
+      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
+       FROM products WHERE id = ?`,
+      [item.productId]
+    );
+    if (!prodRes[0]?.values[0]) throw new Error(`Product #${item.productId} no longer exists.`);
+    const product = mapProductRow(prodRes[0].values[0]);
+    const quantity = Number(item.quantity);
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      throw new Error(`Invalid quantity for ${product.name}.`);
+    }
+    const selectedUnit = item.unitId
+      ? product.multiUnits?.find((entry) => entry.id === item.unitId)
+      : undefined;
+    const unitsPerBase = selectedUnit ? selectedUnit.unitsPerBase : 1;
+    const unitPrice = item.unitPrice !== undefined ? Number(item.unitPrice) : product.retailPrice;
+    const lineTotal = Number((unitPrice * quantity).toFixed(2));
+    resolvedItems.push({
+      product,
+      quantity,
+      unitPrice,
+      lineTotal,
+      unitId: selectedUnit ? selectedUnit.id : '',
+      unitName: selectedUnit ? selectedUnit.name : (product.unit || ''),
+      unitsPerBase,
+      taxRate: product.taxRate ?? getDefaultInventoryTaxRate(database),
+      description: item.description ?? '',
+      serialNumber: typeof item.serialNumber === 'string' ? item.serialNumber.trim() : '',
+      warrantyDuration: product.warrantyEnabled ? product.warrantyDuration : undefined,
+      warrantyUnit: product.warrantyEnabled ? product.warrantyUnit : undefined,
+      warrantyTerms: product.warrantyEnabled ? (product.warrantyTerms || '') : '',
+    });
+  }
+
+  const grossTotal = Number(resolvedItems.reduce((s, i) => s + i.lineTotal, 0).toFixed(2));
+  const discountValue = Number(input.discountValue || 0);
+  const discountAmount = discountValue > 0
+    ? input.discountType === 'percent'
+      ? Number(((grossTotal * Math.min(100, discountValue)) / 100).toFixed(2))
+      : Number(Math.min(grossTotal, discountValue).toFixed(2))
+    : 0;
+  const taxBreakdown = calculateSalesTax(
+    resolvedItems.map((i) => ({ amount: i.lineTotal, taxRate: i.taxRate })),
+    discountAmount,
+    saleTaxType
+  );
+  const { subtotal, taxAmount } = taxBreakdown;
+  const totalTaxRates = [...new Set(resolvedItems.map((i) => i.taxRate))];
+  const saleTaxRate = totalTaxRates.length === 1 ? totalTaxRates[0] : 0;
+  const total = settings.roundTotalToFiveCents
+    ? Number((Math.round(taxBreakdown.total * 20) / 20).toFixed(2))
+    : taxBreakdown.total;
+
+  const now = new Date().toISOString();
+  const invoiceDate = input.invoiceDate || now.slice(0, 10);
+  const customerName = (input.customerName || '').trim() || settings.defaultCustomer;
+  const customerId = input.customerId ?? null;
+  const draftNumber = await createDraftNumber();
+  const amountTendered = input.paymentMethod.toUpperCase() === 'CREDIT'
+    ? 0
+    : Number(input.amountTendered ?? total);
+  const changeDue = input.paymentMethod === 'Cash'
+    ? Number(Math.max(0, amountTendered - total).toFixed(2))
+    : 0;
+
+  database.run(
+    `INSERT INTO sales_drafts (
+       draft_number, created_at, cashier_name, customer_name, customer_id, invoice_date,
+       subtotal, discount_type, discount_value, discount_amount, tax_rate, tax_type,
+       tax_amount, total, payment_method, amount_tendered, change_due, app_screen_mode, employee_name
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      draftNumber,
+      now,
+      settings.cashierName,
+      customerName,
+      customerId,
+      invoiceDate,
+      subtotal,
+      input.discountType,
+      discountValue,
+      discountAmount,
+      saleTaxRate,
+      saleTaxType,
+      taxAmount,
+      total,
+      input.paymentMethod || 'Cash',
+      amountTendered,
+      changeDue,
+      appScreenMode,
+      (input.employeeName || '').trim(),
+    ]
+  );
+  const draftId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  for (const [idx, item] of resolvedItems.entries()) {
+    const taxLine = taxBreakdown.lines[idx];
+    database.run(
+      `INSERT INTO sales_draft_items (
+         draft_id, product_id, sku, product_name, name_ar, description, quantity, unit_price, line_total,
+         unit_id, unit_name, units_per_base, tax_rate, tax_amount, discount_amount, unit_cost,
+         warranty_duration, warranty_unit, warranty_expires_at, warranty_terms, serial_number
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        draftId,
+        item.product.id,
+        item.product.sku,
+        item.product.name,
+        item.product.nameAr || '',
+        item.description,
+        item.quantity,
+        item.unitPrice,
+        item.lineTotal,
+        item.unitId,
+        item.unitName,
+        item.unitsPerBase,
+        item.taxRate,
+        taxLine.taxAmount,
+        taxLine.discountAmount,
+        item.product.costPrice,
+        item.warrantyDuration ?? null,
+        item.warrantyUnit ?? '',
+        '',
+        item.warrantyTerms,
+        item.serialNumber,
+      ]
+    );
+  }
+  saveDatabase();
+  const created = (await listSalesDrafts()).find((d) => d.id === draftId);
+  if (!created) throw new Error('Draft was saved but could not be loaded.');
+  return { sale: created, queuedOfflinePrint: false };
+}
+
+export async function updateSalesDraft(
+  draftId: number,
+  input: CreateSaleInput
+): Promise<{ sale: Sale; queuedOfflinePrint: boolean } | null> {
+  const database = await getDb();
+  const drafts = await listSalesDrafts();
+  const target = drafts.find((d) => d.id === draftId);
+  if (!target) return null;
+
+  if (input.status !== 'DRAFT') {
+    // Promote draft into a permanent Sales Invoice in `sales` (never reusing the draft number)
+    const result = await createSale({
+      ...input,
+      status: 'COMPLETED',
+      invoiceNumber: undefined,
+    });
+    database.run('DELETE FROM sales_draft_items WHERE draft_id = ?', [draftId]);
+    database.run('DELETE FROM sales_drafts WHERE id = ?', [draftId]);
+    rollbackLastVoucherNumberIfMatched(
+      database,
+      'salesDraft',
+      target.receiptNumber,
+      new Date(target.createdAt).getFullYear()
+    );
+    saveDatabase();
+    return result;
+  }
+
+  // Updating draft in place: replace with updated draft values while keeping draftNumber
+  const updated = await createSalesDraft({
+    ...input,
+    status: 'DRAFT',
+  });
+  database.run('DELETE FROM sales_draft_items WHERE draft_id = ?', [draftId]);
+  database.run('DELETE FROM sales_drafts WHERE id = ?', [draftId]);
+  database.run('UPDATE sales_drafts SET draft_number = ? WHERE id = ?', [
+    target.receiptNumber,
+    updated.sale.id,
+  ]);
+  rollbackLastVoucherNumberIfMatched(
+    database,
+    'salesDraft',
+    updated.sale.receiptNumber,
+    new Date(updated.sale.createdAt).getFullYear()
+  );
+  saveDatabase();
+  const reloaded = (await listSalesDrafts()).find((d) => d.id === updated.sale.id);
+  return reloaded ? { sale: reloaded, queuedOfflinePrint: false } : updated;
+}
+
+export async function deleteSalesDraft(draftId: number): Promise<boolean> {
+  const database = await getDb();
+  const drafts = await listSalesDrafts();
+  const target = drafts.find((d) => d.id === draftId);
+  if (!target) return false;
+  database.run('DELETE FROM sales_draft_items WHERE draft_id = ?', [draftId]);
+  database.run('DELETE FROM sales_drafts WHERE id = ?', [draftId]);
+  rollbackLastVoucherNumberIfMatched(
+    database,
+    'salesDraft',
+    target.receiptNumber,
+    new Date(target.createdAt).getFullYear()
+  );
+  saveDatabase();
+  return true;
+}
+
+export async function createSale(input: CreateSaleInput): Promise<{
+  sale: Sale;
+  queuedOfflinePrint: boolean;
+}> {
+  if (input.status === 'DRAFT') {
+    return createSalesDraft(input);
+  }
+  const database = await getDb();
+  const settings = await getSettings();
+  const saleStatus = 'COMPLETED' as const;
   const appScreenMode = input.appScreenMode || 'pos';
-  const tracksInventory = appScreenMode !== 'flyerp' && saleStatus === 'COMPLETED';
+  const tracksInventory = appScreenMode !== 'flyerp';
   if (input.taxType !== undefined && input.taxType !== 'inclusive' && input.taxType !== 'exclusive') {
     throw new Error('Invoice tax type must be inclusive or exclusive.');
   }
@@ -2730,7 +3423,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
       throw new Error('Product description must be text.');
     }
     const prodRes = database.exec(
-      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
+      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
        FROM products WHERE id = ?`,
       [reqItem.productId]
     );
@@ -2766,8 +3459,8 @@ export async function createSale(input: CreateSaleInput): Promise<{
     const productForSale: Product = flavor
       ? {
           ...product,
-          name: `${product.name} (${flavor})`,
-          nameAr: product.nameAr ? `${product.nameAr} (${flavor})` : '',
+          name: `${product.name} ${flavor}`,
+          nameAr: product.nameAr ? `${product.nameAr} ${flavor}` : '',
         }
       : product;
     const warrantyDuration =
@@ -2982,7 +3675,9 @@ export async function createSale(input: CreateSaleInput): Promise<{
     }
   }
 
-  if (!receiptNumber) receiptNumber = await createInvoiceNumber();
+  if (!receiptNumber) {
+    receiptNumber = await createInvoiceNumber();
+  }
   const kotNumber = getKotNumberFromInvoice(receiptNumber);
 
   database.run(
@@ -2990,8 +3685,8 @@ export async function createSale(input: CreateSaleInput): Promise<{
       receipt_number, created_at, cashier_name, customer_name, customer_id, invoice_date,
       subtotal, discount_type, discount_value, discount_amount,
       tax_rate, tax_type, tax_amount, total, payment_method,
-      amount_tendered, change_due, status, app_screen_mode
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      amount_tendered, change_due, status, app_screen_mode, employee_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       receiptNumber,
       now,
@@ -3012,6 +3707,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
       changeDue,
       saleStatus,
       appScreenMode,
+      (input.employeeName || '').trim(),
     ]
   );
 
@@ -3070,6 +3766,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
       unitCost: item.unitCost,
       unitId: item.unitId || undefined,
       unitName: item.unitName,
+      baseUnit: item.product.unit,
       unitsPerBase: item.unitsPerBase,
       taxRate: item.taxRate,
       taxAmount: taxLine.taxAmount,
@@ -3164,7 +3861,7 @@ export async function listSalesReturnVouchers(): Promise<SalesReturnVoucher[]> {
   const database = await getDb();
   const vouchersRes = database.exec(
     `SELECT id, voucher_number, created_at, cashier_name, payment_method,
-            refund_amount, tax_refund_amount
+            refund_amount, tax_refund_amount, employee_name
      FROM sales_return_vouchers ORDER BY id DESC`
   );
   if (!vouchersRes[0]) return [];
@@ -3206,6 +3903,7 @@ export async function listSalesReturnVouchers(): Promise<SalesReturnVoucher[]> {
     voucherNumber: String(row[1]),
     createdAt: String(row[2]),
     cashierName: String(row[3]),
+    employeeName: row[7] ? String(row[7]) : undefined,
     paymentMethod: String(row[4]) as PaymentMethod,
     refundAmount: Number(row[5]),
     taxRefundAmount: Number(row[6]),
@@ -3335,12 +4033,23 @@ export async function createSalesReturnVoucher(
   try {
     database.run(
       `INSERT INTO sales_return_vouchers
-         (voucher_number, created_at, cashier_name, payment_method, refund_amount, tax_refund_amount)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [`${voucherPrefix}${year}-${Date.now()}`, now, input.cashierName.trim(), input.paymentMethod, totalRefund, totalTaxRefund]
+         (voucher_number, created_at, cashier_name, payment_method, refund_amount, tax_refund_amount, employee_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [`${voucherPrefix}${year}-${Date.now()}`, now, input.cashierName.trim(), input.paymentMethod, totalRefund, totalTaxRefund, (input.employeeName || '').trim()]
     );
     const voucherId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
-    voucherNumber = `${voucherPrefix}${year}-${String(voucherId).padStart(6, '0')}`;
+    voucherNumber = allocateNextVoucherNumber(
+      database,
+      'salesReturn',
+      (candidate) => {
+        const existing = database.exec(
+          'SELECT 1 FROM sales_return_vouchers WHERE id <> ? AND voucher_number = ? LIMIT 1',
+          [voucherId, candidate]
+        );
+        return Boolean(existing[0]?.values.length);
+      },
+      year
+    );
     database.run('UPDATE sales_return_vouchers SET voucher_number = ? WHERE id = ?', [
       voucherNumber,
       voucherId,
@@ -3597,8 +4306,11 @@ export async function deleteSalesReturnVoucher(voucherId: number): Promise<boole
   }
 
   const database = await getDb();
-  const voucherRes = database.exec('SELECT id FROM sales_return_vouchers WHERE id = ?', [voucherId]);
-  if (!voucherRes[0]?.values[0]) return false;
+  const voucherRes = database.exec('SELECT id, voucher_number, created_at FROM sales_return_vouchers WHERE id = ?', [voucherId]);
+  const voucherRow = voucherRes[0]?.values[0];
+  if (!voucherRow) return false;
+  const deletedVoucherNumber = String(voucherRow[1] || '');
+  const deletedVoucherYear = voucherRow[2] ? new Date(String(voucherRow[2])).getFullYear() : new Date().getFullYear();
 
   const returnedItems = database.exec(
     `SELECT ri.product_id, SUM(ri.returned_quantity * si.units_per_base)
@@ -3635,6 +4347,7 @@ export async function deleteSalesReturnVoucher(voucherId: number): Promise<boole
     );
     database.run('DELETE FROM sale_returns WHERE voucher_id = ?', [voucherId]);
     database.run('DELETE FROM sales_return_vouchers WHERE id = ?', [voucherId]);
+    rollbackLastVoucherNumberIfMatched(database, 'salesReturn', deletedVoucherNumber, deletedVoucherYear);
     database.run('COMMIT');
   } catch (error) {
     database.run('ROLLBACK');
@@ -3673,7 +4386,7 @@ export async function getCashbookData(): Promise<{
 }> {
   const database = await getDb();
   const entriesRes = database.exec(
-    `SELECT id, entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at
+    `SELECT id, entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at, employee_name
      FROM cashbook_entries ORDER BY entry_date DESC, id DESC`
   );
   const openingRes = database.exec(
@@ -3692,6 +4405,7 @@ export async function getCashbookData(): Promise<{
       reference: String(row[8]),
       createdBy: String(row[9]),
       createdAt: String(row[10]),
+      employeeName: row[11] ? String(row[11]) : undefined,
     })),
     openingBalance: openingRes[0]?.values[0]
       ? {
@@ -3737,10 +4451,26 @@ export async function createCashbookEntry(
   const amount = validateCashbookEntryInput(input);
   const database = await getDb();
   const createdAt = new Date().toISOString();
+  let reference = (input.reference || '').trim();
+  if (!reference) {
+    const voucherType: VoucherNumberType = input.direction === 'IN' ? 'cashbookReceipt' : 'cashbookPayment';
+    reference = allocateNextVoucherNumber(
+      database,
+      voucherType,
+      (candidate) => {
+        const existing = database.exec(
+          'SELECT 1 FROM cashbook_entries WHERE direction = ? AND reference = ? LIMIT 1',
+          [input.direction, candidate]
+        );
+        return Boolean(existing[0]?.values.length);
+      },
+      new Date(createdAt).getFullYear()
+    );
+  }
   database.run(
     `INSERT INTO cashbook_entries
-       (entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at, employee_name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.entryDate,
       input.direction,
@@ -3749,9 +4479,10 @@ export async function createCashbookEntry(
       input.accountName || null,
       input.description.trim(),
       amount,
-      (input.reference || '').trim(),
+      reference,
       input.createdBy.trim(),
       createdAt,
+      (input.employeeName || '').trim(),
     ]
   );
   const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
@@ -3765,7 +4496,7 @@ export async function createCashbookEntry(
     accountName: input.accountName,
     description: input.description.trim(),
     amount,
-    reference: (input.reference || '').trim(),
+    reference,
     createdBy: input.createdBy.trim(),
     createdAt,
   };
@@ -3821,13 +4552,15 @@ export async function deleteCashbookEntry(entryId: number): Promise<boolean> {
   }
   const database = await getDb();
   const existing = database.exec(
-    'SELECT id, created_by, created_at FROM cashbook_entries WHERE id = ?',
+    'SELECT id, created_by, created_at, direction, reference FROM cashbook_entries WHERE id = ?',
     [entryId]
   );
   const row = existing[0]?.values[0];
   if (!row) return false;
   const createdBy = String(row[1] || '');
   const createdAt = String(row[2] || '');
+  const direction = String(row[3] || '');
+  const deletedReference = String(row[4] || '');
 
   // If this cashbook entry came from a Terminal Settlement credit, revert the settlement back to PENDING
   // and remove all linked statement & cashbook entries from that credit batch.
@@ -3883,6 +4616,14 @@ export async function deleteCashbookEntry(entryId: number): Promise<boolean> {
 
   database.run('DELETE FROM bank_statement_entries WHERE matched_cashbook_entry_id = ?', [entryId]);
   database.run('DELETE FROM cashbook_entries WHERE id = ?', [entryId]);
+  if (deletedReference && (direction === 'IN' || direction === 'OUT')) {
+    rollbackLastVoucherNumberIfMatched(
+      database,
+      direction === 'IN' ? 'cashbookReceipt' : 'cashbookPayment',
+      deletedReference,
+      createdAt ? new Date(createdAt).getFullYear() : new Date().getFullYear()
+    );
+  }
   saveDatabase();
   return true;
 }
@@ -6006,10 +6747,204 @@ export async function removeBlockedSystemCredentials(): Promise<number> {
 }
 
 // ----------------- CUSTOMERS -----------------
+type DatabaseHandle = Awaited<ReturnType<typeof getDb>>;
+
+function syncLinkedVendorForCustomer(database: DatabaseHandle, customerId: number): number | null {
+  const res = database.exec(
+    `SELECT id, name, name_ar, phone, email, address, building_no, street_name, district, city, postal_code, country, vat_number, cr_number, is_vendor, linked_vendor_id
+     FROM customers WHERE id = ?`,
+    [customerId]
+  );
+  const row = res[0]?.values[0];
+  if (!row) return null;
+
+  const isVendor = Number(row[14] || 0) === 1;
+  const existingLinkedVendorId = row[15] != null ? Number(row[15]) : null;
+
+  if (isVendor) {
+    let validVendorId: number | null = null;
+    if (existingLinkedVendorId !== null) {
+      const check = database.exec('SELECT id FROM vendors WHERE id = ?', [existingLinkedVendorId]);
+      if (check[0]?.values[0]) {
+        validVendorId = existingLinkedVendorId;
+      }
+    }
+
+    if (validVendorId !== null) {
+      database.run(
+        `UPDATE vendors
+         SET name = ?, name_ar = ?, phone = ?, email = ?, address = ?,
+             building_no = ?, street_name = ?, district = ?, city = ?, postal_code = ?, country = ?,
+             tax_number = ?, cr_number = ?, is_customer = 1, linked_customer_id = ?
+         WHERE id = ?`,
+        [
+          String(row[1]),
+          String(row[2] || ''),
+          String(row[3] || ''),
+          String(row[4] || ''),
+          String(row[5] || ''),
+          String(row[6] || ''),
+          String(row[7] || ''),
+          String(row[8] || ''),
+          String(row[9] || ''),
+          String(row[10] || ''),
+          String(row[11] || 'Saudi Arabia'),
+          String(row[12] || ''),
+          String(row[13] || ''),
+          customerId,
+          validVendorId,
+        ]
+      );
+      return validVendorId;
+    }
+
+    const now = new Date().toISOString();
+    database.run(
+      `INSERT INTO vendors (
+        name, name_ar, contact_person, phone, email, address,
+        building_no, street_name, district, city, postal_code, country,
+        tax_number, cr_number, is_customer, linked_customer_id, created_at
+      ) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [
+        String(row[1]),
+        String(row[2] || ''),
+        String(row[3] || ''),
+        String(row[4] || ''),
+        String(row[5] || ''),
+        String(row[6] || ''),
+        String(row[7] || ''),
+        String(row[8] || ''),
+        String(row[9] || ''),
+        String(row[10] || ''),
+        String(row[11] || 'Saudi Arabia'),
+        String(row[12] || ''),
+        String(row[13] || ''),
+        customerId,
+        now,
+      ]
+    );
+    const idRes = database.exec('SELECT last_insert_rowid()');
+    const newVendorId = Number(idRes[0].values[0][0]);
+    database.run('UPDATE customers SET linked_vendor_id = ? WHERE id = ?', [newVendorId, customerId]);
+    return newVendorId;
+  }
+
+  if (existingLinkedVendorId !== null) {
+    const hasPurchases = database.exec('SELECT 1 FROM purchases WHERE vendor_id = ? LIMIT 1', [existingLinkedVendorId]);
+    if (!hasPurchases[0]?.values[0]) {
+      database.run('DELETE FROM ledger_opening_balances WHERE account_key = ?', [`VENDOR:${existingLinkedVendorId}`]);
+      database.run('DELETE FROM vendors WHERE id = ?', [existingLinkedVendorId]);
+    } else {
+      database.run('UPDATE vendors SET is_customer = 0, linked_customer_id = NULL WHERE id = ?', [existingLinkedVendorId]);
+    }
+    database.run('UPDATE customers SET linked_vendor_id = NULL WHERE id = ?', [customerId]);
+  }
+  return null;
+}
+
+function syncLinkedCustomerForVendor(database: DatabaseHandle, vendorId: number): number | null {
+  const res = database.exec(
+    `SELECT id, name, name_ar, phone, email, address, building_no, street_name, district, city, postal_code, country, tax_number, cr_number, is_customer, linked_customer_id
+     FROM vendors WHERE id = ?`,
+    [vendorId]
+  );
+  const row = res[0]?.values[0];
+  if (!row) return null;
+
+  const isCustomer = Number(row[14] || 0) === 1;
+  const existingLinkedCustomerId = row[15] != null ? Number(row[15]) : null;
+
+  if (isCustomer) {
+    let validCustomerId: number | null = null;
+    if (existingLinkedCustomerId !== null) {
+      const check = database.exec('SELECT id FROM customers WHERE id = ?', [existingLinkedCustomerId]);
+      if (check[0]?.values[0]) {
+        validCustomerId = existingLinkedCustomerId;
+      }
+    }
+
+    if (validCustomerId !== null) {
+      database.run(
+        `UPDATE customers
+         SET name = ?, name_ar = ?, phone = ?, email = ?, address = ?,
+             building_no = ?, street_name = ?, district = ?, city = ?, postal_code = ?, country = ?,
+             vat_number = ?, cr_number = ?, is_vendor = 1, linked_vendor_id = ?
+         WHERE id = ?`,
+        [
+          String(row[1]),
+          String(row[2] || ''),
+          String(row[3] || ''),
+          String(row[4] || ''),
+          String(row[5] || ''),
+          String(row[6] || ''),
+          String(row[7] || ''),
+          String(row[8] || ''),
+          String(row[9] || ''),
+          String(row[10] || ''),
+          String(row[11] || 'Saudi Arabia'),
+          String(row[12] || ''),
+          String(row[13] || ''),
+          vendorId,
+          validCustomerId,
+        ]
+      );
+      return validCustomerId;
+    }
+
+    const now = new Date().toISOString();
+    database.run(
+      `INSERT INTO customers (
+        name, name_ar, phone, email, address,
+        building_no, street_name, district, city, postal_code, country,
+        vat_number, cr_number, credit_limit, credit_days, is_vendor, linked_vendor_id, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1, ?, '', ?)`,
+      [
+        String(row[1]),
+        String(row[2] || ''),
+        String(row[3] || ''),
+        String(row[4] || ''),
+        String(row[5] || ''),
+        String(row[6] || ''),
+        String(row[7] || ''),
+        String(row[8] || ''),
+        String(row[9] || ''),
+        String(row[10] || ''),
+        String(row[11] || 'Saudi Arabia'),
+        String(row[12] || ''),
+        String(row[13] || ''),
+        vendorId,
+        now,
+      ]
+    );
+    const idRes = database.exec('SELECT last_insert_rowid()');
+    const newCustomerId = Number(idRes[0].values[0][0]);
+    database.run('UPDATE vendors SET linked_customer_id = ? WHERE id = ?', [newCustomerId, vendorId]);
+    return newCustomerId;
+  }
+
+  if (existingLinkedCustomerId !== null) {
+    const hasSales = database.exec(
+      `SELECT 1 FROM sales WHERE customer_id = ?
+       UNION ALL SELECT 1 FROM sales_drafts WHERE customer_id = ?
+       UNION ALL SELECT 1 FROM sales_orders WHERE customer_id = ?
+       LIMIT 1`,
+      [existingLinkedCustomerId, existingLinkedCustomerId, existingLinkedCustomerId]
+    );
+    if (!hasSales[0]?.values[0]) {
+      database.run('DELETE FROM ledger_opening_balances WHERE account_key = ?', [`CUSTOMER:${existingLinkedCustomerId}`]);
+      database.run('DELETE FROM customers WHERE id = ?', [existingLinkedCustomerId]);
+    } else {
+      database.run('UPDATE customers SET is_vendor = 0, linked_vendor_id = NULL WHERE id = ?', [existingLinkedCustomerId]);
+    }
+    database.run('UPDATE vendors SET linked_customer_id = NULL WHERE id = ?', [vendorId]);
+  }
+  return null;
+}
+
 export async function listCustomers(search?: string): Promise<Customer[]> {
   const database = await getDb();
   const res = database.exec(
-    `SELECT id, name, name_ar, phone, email, address, building_no, street_name, district, city, postal_code, country, vat_number, cr_number, notes, created_at FROM customers ORDER BY name ASC`
+    `SELECT id, name, name_ar, phone, email, address, building_no, street_name, district, city, postal_code, country, vat_number, cr_number, notes, created_at, credit_limit, credit_days, is_vendor, linked_vendor_id FROM customers ORDER BY name ASC`
   );
   if (!res[0]) return [];
 
@@ -6047,6 +6982,10 @@ export async function listCustomers(search?: string): Promise<Customer[]> {
       crNumber: String(r[13] || ''),
       notes: String(r[14] || ''),
       createdAt: String(r[15]),
+      creditLimit: Number(r[16] || 0),
+      creditDays: Number(r[17] || 0),
+      isVendor: Number(r[18] || 0) === 1,
+      linkedVendorId: r[19] != null ? Number(r[19]) : null,
       totalSpent: Number(spentInfo.total.toFixed(2)),
       ordersCount: spentInfo.count,
     };
@@ -6082,16 +7021,22 @@ export async function createCustomer(input: {
   country?: string;
   vatNumber?: string;
   crNumber?: string;
+  creditLimit?: number;
+  creditDays?: number;
+  isVendor?: boolean;
   notes?: string;
 }): Promise<Customer> {
   const database = await getDb();
   const now = new Date().toISOString();
+  const creditLimit = Math.max(0, Number(input.creditLimit) || 0);
+  const creditDays = Math.max(0, Math.floor(Number(input.creditDays) || 0));
+  const isVendor = Boolean(input.isVendor);
   database.run(
     `INSERT INTO customers (
       name, name_ar, phone, email, address,
       building_no, street_name, district, city, postal_code, country,
-      vat_number, cr_number, notes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      vat_number, cr_number, credit_limit, credit_days, is_vendor, notes, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.name.trim(),
       (input.nameAr || '').trim(),
@@ -6106,12 +7051,16 @@ export async function createCustomer(input: {
       (input.country || 'Saudi Arabia').trim(),
       (input.vatNumber || '').trim(),
       (input.crNumber || '').trim(),
+      creditLimit,
+      creditDays,
+      isVendor ? 1 : 0,
       (input.notes || '').trim(),
       now,
     ]
   );
   const idRes = database.exec('SELECT last_insert_rowid()');
   const id = Number(idRes[0].values[0][0]);
+  const linkedVendorId = syncLinkedVendorForCustomer(database, id);
   saveDatabase();
   return {
     id,
@@ -6128,6 +7077,10 @@ export async function createCustomer(input: {
     country: (input.country || 'Saudi Arabia').trim(),
     vatNumber: (input.vatNumber || '').trim(),
     crNumber: (input.crNumber || '').trim(),
+    creditLimit,
+    creditDays,
+    isVendor,
+    linkedVendorId,
     notes: (input.notes || '').trim(),
     createdAt: now,
     totalSpent: 0,
@@ -6151,12 +7104,15 @@ export async function updateCustomer(
     country?: string;
     vatNumber?: string;
     crNumber?: string;
+    creditLimit?: number;
+    creditDays?: number;
+    isVendor?: boolean;
     notes?: string;
   }
 ): Promise<Customer | null> {
   const database = await getDb();
   const existingRes = database.exec(
-    `SELECT id, name, name_ar, phone, email, address, building_no, street_name, district, city, postal_code, country, vat_number, cr_number, notes, created_at FROM customers WHERE id = ?`,
+    `SELECT id, name, name_ar, phone, email, address, building_no, street_name, district, city, postal_code, country, vat_number, cr_number, notes, created_at, credit_limit, credit_days, is_vendor FROM customers WHERE id = ?`,
     [id]
   );
   if (!existingRes[0]?.values[0]) return null;
@@ -6166,7 +7122,7 @@ export async function updateCustomer(
     `UPDATE customers
      SET name = ?, name_ar = ?, phone = ?, email = ?, address = ?,
          building_no = ?, street_name = ?, district = ?, city = ?, postal_code = ?, country = ?,
-         vat_number = ?, cr_number = ?, notes = ?
+         vat_number = ?, cr_number = ?, credit_limit = ?, credit_days = ?, is_vendor = ?, notes = ?
      WHERE id = ?`,
     [
       input.name !== undefined ? input.name.trim() : String(current[1]),
@@ -6182,10 +7138,14 @@ export async function updateCustomer(
       input.country !== undefined ? input.country.trim() : String(current[11] || 'Saudi Arabia'),
       input.vatNumber !== undefined ? input.vatNumber.trim() : String(current[12] || ''),
       input.crNumber !== undefined ? input.crNumber.trim() : String(current[13] || ''),
+      input.creditLimit !== undefined ? Math.max(0, Number(input.creditLimit) || 0) : Number(current[16] || 0),
+      input.creditDays !== undefined ? Math.max(0, Math.floor(Number(input.creditDays) || 0)) : Number(current[17] || 0),
+      input.isVendor !== undefined ? (input.isVendor ? 1 : 0) : Number(current[18] || 0),
       input.notes !== undefined ? input.notes.trim() : String(current[14] || ''),
       id,
     ]
   );
+  syncLinkedVendorForCustomer(database, id);
   saveDatabase();
   const all = await listCustomers();
   return all.find((c) => c.id === id) || null;
@@ -6193,6 +7153,7 @@ export async function updateCustomer(
 
 export async function deleteCustomer(id: number): Promise<boolean> {
   const database = await getDb();
+  database.run('UPDATE vendors SET linked_customer_id = NULL WHERE linked_customer_id = ?', [id]);
   database.run('DELETE FROM ledger_opening_balances WHERE account_key = ?', [`CUSTOMER:${id}`]);
   database.run('DELETE FROM customers WHERE id = ?', [id]);
   saveDatabase();
@@ -6203,7 +7164,7 @@ export async function deleteCustomer(id: number): Promise<boolean> {
 export async function listVendors(search?: string): Promise<Vendor[]> {
   const database = await getDb();
   const res = database.exec(
-    `SELECT id, name, name_ar, contact_person, phone, email, address, building_no, street_name, district, city, postal_code, country, tax_number, cr_number, created_at FROM vendors ORDER BY name ASC`
+    `SELECT id, name, name_ar, contact_person, phone, email, address, building_no, street_name, district, city, postal_code, country, tax_number, cr_number, created_at, is_customer, linked_customer_id FROM vendors ORDER BY name ASC`
   );
   if (!res[0]) return [];
 
@@ -6247,6 +7208,8 @@ export async function listVendors(search?: string): Promise<Vendor[]> {
       taxNumber: String(r[13] || ''),
       crNumber: String(r[14] || ''),
       createdAt: String(r[15]),
+      isCustomer: Number(r[16] || 0) === 1,
+      linkedCustomerId: r[17] != null ? Number(r[17]) : null,
       totalPurchased: Number(purchInfo.total.toFixed(2)),
       purchasesCount: purchInfo.count,
     };
@@ -6284,15 +7247,17 @@ export async function createVendor(input: {
   country?: string;
   taxNumber?: string;
   crNumber?: string;
+  isCustomer?: boolean;
 }): Promise<Vendor> {
   const database = await getDb();
   const now = new Date().toISOString();
+  const isCustomer = Boolean(input.isCustomer);
   database.run(
     `INSERT INTO vendors (
       name, name_ar, contact_person, phone, email, address,
       building_no, street_name, district, city, postal_code, country,
-      tax_number, cr_number, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      tax_number, cr_number, is_customer, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.name.trim(),
       (input.nameAr || '').trim(),
@@ -6308,11 +7273,13 @@ export async function createVendor(input: {
       (input.country || 'Saudi Arabia').trim(),
       (input.taxNumber || '').trim(),
       (input.crNumber || '').trim(),
+      isCustomer ? 1 : 0,
       now,
     ]
   );
   const idRes = database.exec('SELECT last_insert_rowid()');
   const id = Number(idRes[0].values[0][0]);
+  const linkedCustomerId = syncLinkedCustomerForVendor(database, id);
   saveDatabase();
   return {
     id,
@@ -6330,6 +7297,8 @@ export async function createVendor(input: {
     country: (input.country || 'Saudi Arabia').trim(),
     taxNumber: (input.taxNumber || '').trim(),
     crNumber: (input.crNumber || '').trim(),
+    isCustomer,
+    linkedCustomerId,
     createdAt: now,
     totalPurchased: 0,
     purchasesCount: 0,
@@ -6353,11 +7322,12 @@ export async function updateVendor(
     country?: string;
     taxNumber?: string;
     crNumber?: string;
+    isCustomer?: boolean;
   }
 ): Promise<Vendor | null> {
   const database = await getDb();
   const existingRes = database.exec(
-    `SELECT id, name, name_ar, contact_person, phone, email, address, building_no, street_name, district, city, postal_code, country, tax_number, cr_number, created_at FROM vendors WHERE id = ?`,
+    `SELECT id, name, name_ar, contact_person, phone, email, address, building_no, street_name, district, city, postal_code, country, tax_number, cr_number, created_at, is_customer FROM vendors WHERE id = ?`,
     [id]
   );
   if (!existingRes[0]?.values[0]) return null;
@@ -6367,7 +7337,7 @@ export async function updateVendor(
     `UPDATE vendors
      SET name = ?, name_ar = ?, contact_person = ?, phone = ?, email = ?, address = ?,
          building_no = ?, street_name = ?, district = ?, city = ?, postal_code = ?, country = ?,
-         tax_number = ?, cr_number = ?
+         tax_number = ?, cr_number = ?, is_customer = ?
      WHERE id = ?`,
     [
       input.name !== undefined ? input.name.trim() : String(current[1]),
@@ -6384,9 +7354,11 @@ export async function updateVendor(
       input.country !== undefined ? input.country.trim() : String(current[12] || 'Saudi Arabia'),
       input.taxNumber !== undefined ? input.taxNumber.trim() : String(current[13] || ''),
       input.crNumber !== undefined ? input.crNumber.trim() : String(current[14] || ''),
+      input.isCustomer !== undefined ? (input.isCustomer ? 1 : 0) : Number(current[16] || 0),
       id,
     ]
   );
+  syncLinkedCustomerForVendor(database, id);
   saveDatabase();
   const all = await listVendors();
   return all.find((v) => v.id === id) || null;
@@ -6394,6 +7366,7 @@ export async function updateVendor(
 
 export async function deleteVendor(id: number): Promise<boolean> {
   const database = await getDb();
+  database.run('UPDATE customers SET linked_vendor_id = NULL WHERE linked_vendor_id = ?', [id]);
   database.run('DELETE FROM ledger_opening_balances WHERE account_key = ?', [`VENDOR:${id}`]);
   database.run('DELETE FROM vendors WHERE id = ?', [id]);
   saveDatabase();
@@ -6404,7 +7377,7 @@ export async function deleteVendor(id: number): Promise<boolean> {
 export async function listPurchases(): Promise<PurchaseEntry[]> {
   const database = await getDb();
   const res = database.exec(
-    `SELECT id, invoice_number, vendor_id, vendor_name, created_at, received_date, subtotal, tax_amount, shipping_cost, total, payment_status, notes, paid_amount
+    `SELECT id, invoice_number, vendor_id, vendor_name, created_at, received_date, subtotal, tax_amount, shipping_cost, total, payment_status, notes, paid_amount, employee_name
      FROM purchases ORDER BY id DESC`
   );
   if (!res[0]) return [];
@@ -6448,6 +7421,7 @@ export async function listPurchases(): Promise<PurchaseEntry[]> {
       paymentStatus: String(row[10]) as 'PAID' | 'PENDING' | 'PARTIAL',
       notes: String(row[11] || ''),
       paidAmount: Number(row[12] ?? (String(row[10]) === 'PAID' ? row[9] : 0)),
+      employeeName: row[13] ? String(row[13]) : undefined,
       items: itemsByPurchase.get(id) || [],
     };
   });
@@ -6462,6 +7436,7 @@ export interface CreatePurchaseInput {
   paymentStatus?: 'PAID' | 'PENDING' | 'PARTIAL';
   paidAmount?: number;
   notes?: string;
+  employeeName?: string;
   updateCostPrices?: boolean;
   items: Array<{
     productId: number;
@@ -6554,14 +7529,29 @@ export async function createPurchaseEntry(
     : getPurchasePaymentStatus(paidAmount, total, input.paymentStatus);
   const now = new Date().toISOString();
   const receivedDate = input.receivedDate || now.slice(0, 10);
+  let resolvedInvoiceNumber = (input.invoiceNumber || '').trim();
+  if (!resolvedInvoiceNumber) {
+    resolvedInvoiceNumber = allocateNextVoucherNumber(
+      database,
+      'purchase',
+      (candidate) => {
+        const existing = database.exec(
+          'SELECT 1 FROM purchases WHERE invoice_number = ? LIMIT 1',
+          [candidate]
+        );
+        return Boolean(existing[0]?.values.length);
+      },
+      new Date(now).getFullYear()
+    );
+  }
 
   database.run(
     `INSERT INTO purchases (
       invoice_number, vendor_id, vendor_name, created_at, received_date,
-      subtotal, tax_amount, shipping_cost, total, payment_status, notes, paid_amount
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      subtotal, tax_amount, shipping_cost, total, payment_status, notes, paid_amount, employee_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      input.invoiceNumber.trim(),
+      resolvedInvoiceNumber,
       input.vendorId,
       vendorName,
       now,
@@ -6573,6 +7563,7 @@ export async function createPurchaseEntry(
       paymentStatus,
       (input.notes || '').trim(),
       paidAmount,
+      (input.employeeName || '').trim(),
     ]
   );
 
@@ -6616,7 +7607,7 @@ export async function createPurchaseEntry(
 
   return {
     id: purchaseId,
-    invoiceNumber: input.invoiceNumber.trim(),
+    invoiceNumber: resolvedInvoiceNumber,
     vendorId: input.vendorId,
     vendorName,
     createdAt: now,
@@ -6636,7 +7627,7 @@ export async function listPurchaseReturnVouchers(): Promise<PurchaseReturnVouche
   const database = await getDb();
   const vouchersRes = database.exec(
     `SELECT id, voucher_number, purchase_id, invoice_number, vendor_id, vendor_name,
-            created_at, subtotal, tax_amount, total, notes
+            created_at, subtotal, tax_amount, total, notes, employee_name
      FROM purchase_return_vouchers ORDER BY id DESC`
   );
   if (!vouchersRes[0]) return [];
@@ -6678,6 +7669,7 @@ export async function listPurchaseReturnVouchers(): Promise<PurchaseReturnVouche
       taxAmount: Number(row[8]),
       total: Number(row[9]),
       notes: String(row[10] || ''),
+      employeeName: row[11] ? String(row[11]) : undefined,
       items: itemsByVoucher.get(id) || [],
     };
   });
@@ -6809,8 +7801,8 @@ export async function createPurchaseReturnVoucher(
     database.run(
       `INSERT INTO purchase_return_vouchers (
         voucher_number, purchase_id, invoice_number, vendor_id, vendor_name,
-        created_at, subtotal, tax_amount, total, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_at, subtotal, tax_amount, total, notes, employee_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         voucherNumberSeed,
         purchaseId,
@@ -6822,10 +7814,22 @@ export async function createPurchaseReturnVoucher(
         taxAmount,
         total,
         (input.notes || '').trim(),
+        (input.employeeName || '').trim(),
       ]
     );
     voucherId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
-    const voucherNumber = `PR-${year}-${String(voucherId).padStart(6, '0')}`;
+    const voucherNumber = allocateNextVoucherNumber(
+      database,
+      'purchaseReturn',
+      (candidate) => {
+        const existing = database.exec(
+          'SELECT 1 FROM purchase_return_vouchers WHERE id <> ? AND voucher_number = ? LIMIT 1',
+          [voucherId, candidate]
+        );
+        return Boolean(existing[0]?.values.length);
+      },
+      Number(year)
+    );
     database.run('UPDATE purchase_return_vouchers SET voucher_number = ? WHERE id = ?', [
       voucherNumber,
       voucherId,
@@ -6871,10 +7875,13 @@ export async function deletePurchaseReturnVoucher(voucherId: number): Promise<bo
   }
   const database = await getDb();
   const voucherRes = database.exec(
-    'SELECT id FROM purchase_return_vouchers WHERE id = ?',
+    'SELECT id, voucher_number, created_at FROM purchase_return_vouchers WHERE id = ?',
     [voucherId]
   );
-  if (!voucherRes[0]?.values[0]) return false;
+  const voucherRow = voucherRes[0]?.values[0];
+  if (!voucherRow) return false;
+  const deletedVoucherNumber = String(voucherRow[1] || '');
+  const deletedVoucherYear = voucherRow[2] ? new Date(String(voucherRow[2])).getFullYear() : new Date().getFullYear();
   const now = new Date().toISOString();
 
   database.run('BEGIN IMMEDIATE');
@@ -6897,6 +7904,7 @@ export async function deletePurchaseReturnVoucher(voucherId: number): Promise<bo
     }
     database.run('DELETE FROM purchase_return_items WHERE voucher_id = ?', [voucherId]);
     database.run('DELETE FROM purchase_return_vouchers WHERE id = ?', [voucherId]);
+    rollbackLastVoucherNumberIfMatched(database, 'purchaseReturn', deletedVoucherNumber, deletedVoucherYear);
     database.run('COMMIT');
   } catch (error) {
     database.run('ROLLBACK');
@@ -6968,6 +7976,22 @@ export async function deleteSale(saleId: number): Promise<boolean> {
     database.run('DELETE FROM sale_items WHERE sale_id = ?', [saleId]);
     database.run('DELETE FROM print_queue WHERE sale_id = ?', [saleId]);
     database.run('DELETE FROM sales WHERE id = ?', [saleId]);
+    if (target.status === 'DRAFT') {
+      rollbackLastVoucherNumberIfMatched(
+        database,
+        'salesDraft',
+        target.receiptNumber,
+        new Date(target.createdAt).getFullYear()
+      );
+    } else {
+      database.run('DELETE FROM issued_invoice_numbers WHERE invoice_number = ?', [target.receiptNumber]);
+      rollbackLastVoucherNumberIfMatched(
+        database,
+        'salesInvoice',
+        target.receiptNumber,
+        new Date(target.createdAt).getFullYear()
+      );
+    }
     database.run('COMMIT');
   } catch (error) {
     database.run('ROLLBACK');
@@ -6984,6 +8008,7 @@ export async function updateSale(
     customerName?: string;
     customerId?: number | null;
     cashierName?: string;
+    employeeName?: string;
     paymentMethod?: PaymentMethod;
     status?: 'COMPLETED' | 'VOIDED';
   }
@@ -7171,7 +8196,7 @@ export async function updateSaleInvoice(
     }
 
     const productResult = database.exec(
-      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving
+      `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
        FROM products WHERE id = ?`,
       [item.productId]
     );
@@ -7354,13 +8379,19 @@ export async function updateSaleInvoice(
       );
     }
 
+    const nextReceiptNumber =
+      target.status === 'DRAFT' && nextStatus === 'COMPLETED'
+        ? await createInvoiceNumber()
+        : target.receiptNumber;
+
     database.run(
       `UPDATE sales
-       SET cashier_name = ?, customer_name = ?, customer_id = ?, invoice_date = ?, subtotal = ?, discount_type = ?, discount_value = ?,
+       SET receipt_number = ?, cashier_name = ?, customer_name = ?, customer_id = ?, invoice_date = ?, subtotal = ?, discount_type = ?, discount_value = ?,
            discount_amount = ?, tax_rate = ?, tax_type = ?, tax_amount = ?, total = ?, payment_method = ?,
-           amount_tendered = ?, change_due = ?, status = ?, app_screen_mode = ?
+           amount_tendered = ?, change_due = ?, status = ?, app_screen_mode = ?, employee_name = ?
        WHERE id = ?`,
       [
+        nextReceiptNumber,
         target.cashierName,
         customerName,
         customerId,
@@ -7378,6 +8409,7 @@ export async function updateSaleInvoice(
         changeDue,
         nextStatus,
         appScreenMode,
+        input.employeeName !== undefined ? input.employeeName.trim() : (target.employeeName || ''),
         saleId,
       ]
     );
@@ -7438,6 +8470,12 @@ export async function deletePurchase(purchaseId: number): Promise<boolean> {
 
   database.run('DELETE FROM purchase_items WHERE purchase_id = ?', [purchaseId]);
   database.run('DELETE FROM purchases WHERE id = ?', [purchaseId]);
+  rollbackLastVoucherNumberIfMatched(
+    database,
+    'purchase',
+    target.invoiceNumber,
+    new Date(target.createdAt).getFullYear()
+  );
 
   saveDatabase();
   return true;
@@ -7654,6 +8692,44 @@ export async function resetDatabase(): Promise<boolean> {
   const database = await getDb();
   const demoAccess = storedDemoAccess(database);
   const systemCode = getSystemCode(database);
+  const preservedRegistrationKeys = [
+    'registeredSystem',
+    'registrationDetails',
+    'appVersion',
+    'disabledAppComponents',
+    'versionComponentPolicies',
+    'systemCodeBlocked',
+    'demoUsername',
+  ];
+  const preservedRegistrationSettings: Array<[string, string]> = [];
+  const regRes = database.exec(
+    `SELECT key, value FROM settings WHERE key IN (${preservedRegistrationKeys.map(() => '?').join(', ')})`,
+    preservedRegistrationKeys
+  );
+  if (regRes[0]?.values) {
+    for (const row of regRes[0].values) {
+      if (row[0] !== undefined && row[1] !== undefined) {
+        preservedRegistrationSettings.push([String(row[0]), String(row[1])]);
+      }
+    }
+  }
+  const preservedUsers: Array<[string, string, string, string, string]> = [];
+  const usersRes = database.exec(
+    'SELECT username, password, role, display_name, permissions FROM users'
+  );
+  if (usersRes[0]?.values) {
+    for (const row of usersRes[0].values) {
+      if (row[0] !== undefined && row[1] !== undefined) {
+        preservedUsers.push([
+          String(row[0]),
+          String(row[1]),
+          String(row[2] ?? 'cashier'),
+          String(row[3] ?? row[0]),
+          String(row[4] ?? ''),
+        ]);
+      }
+    }
+  }
 
   database.run('PRAGMA foreign_keys = OFF');
   let transactionStarted = false;
@@ -7683,6 +8759,16 @@ export async function resetDatabase(): Promise<boolean> {
     seedInitialData(database);
     seedInventoryOptions(database);
     restoreDemoAccess(database, demoAccess, systemCode);
+    for (const [key, value] of preservedRegistrationSettings) {
+      database.run('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, value]);
+    }
+    for (const [username, password, role, displayName, permissions] of preservedUsers) {
+      database.run(
+        `INSERT OR REPLACE INTO users (username, password, role, display_name, permissions)
+         VALUES (?, ?, ?, ?, ?)`,
+        [username, password, role, displayName, permissions]
+      );
+    }
     database.run('DELETE FROM sqlite_sequence');
     database.run('COMMIT');
     transactionStarted = false;
@@ -8552,7 +9638,7 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
             si.unit_price, si.line_total, si.name_ar, si.unit_id, si.unit_name,
             si.units_per_base, si.tax_rate, si.tax_amount, si.discount_amount,
             p.tax_rate AS product_tax_rate, si.description,
-            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number
+            si.warranty_duration, si.warranty_unit, si.warranty_expires_at, si.warranty_terms, si.serial_number, p.unit AS base_unit
      FROM sale_items si
      LEFT JOIN products p ON p.id = si.product_id
      WHERE si.sale_id IN (${placeholders})
@@ -8592,6 +9678,7 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
       warrantyExpiresAt: row[19] ? String(row[19]) : undefined,
       warrantyTerms: row[20] ? String(row[20]) : undefined,
       serialNumber: row[21] ? String(row[21]) : undefined,
+      baseUnit: row[22] ? String(row[22]) : undefined,
     };
     const list = itemsBySale.get(item.saleId) || [];
     list.push(item);
@@ -8658,6 +9745,7 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
       receiptNumber: String(row[1]),
       createdAt: String(row[2]),
       cashierName: String(row[3]),
+      employeeName: row[20] ? String(row[20]) : undefined,
       customerName: String(row[4]),
       customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
       invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
@@ -8876,9 +9964,18 @@ export async function createWarrantyClaim(input: {
   const resolvedAt =
     status === 'resolved' || status === 'replaced' || status === 'rejected' ? now : '';
 
-  const maxIdRes = database.exec('SELECT COALESCE(MAX(id), 0) + 1 FROM warranty_claims');
-  const nextSeq = Number(maxIdRes[0]?.values[0]?.[0] || 1);
-  const claimNumber = `WC-${String(nextSeq).padStart(5, '0')}`;
+  const claimNumber = allocateNextVoucherNumber(
+    database,
+    'warrantyClaim',
+    (candidate) => {
+      const existing = database.exec(
+        'SELECT 1 FROM warranty_claims WHERE claim_number = ? LIMIT 1',
+        [candidate]
+      );
+      return Boolean(existing[0]?.values.length);
+    },
+    new Date(now).getFullYear()
+  );
 
   database.run(
     `INSERT INTO warranty_claims (
@@ -8992,9 +10089,13 @@ export async function updateWarrantyClaim(
 
 export async function deleteWarrantyClaim(id: number): Promise<boolean> {
   const database = await getDb();
-  const existing = database.exec('SELECT 1 FROM warranty_claims WHERE id = ?', [id]);
-  if (!existing[0]?.values[0]) return false;
+  const existing = database.exec('SELECT claim_number, created_at FROM warranty_claims WHERE id = ?', [id]);
+  const row = existing[0]?.values[0];
+  if (!row) return false;
+  const deletedClaimNumber = String(row[0] || '');
+  const deletedYear = row[1] ? new Date(String(row[1])).getFullYear() : new Date().getFullYear();
   database.run('DELETE FROM warranty_claims WHERE id = ?', [id]);
+  rollbackLastVoucherNumberIfMatched(database, 'warrantyClaim', deletedClaimNumber, deletedYear);
   saveDatabase();
   return true;
 }
@@ -9044,6 +10145,7 @@ function mapSalesOrderRow(row: unknown[], items: SalesOrderItem[]): SalesOrder {
     cashierName: String(row[20] || 'System'),
     convertedSaleId: row[21] != null ? Number(row[21]) : undefined,
     convertedReceiptNumber: row[22] ? String(row[22]) : undefined,
+    employeeName: row[23] ? String(row[23]) : undefined,
     items,
   };
 }
@@ -9053,7 +10155,7 @@ const SALES_ORDER_COLUMNS = `
   status, customer_id, customer_name, customer_phone, customer_tax_number,
   invoice_type, tax_type, subtotal, discount_amount, tax_amount, total,
   advance_paid, payment_method, notes, cashier_name, converted_sale_id,
-  converted_receipt_number
+  converted_receipt_number, employee_name
 `;
 
 const SALES_ORDER_ITEM_COLUMNS = `
@@ -9116,8 +10218,8 @@ export async function createSalesOrder(input: CreateSalesOrderInput): Promise<Sa
       order_number, created_at, updated_at, order_date, expected_delivery_date,
       status, customer_id, customer_name, customer_phone, customer_tax_number,
       invoice_type, tax_type, subtotal, discount_amount, tax_amount, total,
-      advance_paid, payment_method, notes, cashier_name
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      advance_paid, payment_method, notes, cashier_name, employee_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       tempNumber,
       now,
@@ -9139,12 +10241,23 @@ export async function createSalesOrder(input: CreateSalesOrderInput): Promise<Sa
       input.paymentMethod || 'cash',
       input.notes?.trim() || null,
       input.cashierName?.trim() || 'System',
+      (input.employeeName || '').trim(),
     ]
   );
 
   const idRes = database.exec('SELECT last_insert_rowid()');
   const orderId = Number(idRes[0]?.values[0]?.[0] || 0);
-  const orderNumber = `SO-${String(orderId).padStart(5, '0')}`;
+  const orderNumber = allocateNextVoucherNumber(
+    database,
+    'salesOrder',
+    (candidate) => {
+      const existing = database.exec(
+        'SELECT 1 FROM sales_orders WHERE id <> ? AND order_number = ? LIMIT 1',
+        [orderId, candidate]
+      );
+      return Boolean(existing[0]?.values.length);
+    }
+  );
   database.run('UPDATE sales_orders SET order_number = ? WHERE id = ?', [orderNumber, orderId]);
 
   for (const item of input.items) {
@@ -9198,7 +10311,7 @@ export async function updateSalesOrder(
       updated_at = ?, order_date = ?, expected_delivery_date = ?, status = ?,
       customer_id = ?, customer_name = ?, customer_phone = ?, customer_tax_number = ?,
       invoice_type = ?, tax_type = ?, subtotal = ?, discount_amount = ?,
-      tax_amount = ?, total = ?, advance_paid = ?, payment_method = ?, notes = ?
+      tax_amount = ?, total = ?, advance_paid = ?, payment_method = ?, notes = ?, employee_name = ?
      WHERE id = ?`,
     [
       now,
@@ -9218,6 +10331,7 @@ export async function updateSalesOrder(
       Number(input.advancePaid || 0),
       input.paymentMethod || 'cash',
       input.notes?.trim() || null,
+      input.employeeName !== undefined ? input.employeeName.trim() : (existing.employeeName || ''),
       id,
     ]
   );
@@ -9351,6 +10465,12 @@ export async function deleteSalesOrder(id: number): Promise<boolean> {
   const database = await getDb();
   database.run('DELETE FROM sales_order_items WHERE order_id = ?', [id]);
   database.run('DELETE FROM sales_orders WHERE id = ?', [id]);
+  rollbackLastVoucherNumberIfMatched(
+    database,
+    'salesOrder',
+    existing.orderNumber,
+    new Date(existing.createdAt).getFullYear()
+  );
   saveDatabase();
   return true;
 }
@@ -9373,6 +10493,377 @@ export async function markSalesOrdersInvoiced(
     );
     database.run(
       `UPDATE sales_orders
+       SET status = 'invoiced',
+           converted_sale_id = ?,
+           converted_receipt_number = ?,
+           updated_at = ?
+       WHERE id = ? AND status != 'cancelled'`,
+      [saleId, receiptNumber, now, id]
+    );
+  }
+  saveDatabase();
+}
+
+// ----------------- SALES QUOTATIONS -----------------
+
+function mapSalesQuotationItemRow(row: unknown[]): SalesQuotationItem {
+  return {
+    id: Number(row[0]),
+    quotationId: Number(row[1]),
+    productId: Number(row[2]),
+    sku: String(row[3] || ''),
+    productName: String(row[4] || ''),
+    nameAr: row[5] != null ? String(row[5]) : undefined,
+    quantity: Number(row[6] || 0),
+    unitPrice: Number(row[7] || 0),
+    discountAmount: Number(row[8] || 0),
+    taxAmount: Number(row[9] || 0),
+    lineTotal: Number(row[10] || 0),
+    unitName: row[11] != null ? String(row[11]) : undefined,
+  };
+}
+
+function mapSalesQuotationRow(row: unknown[], items: SalesQuotationItem[]): SalesQuotation {
+  return {
+    id: Number(row[0]),
+    quotationNumber: String(row[1]),
+    quotationHeader: String(row[2] || 'Sales Quotation'),
+    createdAt: String(row[3]),
+    updatedAt: String(row[4]),
+    quotationDate: String(row[5]),
+    validUntilDate: row[6] != null ? String(row[6]) : undefined,
+    status: String(row[7] || 'sent') as SalesQuotationStatus,
+    customerId: row[8] != null ? Number(row[8]) : undefined,
+    customerName: String(row[9] || 'Walk-in Customer'),
+    customerPhone: row[10] != null ? String(row[10]) : undefined,
+    customerTaxNumber: row[11] != null ? String(row[11]) : undefined,
+    invoiceType: String(row[12] || 'b2c') as 'b2c' | 'b2b',
+    taxType: String(row[13] || 'inclusive') as 'inclusive' | 'exclusive',
+    subtotal: Number(row[14] || 0),
+    discountAmount: Number(row[15] || 0),
+    taxAmount: Number(row[16] || 0),
+    total: Number(row[17] || 0),
+    paymentMethod: String(row[18] || 'Cash'),
+    notes: row[19] != null ? String(row[19]) : undefined,
+    cashierName: String(row[20] || 'System'),
+    convertedSaleId: row[21] != null ? Number(row[21]) : undefined,
+    convertedReceiptNumber: row[22] != null ? String(row[22]) : undefined,
+    extraDetails: (() => {
+      try {
+        const parsed = JSON.parse(String(row[23] || '[]'));
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    })(),
+    employeeName: row[24] ? String(row[24]) : undefined,
+    items,
+  };
+}
+
+const SALES_QUOTATION_COLUMNS = `
+  id, quotation_number, quotation_header, created_at, updated_at, quotation_date, valid_until_date,
+  status, customer_id, customer_name, customer_phone, customer_tax_number,
+  invoice_type, tax_type, subtotal, discount_amount, tax_amount, total,
+  payment_method, notes, cashier_name, converted_sale_id, converted_receipt_number, extra_details_json,
+  employee_name
+`;
+
+const SALES_QUOTATION_ITEM_COLUMNS = `
+  id, quotation_id, product_id, sku, product_name, name_ar,
+  quantity, unit_price, discount_amount, tax_amount, line_total, unit_name
+`;
+
+export async function getSalesQuotations(): Promise<SalesQuotation[]> {
+  const database = await getDb();
+  const rowsRes = database.exec(
+    `SELECT ${SALES_QUOTATION_COLUMNS} FROM sales_quotations ORDER BY id DESC`
+  );
+  if (!rowsRes[0]) return [];
+  const itemsRes = database.exec(
+    `SELECT ${SALES_QUOTATION_ITEM_COLUMNS} FROM sales_quotation_items ORDER BY id ASC`
+  );
+  const itemsByQuotation = new Map<number, SalesQuotationItem[]>();
+  if (itemsRes[0]) {
+    for (const row of itemsRes[0].values) {
+      const item = mapSalesQuotationItemRow(row);
+      const bucket = itemsByQuotation.get(item.quotationId) || [];
+      bucket.push(item);
+      itemsByQuotation.set(item.quotationId, bucket);
+    }
+  }
+  return rowsRes[0].values.map((row) =>
+    mapSalesQuotationRow(row, itemsByQuotation.get(Number(row[0])) || [])
+  );
+}
+
+export async function getSalesQuotationById(id: number): Promise<SalesQuotation | null> {
+  const database = await getDb();
+  const qRes = database.exec(
+    `SELECT ${SALES_QUOTATION_COLUMNS} FROM sales_quotations WHERE id = ?`,
+    [id]
+  );
+  if (!qRes[0]?.values[0]) return null;
+  const itemsRes = database.exec(
+    `SELECT ${SALES_QUOTATION_ITEM_COLUMNS} FROM sales_quotation_items WHERE quotation_id = ? ORDER BY id ASC`,
+    [id]
+  );
+  const items = (itemsRes[0]?.values || []).map(mapSalesQuotationItemRow);
+  return mapSalesQuotationRow(qRes[0].values[0], items);
+}
+
+export async function createSalesQuotation(input: CreateSalesQuotationInput): Promise<SalesQuotation> {
+  const database = await getDb();
+  const now = new Date().toISOString();
+  const tempNumber = `SQ-TMP-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const status: SalesQuotationStatus = input.status === 'draft' ? 'draft' : 'sent';
+  const quotationHeader = (input.quotationHeader || '').trim() || 'Sales Quotation';
+
+  database.run(
+    `INSERT INTO sales_quotations (
+      quotation_number, quotation_header, created_at, updated_at, quotation_date, valid_until_date,
+      status, customer_id, customer_name, customer_phone, customer_tax_number,
+      invoice_type, tax_type, subtotal, discount_amount, tax_amount, total,
+      payment_method, notes, cashier_name, extra_details_json, employee_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      tempNumber,
+      quotationHeader,
+      now,
+      now,
+      input.quotationDate || now.slice(0, 10),
+      input.validUntilDate || null,
+      status,
+      input.customerId ?? null,
+      (input.customerName || '').trim() || 'Walk-in Customer',
+      input.customerPhone || null,
+      input.customerTaxNumber || null,
+      input.invoiceType || 'b2c',
+      input.taxType || 'inclusive',
+      Number(input.subtotal || 0),
+      Number(input.discountAmount || 0),
+      Number(input.taxAmount || 0),
+      Number(input.total || 0),
+      input.paymentMethod || 'Cash',
+      input.notes || null,
+      input.cashierName || 'System',
+      JSON.stringify(Array.isArray(input.extraDetails) ? input.extraDetails : []),
+      (input.employeeName || '').trim(),
+    ]
+  );
+
+  const idRes = database.exec('SELECT last_insert_rowid()');
+  const quotationId = Number(idRes[0].values[0][0]);
+
+  const quotationNumber = allocateNextVoucherNumber(
+    database,
+    'salesQuotation',
+    (candidate) =>
+      Boolean(
+        database.exec(
+          'SELECT 1 FROM sales_quotations WHERE id <> ? AND quotation_number = ? LIMIT 1',
+          [quotationId, candidate]
+        )[0]?.values[0]
+      )
+  );
+  database.run('UPDATE sales_quotations SET quotation_number = ? WHERE id = ?', [
+    quotationNumber,
+    quotationId,
+  ]);
+
+  for (const item of input.items || []) {
+    database.run(
+      `INSERT INTO sales_quotation_items (
+        quotation_id, product_id, sku, product_name, name_ar,
+        quantity, unit_price, discount_amount, tax_amount, line_total, unit_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        quotationId,
+        Number(item.productId),
+        String(item.sku || ''),
+        String(item.productName || ''),
+        item.nameAr || null,
+        Number(item.quantity || 1),
+        Number(item.unitPrice || 0),
+        Number(item.discountAmount || 0),
+        Number(item.taxAmount || 0),
+        Number(item.lineTotal || 0),
+        item.unitName || null,
+      ]
+    );
+  }
+
+  saveDatabase();
+  const created = await getSalesQuotationById(quotationId);
+  if (!created) throw new Error('Failed to create sales quotation.');
+  return created;
+}
+
+export async function updateSalesQuotation(
+  id: number,
+  input: CreateSalesQuotationInput
+): Promise<SalesQuotation> {
+  const existing = await getSalesQuotationById(id);
+  if (!existing) {
+    throw new Error('Sales quotation not found.');
+  }
+  const database = await getDb();
+  const now = new Date().toISOString();
+  const status: SalesQuotationStatus = input.status === 'draft' ? 'draft' : 'sent';
+  const quotationHeader = (input.quotationHeader || '').trim() || 'Sales Quotation';
+
+  database.run(
+    `UPDATE sales_quotations SET
+      quotation_header = ?, updated_at = ?, quotation_date = ?, valid_until_date = ?, status = ?,
+      customer_id = ?, customer_name = ?, customer_phone = ?, customer_tax_number = ?,
+      invoice_type = ?, tax_type = ?, subtotal = ?, discount_amount = ?, tax_amount = ?,
+      total = ?, payment_method = ?, notes = ?, cashier_name = ?, extra_details_json = ?, employee_name = ?
+     WHERE id = ?`,
+    [
+      quotationHeader,
+      now,
+      input.quotationDate || existing.quotationDate,
+      input.validUntilDate || null,
+      status,
+      input.customerId ?? null,
+      (input.customerName || '').trim() || 'Walk-in Customer',
+      input.customerPhone || null,
+      input.customerTaxNumber || null,
+      input.invoiceType || 'b2c',
+      input.taxType || 'inclusive',
+      Number(input.subtotal || 0),
+      Number(input.discountAmount || 0),
+      Number(input.taxAmount || 0),
+      Number(input.total || 0),
+      input.paymentMethod || 'Cash',
+      input.notes || null,
+      input.cashierName || existing.cashierName || 'System',
+      JSON.stringify(Array.isArray(input.extraDetails) ? input.extraDetails : []),
+      input.employeeName !== undefined ? input.employeeName.trim() : (existing.employeeName || ''),
+      id,
+    ]
+  );
+
+  database.run('DELETE FROM sales_quotation_items WHERE quotation_id = ?', [id]);
+  for (const item of input.items || []) {
+    database.run(
+      `INSERT INTO sales_quotation_items (
+        quotation_id, product_id, sku, product_name, name_ar,
+        quantity, unit_price, discount_amount, tax_amount, line_total, unit_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        Number(item.productId),
+        String(item.sku || ''),
+        String(item.productName || ''),
+        item.nameAr || null,
+        Number(item.quantity || 1),
+        Number(item.unitPrice || 0),
+        Number(item.discountAmount || 0),
+        Number(item.taxAmount || 0),
+        Number(item.lineTotal || 0),
+        item.unitName || null,
+      ]
+    );
+  }
+
+  saveDatabase();
+  const updated = await getSalesQuotationById(id);
+  if (!updated) throw new Error('Failed to update sales quotation.');
+  return updated;
+}
+
+export async function deleteSalesQuotation(id: number): Promise<boolean> {
+  const existing = await getSalesQuotationById(id);
+  if (!existing) return false;
+  const database = await getDb();
+  database.run('DELETE FROM sales_quotation_items WHERE quotation_id = ?', [id]);
+  database.run('DELETE FROM sales_quotations WHERE id = ?', [id]);
+  rollbackLastVoucherNumberIfMatched(
+    database,
+    'salesQuotation',
+    existing.quotationNumber,
+    new Date(existing.createdAt).getFullYear()
+  );
+  saveDatabase();
+  return true;
+}
+
+export async function convertSalesQuotationToSalesOrder(
+  id: number
+): Promise<{ quotation: SalesQuotation; order: SalesOrder }> {
+  const quotation = await getSalesQuotationById(id);
+  if (!quotation) {
+    throw new Error('Sales quotation not found.');
+  }
+
+  const order = await createSalesOrder({
+    orderDate: new Date().toISOString().slice(0, 10),
+    status: 'confirmed',
+    customerId: quotation.customerId,
+    customerName: quotation.customerName,
+    customerPhone: quotation.customerPhone,
+    customerTaxNumber: quotation.customerTaxNumber,
+    invoiceType: quotation.invoiceType,
+    taxType: quotation.taxType,
+    subtotal: quotation.subtotal,
+    discountAmount: quotation.discountAmount,
+    taxAmount: quotation.taxAmount,
+    total: quotation.total,
+    advancePaid: 0,
+    paymentMethod: quotation.paymentMethod || 'Cash',
+    notes: [`Quotation ${quotation.quotationNumber}`, quotation.notes]
+      .filter(Boolean)
+      .join(' · '),
+    cashierName: quotation.cashierName || 'System',
+    employeeName: quotation.employeeName,
+    items: quotation.items.map((item) => ({
+      productId: item.productId,
+      sku: item.sku,
+      productName: item.productName,
+      nameAr: item.nameAr,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      discountAmount: item.discountAmount,
+      taxAmount: item.taxAmount,
+      lineTotal: item.lineTotal,
+      unitName: item.unitName,
+    })),
+  });
+
+  const database = await getDb();
+  const now = new Date().toISOString();
+  database.run(
+    `UPDATE sales_quotations
+     SET status = 'accepted',
+         converted_receipt_number = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [order.orderNumber, now, id]
+  );
+  saveDatabase();
+
+  const updatedQuotation = await getSalesQuotationById(id);
+  if (!updatedQuotation) {
+    throw new Error('Failed to reload converted sales quotation.');
+  }
+  return { quotation: updatedQuotation, order };
+}
+
+export async function markSalesQuotationsInvoiced(
+  quotationIds: number[],
+  saleId: number,
+  receiptNumber: string
+): Promise<void> {
+  const validIds = Array.from(
+    new Set(quotationIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))
+  );
+  if (validIds.length === 0) return;
+  const database = await getDb();
+  const now = new Date().toISOString();
+  for (const id of validIds) {
+    database.run(
+      `UPDATE sales_quotations
        SET status = 'invoiced',
            converted_sale_id = ?,
            converted_receipt_number = ?,

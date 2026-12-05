@@ -3,6 +3,7 @@ import type {
   PurchaseEntry,
   PurchaseReturnVoucher,
   Sale,
+  SalesQuotation,
   SalesReturnVoucher,
   StoreSettings,
   Vendor,
@@ -100,6 +101,7 @@ export function buildSalesInvoicePrintData(
       date: sale.invoiceDate || sale.createdAt,
       isDraft: sale.status === 'DRAFT',
       cashierName: sale.cashierName,
+      ...(sale.employeeName ? { employeeName: sale.employeeName } : {}),
       paymentMethod: sale.paymentMethod,
       customerName: sale.customerName,
       paymentStatus: balanceDue > 0
@@ -141,11 +143,64 @@ export function buildSalesInvoicePrintData(
       itemSerialNumber: item.serialNumber,
       quantity: item.quantity,
       unit: item.unitName,
+      baseUnit: item.baseUnit,
+      unitsPerBase: item.unitsPerBase,
       unitPrice: getTaxExcludedUnitPrice(
         item.unitPrice,
         item.quantity,
         sale.taxType ?? settings.taxType,
         item.taxRate ?? sale.taxRate,
+        item.taxAmount
+      ),
+      discount: item.discountAmount ?? 0,
+      tax: item.taxAmount ?? 0,
+      total: item.lineTotal,
+    })),
+  };
+}
+
+export function buildSalesQuotationPrintData(
+  quotation: SalesQuotation,
+  settings: StoreSettings,
+  customer?: Customer
+): PrintDataContext {
+  const grossTotal = Number(
+    quotation.items.reduce((sum, item) => sum + item.lineTotal, 0).toFixed(2)
+  );
+  return {
+    voucher: {
+      number: quotation.quotationNumber,
+      quotationHeader: quotation.quotationHeader || 'Sales Quotation',
+      date: quotation.quotationDate || quotation.createdAt,
+      ...(quotation.validUntilDate ? { validUntilDate: quotation.validUntilDate } : {}),
+      cashierName: quotation.cashierName,
+      ...(quotation.employeeName ? { employeeName: quotation.employeeName } : {}),
+      customerName: quotation.customerName,
+      ...(quotation.notes ? { notes: quotation.notes } : {}),
+      ...(quotation.extraDetails?.length ? { quotationSections: quotation.extraDetails } : {}),
+      customer: customerData(customer),
+    },
+    party: customerData(customer),
+    company: companyData(settings),
+    totals: {
+      ...(quotation.discountAmount > 0 ? { beforeDiscount: grossTotal } : {}),
+      ...(quotation.discountAmount > 0 ? { discount: quotation.discountAmount } : {}),
+      subtotal: quotation.subtotal,
+      tax: quotation.taxAmount,
+      total: quotation.total,
+    },
+    items: quotation.items.map((item, index) => ({
+      serialNumber: index + 1,
+      code: item.sku,
+      name: item.productName,
+      nameAr: item.nameAr,
+      quantity: item.quantity,
+      unit: item.unitName,
+      unitPrice: getTaxExcludedUnitPrice(
+        item.unitPrice,
+        item.quantity,
+        quotation.taxType ?? settings.taxType,
+        settings.taxRate,
         item.taxAmount
       ),
       discount: item.discountAmount ?? 0,
@@ -165,6 +220,7 @@ export function buildSalesReturnPrintData(
       number: voucher.voucherNumber,
       date: voucher.createdAt,
       cashierName: voucher.cashierName,
+      ...(voucher.employeeName ? { employeeName: voucher.employeeName } : {}),
       paymentMethod: voucher.paymentMethod,
       sourceInvoices: voucher.sourceInvoices.join(', '),
       customerName,

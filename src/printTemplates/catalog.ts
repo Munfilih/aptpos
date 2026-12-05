@@ -7,6 +7,7 @@ import type {
 
 export const PRINT_DOCUMENT_OPTIONS: Array<{ id: PrintDocumentType; label: string }> = [
   { id: 'sales-invoice', label: 'Sales Invoice' },
+  { id: 'sales-quotation', label: 'Sales Quotation' },
   { id: 'cash-receipt', label: 'Cash Receipt' },
   { id: 'bank-receipt', label: 'Bank Receipt' },
   { id: 'sales-return', label: 'Sales Return' },
@@ -80,6 +81,11 @@ export const PRINT_TEMPLATE_CATALOG: PrintTemplateDefinition[] = [
     { format: 'Custom', variant: 'flyerp', label: 'aptFlyERP Travel' },
   ]),
   ...createDesignEntries('sales-return', PAPER_FORMATS),
+  ...createDesignEntries('sales-quotation', PAPER_FORMATS, [
+    { format: 'A4', variant: 'quotation', label: 'Quotation Proposal' },
+    { format: 'A5', variant: 'quotation', label: 'Quotation Proposal' },
+    { format: 'Custom', variant: 'quotation', label: 'Quotation Proposal' },
+  ]),
   ...createDesignEntries('purchase-invoice', PAPER_FORMATS),
   ...createDesignEntries('purchase-return', PAPER_FORMATS),
   ...createDesignEntries('kot', PAPER_FORMATS),

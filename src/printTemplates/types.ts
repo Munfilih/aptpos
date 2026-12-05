@@ -1,4 +1,4 @@
-import type { PaperWidth, PrintDocumentType } from '../types/pos';
+import type { PaperWidth, PrintDocumentType, QuotationExtraSection } from '../types/pos';
 export type { PrintDocumentType } from '../types/pos';
 
 export type PrintTemplateVariant =
@@ -16,7 +16,8 @@ export type PrintTemplateVariant =
   | 'tax-oriented'
   | 'shift-summary'
   | 'shift-detailed'
-  | 'flyerp';
+  | 'flyerp'
+  | 'quotation';
 
 export interface PrintDocumentField {
   label: string;
@@ -63,6 +64,7 @@ export interface PrintDocumentData {
   qrDataUrl?: string;
   qrSizeMm?: number;
   direction?: 'ltr' | 'rtl';
+  quotationSections?: QuotationExtraSection[];
 }
 
 export interface PrintTemplateDefinition {

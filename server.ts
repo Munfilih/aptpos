@@ -57,6 +57,10 @@ import {
   createPurchaseEntry,
   createPurchaseReturnVoucher,
   createSale,
+  createSalesDraft,
+  listSalesDrafts,
+  updateSalesDraft,
+  deleteSalesDraft,
   createSaleReturn,
   createSalesReturnVoucher,
   deleteSalesReturnVoucher,
@@ -74,6 +78,13 @@ import {
   convertSalesOrderToSale,
   deleteSalesOrder,
   markSalesOrdersInvoiced,
+  getSalesQuotations,
+  getSalesQuotationById,
+  createSalesQuotation,
+  updateSalesQuotation,
+  deleteSalesQuotation,
+  convertSalesQuotationToSalesOrder,
+  markSalesQuotationsInvoiced,
   deleteProduct,
   deleteInventoryOption,
   getZatcaInvoiceByDocument,
@@ -148,6 +159,7 @@ import {
   buildPurchaseInvoicePrintData,
   buildPurchaseReturnPrintData,
   buildSalesInvoicePrintData,
+  buildSalesQuotationPrintData,
   buildSalesReturnPrintData,
 } from './src/utils/voucherPrintData';
 import { APP_COMPONENTS, APP_VERSIONS } from './src/types/pos';
@@ -988,6 +1000,7 @@ async function startServer(): Promise<Server> {
     if (pathname.startsWith('/api/products')) return 'products';
     if (pathname.startsWith('/api/inventory-options')) return 'inventory-options';
     if (pathname.startsWith('/api/sales-orders')) return 'sales';
+    if (pathname.startsWith('/api/sales-quotations')) return 'sales';
     if (pathname.startsWith('/api/sales-returns')) return 'sales';
     if (pathname.startsWith('/api/sales')) return 'sales';
     if (pathname.startsWith('/api/purchase-returns')) return 'purchases';
@@ -2938,6 +2951,13 @@ async function startServer(): Promise<Server> {
             result.sale.receiptNumber
           );
         }
+        if (Array.isArray(req.body?.sourceQuotationIds) && req.body.sourceQuotationIds.length > 0) {
+          await markSalesQuotationsInvoiced(
+            req.body.sourceQuotationIds,
+            result.sale.id,
+            result.sale.receiptNumber
+          );
+        }
         const saleId = result.sale.id;
         setImmediate(() => {
           void processSaleForZatca(saleId).catch((zatcaErr) => {
@@ -3191,6 +3211,60 @@ async function startServer(): Promise<Server> {
     }
   });
 
+  app.get('/api/sales-drafts', async (_req, res) => {
+    try {
+      res.json(await listSalesDrafts());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/sales-drafts', async (req, res) => {
+    try {
+      const result = await createSalesDraft({ ...req.body, status: 'DRAFT' });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/sales-drafts/:id', async (req, res) => {
+    try {
+      if (req.body?.status !== 'DRAFT') {
+        await assertCounterShiftOpen();
+      }
+      const updated = await updateSalesDraft(Number(req.params.id), req.body);
+      if (!updated) {
+        res.status(404).json({ error: 'Sales draft not found' });
+        return;
+      }
+      if (updated?.sale?.id && updated.sale.status === 'COMPLETED') {
+        const saleId = updated.sale.id;
+        setImmediate(() => {
+          void processSaleForZatca(saleId).catch((zatcaErr) => {
+            console.error('ZATCA Phase 2 sale submission error:', zatcaErr);
+          });
+        });
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/sales-drafts/:id', async (req, res) => {
+    try {
+      const deleted = await deleteSalesDraft(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Sales draft not found' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   app.get('/api/warranty-claims', async (_req, res) => {
     try {
       res.json(await listWarrantyClaims());
@@ -3292,6 +3366,13 @@ async function startServer(): Promise<Server> {
             result.sale.receiptNumber
           );
         }
+        if (Array.isArray(req.body?.sourceQuotationIds) && req.body.sourceQuotationIds.length > 0) {
+          await markSalesQuotationsInvoiced(
+            req.body.sourceQuotationIds,
+            result.sale.id,
+            result.sale.receiptNumber
+          );
+        }
         const saleId = result.sale.id;
         setImmediate(() => {
           void processSaleForZatca(saleId).catch((zatcaErr) => {
@@ -3313,6 +3394,54 @@ async function startServer(): Promise<Server> {
         return;
       }
       res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/sales-quotations', async (_req, res) => {
+    try {
+      res.json(await getSalesQuotations());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/sales-quotations', async (req, res) => {
+    try {
+      const quotation = await createSalesQuotation(req.body);
+      res.status(201).json(quotation);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/sales-quotations/:id', async (req, res) => {
+    try {
+      const quotation = await updateSalesQuotation(Number(req.params.id), req.body);
+      res.json(quotation);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/sales-quotations/:id', async (req, res) => {
+    try {
+      const deleted = await deleteSalesQuotation(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Sales quotation not found' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/sales-quotations/:id/convert-to-order', async (req, res) => {
+    try {
+      const result = await convertSalesQuotationToSalesOrder(Number(req.params.id));
+      res.status(201).json(result);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -3367,6 +3496,21 @@ async function startServer(): Promise<Server> {
         res.json({
           voucherType,
           context,
+        });
+        return;
+      }
+      if (voucherType === 'sales-quotation') {
+        const quotation = await getSalesQuotationById(voucherId);
+        if (!quotation) {
+          res.status(404).json({ error: 'Sales quotation was not found.' });
+          return;
+        }
+        const customers = await listCustomers();
+        const customer = customers.find((entry) => entry.id === quotation.customerId)
+          || customers.find((entry) => entry.name === quotation.customerName);
+        res.json({
+          voucherType,
+          context: buildSalesQuotationPrintData(quotation, settings, customer),
         });
         return;
       }

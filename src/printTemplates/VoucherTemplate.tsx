@@ -2,6 +2,7 @@ import React from 'react';
 import type { PrintDataContext } from '../utils/voucherPrintData';
 import { formatPrintField } from '../utils/voucherPrintData';
 import { formatWarrantyPrintLine } from '../utils/warranty';
+import { formatUnitConversionDetail } from '../utils/unitConversion';
 import {
   formatFlyErpServiceDetailValue,
   formatFlyErpServiceDetails,
@@ -14,9 +15,11 @@ import type {
   PrintDocumentRow,
   PrintTemplateDefinition,
 } from './types';
+import type { QuotationExtraSection } from '../types/pos';
 
 const DOCUMENT_TITLES: Record<string, string> = {
   'sales-invoice': 'Sales Invoice',
+  'sales-quotation': 'Sales Quotation',
   'sales-return': 'Sales Return',
   'purchase-invoice': 'Purchase Invoice',
   'purchase-return': 'Purchase Return',
@@ -24,6 +27,7 @@ const DOCUMENT_TITLES: Record<string, string> = {
 
 const DOCUMENT_TITLES_AR: Record<string, string> = {
   'sales-invoice': 'فاتورة مبيعات',
+  'sales-quotation': 'عرض سعر',
   'sales-return': 'مرتجع مبيعات',
   'purchase-invoice': 'فاتورة مشتريات',
   'purchase-return': 'مرتجع مشتريات',
@@ -33,11 +37,13 @@ const FIELD_LABELS: Record<string, string> = {
   customerName: 'Customer',
   vendorName: 'Supplier',
   cashierName: 'Cashier',
+  employeeName: 'Employee',
   paymentMethod: 'Payment',
   paymentStatus: 'Payment Status',
   taxStatus: 'Tax status',
   sourceInvoices: 'Source Invoices',
   receivedDate: 'Received',
+  validUntilDate: 'Valid Until',
   invoiceNumber: 'Invoice',
   notes: 'Notes',
 };
@@ -58,6 +64,8 @@ const FIELD_LABELS_AR: Record<string, string> = {
   customerCrNumber: 'السجل التجاري للعميل',
   vendorName: 'المورد',
   cashierName: 'الكاشير',
+  employeeName: 'الموظف',
+  validUntilDate: 'صالح حتى',
   paymentMethod: 'طريقة الدفع',
   paymentStatus: 'حالة الدفع',
   taxStatus: 'حالة الضريبة',
@@ -116,6 +124,14 @@ const TOTAL_LABELS_AR: Record<string, string> = {
 
 const ITEM_FIELDS: Record<string, Array<{ key: string; label: string; format?: string }>> = {
   'sales-invoice': [
+    { key: 'serialNumber', label: '#' },
+    { key: 'name', label: 'Item' },
+    { key: 'quantity', label: 'Qty', format: 'number:2' },
+    { key: 'unitPrice', label: 'Price', format: 'amount' },
+    { key: 'tax', label: 'Tax', format: 'amount' },
+    { key: 'total', label: 'Total', format: 'amount' },
+  ],
+  'sales-quotation': [
     { key: 'serialNumber', label: '#' },
     { key: 'name', label: 'Item' },
     { key: 'quantity', label: 'Qty', format: 'number:2' },
@@ -238,6 +254,8 @@ export function toVoucherDocumentData(
       key !== 'number' &&
       key !== 'date' &&
       key !== 'isDraft' &&
+      key !== 'quotationHeader' &&
+      key !== 'quotationSections' &&
       key !== 'customer' &&
       key !== 'vendor' &&
       key !== 'eInvoiceQrCodePhase1' &&
@@ -311,13 +329,22 @@ export function toVoucherDocumentData(
     return {
       values: itemFields.map(({ key, format }) => {
         const itemNameAr = typeof item.nameAr === 'string' ? item.nameAr : '';
+        const unitConversion = formatUnitConversionDetail(
+          asText(item.unit),
+          item.unitsPerBase !== undefined ? Number(item.unitsPerBase) : undefined,
+          asText(item.baseUnit)
+        );
+        const formattedItemName = (() => {
+          const baseName = multiLanguage && itemNameAr
+            ? `${asText(item.name)} / ${itemNameAr}`
+            : isRtl && itemNameAr
+              ? itemNameAr
+              : asText(item.name);
+          return unitConversion ? `${baseName} ${unitConversion}` : baseName;
+        })();
         const value = key === 'name'
           ? [
-              multiLanguage && itemNameAr
-                ? `${asText(item.name)} / ${itemNameAr}`
-                : isRtl && itemNameAr
-                  ? itemNameAr
-                  : asText(item.name),
+              formattedItemName,
               isFlyErpInvoice
                 ? parsedDetails?.notes.join('\n') || ''
                 : documentType === 'sales-invoice'
@@ -395,7 +422,10 @@ export function toVoucherDocumentData(
     documentType,
     title: documentType === 'sales-invoice'
       ? salesInvoiceTitle
-      : localizeLabel(documentTitle, DOCUMENT_TITLES_AR[documentType], isRtl, multiLanguage),
+      : documentType === 'sales-quotation'
+        ? asText(context.voucher.quotationHeader).trim() ||
+          localizeLabel(documentTitle, DOCUMENT_TITLES_AR[documentType], isRtl, multiLanguage)
+        : localizeLabel(documentTitle, DOCUMENT_TITLES_AR[documentType], isRtl, multiLanguage),
     number: asText(context.voucher.number),
     date: asText(context.voucher.date),
     companyName: asText(context.company.storeName),
@@ -442,6 +472,9 @@ export function toVoucherDocumentData(
     })(),
     qrDataUrl,
     direction: isRtl && !multiLanguage ? 'rtl' : 'ltr',
+    quotationSections: Array.isArray(context.voucher.quotationSections)
+      ? (context.voucher.quotationSections as QuotationExtraSection[])
+      : undefined,
   };
 }
 

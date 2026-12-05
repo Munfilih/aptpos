@@ -1,9 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ZatcaPhase2Panel } from './ZatcaPhase2Panel';
+import { EInvoiceSettingsSection } from './EInvoiceSettingsSection';
 import { NetworkTerminalsSection } from './NetworkTerminalsSection';
+import { VoucherNumberSettingsSection } from './VoucherNumberSettingsSection';
 import {
   ALL_ACTION_LABELS,
   PERMISSION_MODULES,
+  PERMISSION_MODULE_SECTIONS,
   formatPermissionSummary,
   getDefaultCashierPermissions,
   getFullAdminPermissions,
@@ -41,8 +43,10 @@ import {
   Moon,
   FileText,
   Globe,
+  Hash,
   LayoutGrid,
   Printer,
+  QrCode,
   Search,
   Sun,
   Image as ImageIcon,
@@ -221,15 +225,21 @@ async function buildSamplePrintDocumentData(
               ? currentForm.multiLanguageInvoices
                 ? 'Sales Return / مرتجع مبيعات'
                 : 'Sales Return'
-              : docType === 'kot'
-                ? 'KOT'
-                : label,
+              : docType === 'sales-quotation'
+                ? currentForm.multiLanguageInvoices
+                  ? 'Sales Quotation / عرض سعر'
+                  : 'Sales Quotation'
+                : docType === 'kot'
+                  ? 'KOT'
+                  : label,
     number:
       docType === 'sales-return'
         ? 'SR-2026-1001'
-        : docType === 'kot'
-          ? 'KOT-1001'
-          : 'RCP-2026-1001',
+        : docType === 'sales-quotation'
+          ? 'SQ-2026-1001'
+          : docType === 'kot'
+            ? 'KOT-1001'
+            : 'RCP-2026-1001',
     date: nowStr,
     companyName: currentForm.storeName,
     companyNameAr: currentForm.storeNameAr,
@@ -457,6 +467,14 @@ function getSettingsGroups(t: { secDatabase: string; secUsersPerms: string }): S
           icon: Percent,
         },
         {
+          id: 'voucher-numbers',
+          label: 'Voucher Numbers',
+          labelAr: 'أرقام الفواتير والسندات',
+          description: 'Prefixes, starting numbers & padding',
+          descriptionAr: 'البادئات وأرقام البداية والتنسيق',
+          icon: Hash,
+        },
+        {
           id: 'print',
           label: 'Print',
           labelAr: 'الطباعة',
@@ -479,6 +497,30 @@ function getSettingsGroups(t: { secDatabase: string; secUsersPerms: string }): S
           description: 'Payment methods & terminal options',
           descriptionAr: 'طرق الدفع وخيارات نقاط الدفع',
           icon: LayoutGrid,
+        },
+      ],
+    },
+    {
+      id: 'einvoice',
+      label: 'E-Invoicing',
+      labelAr: 'الفوترة الإلكترونية',
+      icon: QrCode,
+      sections: [
+        {
+          id: 'zatca',
+          label: 'E-Invoicing',
+          labelAr: 'الفوترة الإلكترونية',
+          description: 'Business details, ZATCA Phase 1 & 2',
+          descriptionAr: 'بيانات المنشأة ومراحل الفوترة الإلكترونية',
+          icon: QrCode,
+        },
+        {
+          id: 'zatca-settings',
+          label: 'Settings',
+          labelAr: 'الإعدادات',
+          description: 'Enable e-invoice, QR visibility & size',
+          descriptionAr: 'تفعيل الفوترة الإلكترونية وإعدادات رمز QR',
+          icon: Shield,
         },
       ],
     },
@@ -541,6 +583,15 @@ function getSettingsGroups(t: { secDatabase: string; secUsersPerms: string }): S
   ];
 }
 
+const SETTINGS_GROUP_ACCENTS: Record<string, { chip: string; dot: string; ring: string }> = {
+  store: { chip: 'bg-blue-100 text-blue-700', dot: 'bg-blue-500', ring: 'hover:border-blue-300' },
+  sales: { chip: 'bg-emerald-100 text-emerald-700', dot: 'bg-emerald-500', ring: 'hover:border-emerald-300' },
+  einvoice: { chip: 'bg-teal-100 text-teal-700', dot: 'bg-teal-500', ring: 'hover:border-teal-300' },
+  system: { chip: 'bg-amber-100 text-amber-700', dot: 'bg-amber-500', ring: 'hover:border-amber-300' },
+  security: { chip: 'bg-violet-100 text-violet-700', dot: 'bg-violet-500', ring: 'hover:border-violet-300' },
+};
+const DEFAULT_SETTINGS_ACCENT = SETTINGS_GROUP_ACCENTS.store;
+
 export const SettingsSectionTabs: React.FC<SettingsSectionTabsProps> = ({
   activeSection,
   isAdmin = false,
@@ -555,50 +606,101 @@ export const SettingsSectionTabs: React.FC<SettingsSectionTabsProps> = ({
     }))
     .filter((group) => group.sections.length > 0);
 
+  const eInvoiceGroup = groups.find((group) => group.id === 'einvoice');
+  const settingsGroupsOnly = groups.filter((group) => group.id !== 'einvoice');
+
+  const renderGroup = (group: SettingsGroupDef, showGroupHeader: boolean) => {
+    const accent = SETTINGS_GROUP_ACCENTS[group.id] ?? DEFAULT_SETTINGS_ACCENT;
+    return (
+      <section key={group.id} aria-label={isRtl ? group.labelAr : group.label}>
+        {showGroupHeader && (
+          <div className="mb-2 flex items-center gap-2 px-0.5">
+            <span aria-hidden="true" className={`h-2 w-2 rounded-full ${accent.dot}`} />
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              {isRtl ? group.labelAr : group.label}
+            </h3>
+            <span aria-hidden="true" className="h-px flex-1 bg-slate-200/80" />
+          </div>
+        )}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {group.sections.map((section) => {
+            const SectionIcon = section.icon;
+            const active = activeSection === section.id;
+            const label = isRtl ? section.labelAr : section.label;
+            return (
+              <button
+                key={section.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelect(section.id)}
+                className={`group flex min-h-[68px] items-center gap-3 rounded-xl border bg-white/95 p-3 text-start shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                  active ? 'border-blue-400 ring-1 ring-blue-200' : `border-slate-200/90 ${accent.ring}`
+                }`}
+              >
+                <span
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${accent.chip}`}
+                >
+                  <SectionIcon className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-bold text-slate-900">{label}</span>
+                  <span className="block truncate text-[11px] text-slate-500">
+                    {isRtl ? section.descriptionAr : section.description}
+                  </span>
+                </span>
+                <ChevronRight
+                  className={`h-4 w-4 shrink-0 text-slate-300 group-hover:text-blue-600 ${
+                    isRtl ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
+
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      {groups.map((group) => {
-        const GroupIcon = group.icon;
-        return (
-          <section
-            key={group.id}
-            className="rounded-2xl border border-slate-200/90 bg-white/95 p-3.5 shadow-xs"
-          >
-            <div className="mb-2.5 flex items-center gap-2 border-b border-slate-100 pb-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
-                <GroupIcon className="h-4 w-4" />
+    <div className="space-y-5">
+      {eInvoiceGroup && (
+        <div className="rounded-2xl border border-teal-200/90 bg-teal-50/40 p-4 shadow-xs">
+          <div className="mb-3 flex items-center justify-between gap-2 border-b border-teal-200/70 pb-2">
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-teal-100 text-teal-700">
+                <QrCode className="h-4 w-4" />
               </span>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                {isRtl ? group.labelAr : group.label}
-              </h3>
+              <h2 className="text-sm font-bold text-slate-900">
+                {isRtl ? 'الفوترة الإلكترونية' : 'E-Invoicing'}
+              </h2>
             </div>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {group.sections.map((section) => {
-                const SectionIcon = section.icon;
-                const active = activeSection === section.id;
-                const label = isRtl ? section.labelAr : section.label;
-                return (
-                  <button
-                    key={section.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => onSelect(section.id)}
-                    className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-start text-xs font-semibold transition ${
-                      active
-                        ? 'border-blue-300 bg-blue-50 text-blue-800 shadow-xs'
-                        : 'border-slate-200/80 bg-slate-50/70 text-slate-700 hover:border-blue-300 hover:bg-white hover:text-slate-900'
-                    }`}
-                  >
-                    <SectionIcon className="h-3.5 w-3.5 shrink-0 text-blue-700" />
-                    <span className="truncate">{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
+            <span className="text-[11px] font-medium text-teal-700">
+              {isRtl ? 'هيئة الزكاة والضريبة والجمارك (ZATCA)' : 'ZATCA Compliance'}
+            </span>
+          </div>
+          {renderGroup(eInvoiceGroup, false)}
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-slate-200/90 bg-white/70 p-4 shadow-xs space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-2">
+          <div className="flex items-center gap-2">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-100 text-blue-700">
+              <Store className="h-4 w-4" />
+            </span>
+            <h2 className="text-sm font-bold text-slate-900">
+              {isRtl ? 'الإعدادات' : 'Settings'}
+            </h2>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">
+            {isRtl ? 'إعدادات المتجر والنظام' : 'Store & System Configuration'}
+          </span>
+        </div>
+        <div className="space-y-4">
+          {settingsGroupsOnly.map((group) => renderGroup(group, true))}
+        </div>
+      </div>
     </div>
   );
 };
@@ -923,6 +1025,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }, [activeSettingsSection]);
   const [googleDriveBusy, setGoogleDriveBusy] = useState(false);
+  const [expandedPermissionSection, setExpandedPermissionSection] = useState<string | null>('sales');
   const [googleDriveError, setGoogleDriveError] = useState<string | null>(null);
   const [googleDriveNotice, setGoogleDriveNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1426,10 +1529,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [canManageUsers]);
 
   useEffect(() => {
-    if (
-      activeSettingsSection === 'zatca' ||
-      (!canManageUsers && activeSettingsSection === 'users')
-    ) {
+    if (!canManageUsers && activeSettingsSection === 'users') {
       onActiveSectionChange('general');
     }
   }, [activeSettingsSection, canManageUsers, onActiveSectionChange]);
@@ -1660,6 +1760,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const settingsToSave = { ...form };
       delete settingsToSave.versionComponentPolicies;
+      if (activeSettingsSection !== 'voucher-numbers') {
+        delete settingsToSave.voucherNumbering;
+      }
       await onSaveSettings(settingsToSave);
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 3000);
@@ -1896,6 +1999,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     settingsGroups.find((group) =>
       group.sections.some((section) => section.id === activeSettingsSection)
     )?.id ?? 'store';
+  const activeSectionMeta = settingsGroups
+    .flatMap((group) => group.sections)
+    .find((section) => section.id === activeSettingsSection);
   const [expandedSettingsGroups, setExpandedSettingsGroups] = useState<Record<string, boolean>>({
     [activeSettingsGroupId]: true,
   });
@@ -2138,6 +2244,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           style={printDocumentOnly ? { paddingBottom: '0.75rem' } : undefined}
         >
           {activeSettingsSection === 'updates' && updateSettingsPanel === 'version' && renderUpdatePanelTabs()}
+          {!printDocumentOnly && activeSectionMeta && (
+            <header className="flex items-center gap-3 border-b border-slate-200/80 pb-4">
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+                  (SETTINGS_GROUP_ACCENTS[activeSettingsGroupId] ?? DEFAULT_SETTINGS_ACCENT).chip
+                }`}
+              >
+                <activeSectionMeta.icon className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-900">
+                  {isRtl ? activeSectionMeta.labelAr : activeSectionMeta.label}
+                </h1>
+                <p className="truncate text-xs text-slate-500">
+                  {isRtl ? activeSectionMeta.descriptionAr : activeSectionMeta.description}
+                </p>
+              </div>
+            </header>
+          )}
           {activeSettingsSection === 'general' && (
             <section className="settings-item-list settings-item-row settings-input-row">
               <div className="settings-item-copy">
@@ -4661,246 +4786,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            {/* SECTION 2: STORE & RECEIPT INFO */}
-            {activeSettingsSection === 'zatca' && (
-              <div className="space-y-4">
-                {/* Current Business Details */}
-                <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        {isRtl ? 'بيانات المنشأة الحالية' : 'Current Business Details'}
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        {isRtl
-                          ? 'تُستخدم هذه البيانات في الفاتورة الإلكترونية ورمز QR الخاص بهيئة الزكاة والضريبة والجمارك.'
-                          : 'These business details are embedded in your ZATCA e-invoices and QR code.'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onActiveSectionChange('business')}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      {isRtl ? 'تعديل بيانات المنشأة' : 'Edit Business Profile'}
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-                    {[
-                      { label: isRtl ? 'اسم المنشأة' : 'Business Name', value: form.storeName },
-                      { label: isRtl ? 'اسم المنشأة بالعربية' : 'Arabic Name', value: form.storeNameAr },
-                      { label: isRtl ? 'الرقم الضريبي (VAT)' : 'VAT Number', value: form.taxId, mono: true },
-                      { label: isRtl ? 'السجل التجاري (CR)' : 'CR Number', value: form.crNumber, mono: true },
-                      { label: isRtl ? 'الهاتف' : 'Phone', value: form.phone, mono: true },
-                      { label: isRtl ? 'البريد الإلكتروني' : 'Email', value: form.email },
-                      {
-                        label: isRtl ? 'العنوان' : 'Address',
-                        value:
-                          [
-                            form.buildingNo,
-                            form.streetName,
-                            form.district,
-                            form.city,
-                            form.stateProvince,
-                            form.postalCode,
-                            form.country,
-                          ]
-                            .filter((part) => Boolean(part?.trim()))
-                            .join(', ') || form.address,
-                      },
-                    ].map((item) => (
-                      <div key={item.label} className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                          {item.label}
-                        </span>
-                        <span className={`mt-0.5 block truncate text-xs font-semibold text-slate-900 ${item.mono ? 'font-mono' : ''}`}>
-                          {item.value?.trim() || '—'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </section>
+            {(activeSettingsSection === 'zatca' || activeSettingsSection === 'zatca-settings') && (
+              <EInvoiceSettingsSection
+                part={activeSettingsSection === 'zatca-settings' ? 'settings' : 'einvoice'}
+                form={form}
+                setForm={setForm}
+                isRtl={isRtl}
+                zatcaPhase2Active={Boolean(zatcaPhase2Active)}
+                onOpenBusiness={() => onActiveSectionChange('business')}
+                onZatcaStatusChange={setZatcaPhase2Active}
+              />
+            )}
 
-                {/* ZATCA E-Invoice Phase */}
-                <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      {isRtl ? 'مرحلة الفوترة الإلكترونية (ZATCA)' : 'ZATCA E-Invoice Phase'}
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      {isRtl
-                        ? 'اختر مرحلة الامتثال المطبقة على منشأتك.'
-                        : 'Select the ZATCA e-invoicing compliance phase for your store.'}
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={() => setForm((cur) => ({ ...cur, zatcaPhase: '1' }))}
-                      className={`flex flex-col items-start rounded-xl border p-3.5 text-start transition-colors ${
-                        (form.zatcaPhase || '1') === '1'
-                          ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-500'
-                          : 'border-slate-200 bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-emerald-900">
-                          {isRtl ? 'المرحلة 1 — الإصدار' : 'Phase 1 — Generation'}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            (form.zatcaPhase || '1') === '1'
-                              ? 'bg-emerald-700 text-white'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}
-                        >
-                          {(form.zatcaPhase || '1') === '1'
-                            ? isRtl ? 'نشط' : 'Active'
-                            : isRtl ? 'اختر' : 'Select'}
-                        </span>
-                      </div>
-                      <span className="mt-1 text-[11px] text-slate-600">
-                        {isRtl
-                          ? 'إصدار الفواتير الإلكترونية وحفظها مع رمز QR (TLV).'
-                          : 'Generate and store compliant e-invoices with TLV QR code.'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setForm((cur) => ({ ...cur, zatcaPhase: '2' }))}
-                      className={`flex flex-col items-start rounded-xl border p-3.5 text-start transition-colors ${
-                        form.zatcaPhase === '2'
-                          ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-500'
-                          : 'border-slate-200 bg-white hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-900">
-                          {isRtl ? 'المرحلة 2 — الربط والتكامل' : 'Phase 2 — Integration'}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            form.zatcaPhase === '2'
-                              ? 'bg-emerald-700 text-white'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}
-                        >
-                          {form.zatcaPhase === '2'
-                            ? isRtl ? 'نشط' : 'Active'
-                            : isRtl ? 'تفعيل' : 'Enable'}
-                        </span>
-                      </div>
-                      <span className="mt-1 text-[11px] text-slate-600">
-                        {isRtl
-                          ? 'الربط المباشر مع فاتورة (B2B اعتماد فوري، B2C إبلاغ، إشعار دائن ومدين).'
-                          : 'Direct Fatoora integration (B2B real-time clearance, B2C reporting, Credit & Debit notes).'}
-                      </span>
-                    </button>
-                  </div>
-                </section>
-
-                {form.zatcaPhase === '2' && (
-                  <ZatcaPhase2Panel isRtl={isRtl} onStatusChange={setZatcaPhase2Active} />
-                )}
-
-                {/* ZATCA Settings */}
-                <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-4">
-                  <h3 className="border-b border-slate-100 pb-2 text-sm font-bold text-slate-900">
-                    {isRtl ? 'إعدادات الفوترة الإلكترونية' : 'E-Invoice Settings'}
-                  </h3>
-
-                  <label className="flex cursor-pointer items-center justify-between gap-4">
-                    <span>
-                      <span className="block text-sm font-semibold text-slate-800">
-                        {isRtl ? 'تفعيل الفوترة الإلكترونية' : 'Enable E-Invoice'}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-slate-500">
-                        {isRtl
-                          ? 'عند التفعيل، لا يمكن لأي مستخدم (حتى مدير الشركة) حذف فواتير المبيعات أو مرتجعات المبيعات.'
-                          : 'When enabled, Sales and Sales Return vouchers cannot be deleted by any user (including company admin).'}
-                      </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label={isRtl ? 'تفعيل الفوترة الإلكترونية' : 'Enable E-Invoice'}
-                      checked={form.enableZatcaEinvoice === true}
-                      onChange={(event) =>
-                        setForm((cur) => ({ ...cur, enableZatcaEinvoice: event.target.checked }))
-                      }
-                      className="peer sr-only"
-                    />
-                    <span className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-emerald-600 peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
-                  </label>
-
-                  <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-slate-100 pt-3">
-                    <span>
-                      <span className="block text-sm font-semibold text-slate-800">
-                        {isRtl ? 'تفعيل رمز QR في الفواتير' : 'Enable QR Code in Invoices'}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-slate-500">
-                        {isRtl
-                          ? 'عرض رمز الاستجابة السريعة ZATCA QR على الفواتير المطبوعة.'
-                          : 'Show the ZATCA QR code on printed sales invoices.'}
-                      </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label={isRtl ? 'تفعيل رمز QR في الفواتير' : 'Enable QR Code in Invoices'}
-                      checked={form.invoiceShowQrCode !== false}
-                      onChange={(event) =>
-                        setForm((cur) => ({ ...cur, invoiceShowQrCode: event.target.checked }))
-                      }
-                      className="peer sr-only"
-                    />
-                    <span className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-emerald-600 peer-checked:after:translate-x-4 rtl:peer-checked:after:-translate-x-4" />
-                  </label>
-
-                  <div className="border-t border-slate-100 pt-3 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-slate-800">
-                        {isRtl ? 'حجم رمز QR (مم)' : 'QR Code Size (mm)'}
-                      </span>
-                      <span className="font-mono text-xs font-bold text-emerald-700">
-                        {form.invoiceQrCodeSizeMm ?? 25} mm
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="range"
-                        min={15}
-                        max={50}
-                        step={1}
-                        value={form.invoiceQrCodeSizeMm ?? 25}
-                        onChange={(e) =>
-                          setForm((cur) => ({ ...cur, invoiceQrCodeSizeMm: Number(e.target.value) }))
-                        }
-                        className="flex-1 accent-emerald-700"
-                      />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={String(form.invoiceQrCodeSizeMm ?? 25)}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (!/^\d*$/.test(raw)) return;
-                          if (raw === '') return;
-                          const parsed = Number(raw);
-                          if (Number.isFinite(parsed)) {
-                            setForm((cur) => ({
-                              ...cur,
-                              invoiceQrCodeSizeMm: Math.min(50, Math.max(15, parsed)),
-                            }));
-                          }
-                        }}
-                        className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-right font-mono text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-                </section>
-              </div>
+            {activeSettingsSection === 'voucher-numbers' && (
+              <VoucherNumberSettingsSection form={form} setForm={setForm} isRtl={isRtl} />
             )}
 
             {activeSettingsSection === 'business' && (
@@ -5099,6 +4998,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       value={form.buildingNo || ''}
                       onChange={(e) => setForm({ ...form, buildingNo: e.target.value })}
                       placeholder="Enter building number"
+                      className="w-full px-3 py-2 font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Additional Number / الرقم الإضافي</label>
+                    <input
+                      type="text"
+                      value={form.additionalNo || ''}
+                      onChange={(e) => setForm({ ...form, additionalNo: e.target.value })}
+                      placeholder="Enter additional number"
                       className="w-full px-3 py-2 font-mono border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
@@ -6188,13 +6098,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   });
                 };
 
+                const toggleSectionAll = (
+                  sectionModules: typeof PERMISSION_MODULES,
+                  enable: boolean
+                ) => {
+                  const sectionIds = new Set(sectionModules.map((m) => m.id));
+                  const filtered = userFormData.permissions.filter((p) => {
+                    if (!p.includes(':')) return false;
+                    const [modId] = p.split(':') as [PermissionModuleId, PermissionAction];
+                    return !sectionIds.has(modId);
+                  });
+                  const added = enable
+                    ? sectionModules.flatMap((m) => m.actions.map((a) => makePermissionToken(m.id, a)))
+                    : [];
+                  setUserFormData({
+                    ...userFormData,
+                    permissions: syncLegacyPermissionTokens([...filtered, ...added]),
+                  });
+                };
+
                 return (
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="block font-semibold text-slate-700">
                         {isRtl ? 'صلاحيات الوصول لكل قسم' : 'Module Access Control'}
                       </label>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {expandedPermissionSection !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedPermissionSection(null)}
+                            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                          >
+                            {isRtl ? 'طي الكل' : 'Collapse'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -6236,93 +6174,175 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                      <table className="w-full text-start text-[11px]">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          <tr>
-                            <th className="px-3 py-2 text-start">
-                              {isRtl ? 'القسم' : 'Module'}
-                            </th>
-                            {actionColumns.map((col) => (
-                              <th key={col} className="px-2 py-2 text-center">
-                                {isRtl ? ALL_ACTION_LABELS[col].ar : ALL_ACTION_LABELS[col].en}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {PERMISSION_MODULES.map((mod) => {
-                            const enabledCount = mod.actions.filter((a) =>
-                              userFormData.permissions.includes(makePermissionToken(mod.id, a))
-                            ).length;
-                            const allEnabled = enabledCount === mod.actions.length;
-                            const partial = enabledCount > 0 && !allEnabled;
-                            return (
-                              <tr
-                                key={mod.id}
-                                className={`transition-colors ${
-                                  enabledCount > 0 ? 'bg-blue-50/25' : 'hover:bg-slate-50'
-                                }`}
-                              >
-                                <td className="px-3 py-2">
-                                  <label className="flex cursor-pointer items-center gap-2 select-none">
-                                    <input
-                                      type="checkbox"
-                                      checked={allEnabled}
-                                      ref={(el) => {
-                                        if (el) el.indeterminate = partial;
-                                      }}
-                                      onChange={() => toggleModuleAll(mod.id, mod.actions, !allEnabled)}
-                                      className="h-3.5 w-3.5 accent-blue-700"
-                                    />
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="font-semibold text-slate-800">
-                                          {isRtl ? mod.labelAr : mod.label}
-                                        </span>
-                                        {allEnabled && (
-                                          <span className="rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-bold text-emerald-700">
-                                            {isRtl ? 'كامل' : 'Full'}
-                                          </span>
-                                        )}
-                                        {partial && (
-                                          <span className="rounded bg-amber-100 px-1 py-0.2 text-[9px] font-bold text-amber-800">
-                                            {isRtl ? 'جزئي' : 'Partial'}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </label>
-                                </td>
-                                {actionColumns.map((col) => {
-                                  const supported = mod.actions.includes(col);
-                                  if (!supported) {
-                                    return (
-                                      <td key={col} className="px-2 py-2 text-center text-slate-300">
-                                        —
-                                      </td>
-                                    );
-                                  }
-                                  const checked = userFormData.permissions.includes(
-                                    makePermissionToken(mod.id, col)
+                    <div className="space-y-2">
+                      {PERMISSION_MODULE_SECTIONS.map((section) => {
+                        const sectionModules = section.moduleIds
+                          .map((id) => PERMISSION_MODULES.find((m) => m.id === id))
+                          .filter((m): m is (typeof PERMISSION_MODULES)[number] => Boolean(m));
+                        const isCollapsed = expandedPermissionSection !== section.id;
+                        const totalSectionActions = sectionModules.reduce(
+                          (sum, m) => sum + m.actions.length,
+                          0
+                        );
+                        const enabledSectionActions = sectionModules.reduce(
+                          (sum, m) =>
+                            sum +
+                            m.actions.filter((a) =>
+                              userFormData.permissions.includes(makePermissionToken(m.id, a))
+                            ).length,
+                          0
+                        );
+                        const enabledModulesCount = sectionModules.filter((m) =>
+                          m.actions.some((a) =>
+                            userFormData.permissions.includes(makePermissionToken(m.id, a))
+                          )
+                        ).length;
+                        const sectionAllEnabled =
+                          totalSectionActions > 0 && enabledSectionActions === totalSectionActions;
+                        const sectionPartial =
+                          enabledSectionActions > 0 && !sectionAllEnabled;
+
+                        return (
+                          <div
+                            key={section.id}
+                            className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+                          >
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() =>
+                                setExpandedPermissionSection((prev) =>
+                                  prev === section.id ? null : section.id
+                                )
+                              }
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault();
+                                  setExpandedPermissionSection((prev) =>
+                                    prev === section.id ? null : section.id
                                   );
-                                  return (
-                                    <td key={col} className="px-2 py-2 text-center">
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        aria-label={`${mod.label} ${col}`}
-                                        onChange={() => toggleSingleAction(mod.id, col, checked)}
-                                        className="h-3.5 w-3.5 cursor-pointer accent-blue-700"
-                                      />
-                                    </td>
-                                  );
-                                })}
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                                }
+                              }}
+                              className="flex cursor-pointer items-center justify-between gap-2 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 select-none"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {isCollapsed ? (
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                )}
+                                <input
+                                  type="checkbox"
+                                  checked={sectionAllEnabled}
+                                  ref={(el) => {
+                                    if (el) el.indeterminate = sectionPartial;
+                                  }}
+                                  onClick={(event) => event.stopPropagation()}
+                                  onChange={() => toggleSectionAll(sectionModules, !sectionAllEnabled)}
+                                  aria-label={isRtl ? section.labelAr : section.label}
+                                  className="h-3.5 w-3.5 shrink-0 accent-blue-700"
+                                />
+                                <span className="truncate font-bold text-slate-800">
+                                  {isRtl ? section.labelAr : section.label}
+                                </span>
+                              </div>
+                              <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 border border-slate-200">
+                                {enabledModulesCount}/{sectionModules.length}
+                              </span>
+                            </div>
+                            {!isCollapsed && (
+                              <div className="overflow-x-auto border-t border-slate-200">
+                                <table className="w-full text-start text-[11px]">
+                                  <thead className="border-b border-slate-200 bg-slate-50/60 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    <tr>
+                                      <th className="px-3 py-1.5 text-start">
+                                        {isRtl ? 'القسم' : 'Module'}
+                                      </th>
+                                      {actionColumns.map((col) => (
+                                        <th key={col} className="px-2 py-1.5 text-center">
+                                          {isRtl ? ALL_ACTION_LABELS[col].ar : ALL_ACTION_LABELS[col].en}
+                                        </th>
+                                      ))}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {sectionModules.map((mod) => {
+                                      const enabledCount = mod.actions.filter((a) =>
+                                        userFormData.permissions.includes(makePermissionToken(mod.id, a))
+                                      ).length;
+                                      const allEnabled = enabledCount === mod.actions.length;
+                                      const partial = enabledCount > 0 && !allEnabled;
+                                      return (
+                                        <tr
+                                          key={mod.id}
+                                          className={`transition-colors ${
+                                            enabledCount > 0 ? 'bg-blue-50/25' : 'hover:bg-slate-50'
+                                          }`}
+                                        >
+                                          <td className="px-3 py-2">
+                                            <label className="flex cursor-pointer items-center gap-2 select-none">
+                                              <input
+                                                type="checkbox"
+                                                checked={allEnabled}
+                                                ref={(el) => {
+                                                  if (el) el.indeterminate = partial;
+                                                }}
+                                                onChange={() => toggleModuleAll(mod.id, mod.actions, !allEnabled)}
+                                                className="h-3.5 w-3.5 accent-blue-700"
+                                              />
+                                              <div className="min-w-0">
+                                                <div className="flex items-center gap-1.5">
+                                                  <span className="font-semibold text-slate-800">
+                                                    {isRtl ? mod.labelAr : mod.label}
+                                                  </span>
+                                                  {allEnabled && (
+                                                    <span className="rounded bg-emerald-100 px-1 py-0.2 text-[9px] font-bold text-emerald-700">
+                                                      {isRtl ? 'كامل' : 'Full'}
+                                                    </span>
+                                                  )}
+                                                  {partial && (
+                                                    <span className="rounded bg-amber-100 px-1 py-0.2 text-[9px] font-bold text-amber-800">
+                                                      {isRtl ? 'جزئي' : 'Partial'}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              </div>
+                                            </label>
+                                          </td>
+                                          {actionColumns.map((col) => {
+                                            const supported = mod.actions.includes(col);
+                                            if (!supported) {
+                                              return (
+                                                <td key={col} className="px-2 py-2 text-center text-slate-300">
+                                                  —
+                                                </td>
+                                              );
+                                            }
+                                            const checked = userFormData.permissions.includes(
+                                              makePermissionToken(mod.id, col)
+                                            );
+                                            return (
+                                              <td key={col} className="px-2 py-2 text-center">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={checked}
+                                                  aria-label={`${mod.label} ${col}`}
+                                                  onChange={() => toggleSingleAction(mod.id, col, checked)}
+                                                  className="h-3.5 w-3.5 cursor-pointer accent-blue-700"
+                                                />
+                                              </td>
+                                            );
+                                          })}
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                     <p className="text-[11px] text-slate-500">
                       {isRtl

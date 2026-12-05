@@ -10,6 +10,9 @@ interface CustomerFormState {
   nameAr: string;
   vatNumber: string;
   crNumber: string;
+  creditLimit: string;
+  creditDays: string;
+  isVendor: boolean;
   phone: string;
   email: string;
   buildingNo: string;
@@ -33,6 +36,9 @@ const EMPTY_FORM: CustomerFormState = {
   nameAr: '',
   vatNumber: '',
   crNumber: '',
+  creditLimit: '',
+  creditDays: '',
+  isVendor: false,
   phone: '',
   email: '',
   buildingNo: '',
@@ -67,6 +73,9 @@ const getCustomerForm = (customer: Customer | null): CustomerFormState =>
         nameAr: customer.nameAr || '',
         vatNumber: customer.vatNumber || '',
         crNumber: customer.crNumber || '',
+        creditLimit: customer.creditLimit ? String(customer.creditLimit) : '',
+        creditDays: customer.creditDays ? String(customer.creditDays) : '',
+        isVendor: Boolean(customer.isVendor),
         phone: customer.phone,
         email: customer.email,
         buildingNo: customer.buildingNo || '',
@@ -106,7 +115,11 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         {
           method: customer ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(form),
+          body: JSON.stringify({
+            ...form,
+            creditLimit: form.creditLimit.trim() === '' ? 0 : Math.max(0, Number(form.creditLimit) || 0),
+            creditDays: form.creditDays.trim() === '' ? 0 : Math.max(0, Math.floor(Number(form.creditDays) || 0)),
+          }),
         }
       );
       const payload: unknown = await response.json();
@@ -368,6 +381,48 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-blue-700 focus:outline-none"
             />
           </div>
+
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-1 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-medium text-slate-700">
+                {isRtl ? 'الحد الائتماني' : 'Credit Limit'}
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.creditLimit}
+                onChange={(event) => setForm({ ...form, creditLimit: event.target.value })}
+                placeholder="0.00"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-slate-700">
+                {isRtl ? 'أيام الائتمان' : 'Credit Days'}
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={form.creditDays}
+                onChange={(event) => setForm({ ...form, creditDays: event.target.value })}
+                placeholder="0"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.isVendor}
+              disabled={customer?.name === 'Walk-in Customer'}
+              onChange={(event) => setForm({ ...form, isVendor: event.target.checked })}
+              className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+            />
+            <span>{isRtl ? 'هل هو مورد أيضاً؟ (يظهر في المشتريات)' : 'Is a Vendor (Display in Purchase Entries)'}</span>
+          </label>
 
           <div>
             <label className="mb-1 block font-medium text-slate-700">{isRtl ? 'ملاحظات' : 'Preferences & Notes'}</label>

@@ -21,6 +21,7 @@ export interface ErpTicketTab {
   editingSaleId?: number;
   editingReceiptNumber?: string;
   sourceOrderIds?: number[];
+  sourceQuotationIds?: number[];
   customerId: number | null;
   invoiceDate: string;
   paymentMethod: 'Cash' | 'Card' | 'Credit';
@@ -28,6 +29,7 @@ export interface ErpTicketTab {
   discountValue: string;
   cashTendered: string;
   notes: string;
+  employeeName?: string;
   rateIncludesTax?: boolean;
   rows: ErpSaleRow[];
   nextRowId: number;
@@ -183,7 +185,7 @@ export const createErpTicketFromSale = (
     tabNumber,
     label: `Ticket #${tabNumber}`,
     isHeld: false,
-    invoiceNumber: sale.receiptNumber,
+    invoiceNumber: sale.status === 'DRAFT' ? undefined : sale.receiptNumber,
     editingSaleId: sale.id,
     editingReceiptNumber: sale.receiptNumber,
     customerId: sale.customerId ?? null,

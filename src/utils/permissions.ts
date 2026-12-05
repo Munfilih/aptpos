@@ -4,15 +4,26 @@ export type PermissionAction = 'view' | 'add' | 'edit' | 'delete' | 'print';
 
 export type PermissionModuleId =
   | 'sales'
+  | 'sales-order'
+  | 'sales-quotation'
   | 'sales-return'
   | 'purchases'
+  | 'purchase-order'
+  | 'purchase-quotation'
   | 'purchase-return'
+  | 'goods-delivery'
+  | 'goods-receipt'
   | 'inventory'
   | 'barcode-print'
+  | 'warranty'
   | 'customers'
   | 'vendors'
   | 'accounts'
+  | 'banking'
+  | 'ledger'
   | 'reports'
+  | 'organization-hr'
+  | 'salary-process'
   | 'shift'
   | 'files'
   | 'zatca'
@@ -26,12 +37,78 @@ export interface PermissionModuleDefinition {
   actions: PermissionAction[];
 }
 
+export interface PermissionModuleSection {
+  id: string;
+  label: string;
+  labelAr: string;
+  moduleIds: PermissionModuleId[];
+}
+
+export const PERMISSION_MODULE_SECTIONS: PermissionModuleSection[] = [
+  {
+    id: 'sales',
+    label: 'Sales & Billing',
+    labelAr: 'المبيعات والفواتير',
+    moduleIds: ['sales', 'sales-order', 'sales-quotation', 'sales-return', 'goods-delivery'],
+  },
+  {
+    id: 'purchases',
+    label: 'Purchases & Receiving',
+    labelAr: 'المشتريات والاستلام',
+    moduleIds: ['purchases', 'purchase-order', 'purchase-quotation', 'purchase-return', 'goods-receipt'],
+  },
+  {
+    id: 'inventory',
+    label: 'Inventory & Products',
+    labelAr: 'المخزون والمنتجات',
+    moduleIds: ['inventory', 'barcode-print', 'warranty'],
+  },
+  {
+    id: 'parties',
+    label: 'Customers & Vendors',
+    labelAr: 'العملاء والموردون',
+    moduleIds: ['customers', 'vendors'],
+  },
+  {
+    id: 'finance',
+    label: 'Accounts, Finance & Reports',
+    labelAr: 'الحسابات والمالية والتقارير',
+    moduleIds: ['accounts', 'banking', 'ledger', 'reports'],
+  },
+  {
+    id: 'hr',
+    label: 'HR & Payroll',
+    labelAr: 'الموارد البشرية والرواتب',
+    moduleIds: ['organization-hr', 'salary-process'],
+  },
+  {
+    id: 'system',
+    label: 'Operations & System',
+    labelAr: 'العمليات والنظام',
+    moduleIds: ['shift', 'files', 'zatca', 'settings'],
+  },
+];
+
 export const PERMISSION_MODULES: PermissionModuleDefinition[] = [
   {
     id: 'sales',
     label: 'Sales (POS / ERP)',
     labelAr: 'المبيعات',
     description: 'POS register, sales entry, sales history & invoices',
+    actions: ['view', 'add', 'edit', 'delete', 'print'],
+  },
+  {
+    id: 'sales-order',
+    label: 'Sales Orders',
+    labelAr: 'طلبات المبيعات',
+    description: 'Create, manage & convert sales orders',
+    actions: ['view', 'add', 'edit', 'delete', 'print'],
+  },
+  {
+    id: 'sales-quotation',
+    label: 'Sales Quotations',
+    labelAr: 'عروض الأسعار',
+    description: 'Create, manage & convert sales quotations',
     actions: ['view', 'add', 'edit', 'delete', 'print'],
   },
   {
@@ -49,11 +126,39 @@ export const PERMISSION_MODULES: PermissionModuleDefinition[] = [
     actions: ['view', 'add', 'edit', 'delete', 'print'],
   },
   {
+    id: 'purchase-order',
+    label: 'Purchase Orders',
+    labelAr: 'أوامر الشراء',
+    description: 'Create & manage supplier purchase orders',
+    actions: ['view', 'add', 'edit', 'delete', 'print'],
+  },
+  {
+    id: 'purchase-quotation',
+    label: 'Purchase Quotations',
+    labelAr: 'عروض أسعار الشراء',
+    description: 'Create & compare supplier purchase quotations',
+    actions: ['view', 'add', 'edit', 'delete', 'print'],
+  },
+  {
     id: 'purchase-return',
     label: 'Purchase Returns',
     labelAr: 'مرتجعات المشتريات',
     description: 'Supplier return register & history',
     actions: ['view', 'add', 'delete', 'print'],
+  },
+  {
+    id: 'goods-delivery',
+    label: 'Goods Delivery',
+    labelAr: 'تسليم البضائع',
+    description: 'Delivery notes & dispatch tracking',
+    actions: ['view', 'add', 'edit', 'delete', 'print'],
+  },
+  {
+    id: 'goods-receipt',
+    label: 'Goods Receipt',
+    labelAr: 'استلام البضائع',
+    description: 'Goods receipt notes & stock receiving',
+    actions: ['view', 'add', 'edit', 'delete', 'print'],
   },
   {
     id: 'inventory',
@@ -68,6 +173,13 @@ export const PERMISSION_MODULES: PermissionModuleDefinition[] = [
     labelAr: 'طباعة الباركود',
     description: 'Scan products & print custom barcode labels',
     actions: ['view', 'print'],
+  },
+  {
+    id: 'warranty',
+    label: 'Warranty & Claims',
+    labelAr: 'الضمان والمطالبات',
+    description: 'Track product warranties & service claims',
+    actions: ['view', 'add', 'edit', 'print'],
   },
   {
     id: 'customers',
@@ -91,11 +203,39 @@ export const PERMISSION_MODULES: PermissionModuleDefinition[] = [
     actions: ['view', 'add', 'print'],
   },
   {
+    id: 'banking',
+    label: 'Banking',
+    labelAr: 'البنوك',
+    description: 'Bank accounts, terminals & statements',
+    actions: ['view', 'add', 'edit', 'print'],
+  },
+  {
+    id: 'ledger',
+    label: 'General Ledger',
+    labelAr: 'دفتر الأستاذ',
+    description: 'Chart of accounts & ledger entries',
+    actions: ['view', 'print'],
+  },
+  {
     id: 'reports',
     label: 'Reports',
     labelAr: 'التقارير',
     description: 'Financial, sales, purchase & VAT reports',
     actions: ['view', 'print'],
+  },
+  {
+    id: 'organization-hr',
+    label: 'HR & Employees',
+    labelAr: 'الموارد البشرية',
+    description: 'Employees, departments & attendance',
+    actions: ['view', 'add', 'edit', 'delete'],
+  },
+  {
+    id: 'salary-process',
+    label: 'Salary Process',
+    labelAr: 'معالجة الرواتب',
+    description: 'Payroll calculation & salary disbursements',
+    actions: ['view', 'add', 'edit', 'print'],
   },
   {
     id: 'shift',
@@ -225,6 +365,10 @@ export function permissionsGrantAction(
       if (action === 'edit') return list.includes('edit-sales');
       if (action === 'delete') return list.includes('delete-sales');
       return false;
+    case 'sales-order':
+      return list.includes('sales-order') || list.includes('sales');
+    case 'sales-quotation':
+      return list.includes('sales-quotation') || list.includes('sales');
     case 'sales-return':
       if (action === 'view' || action === 'add' || action === 'print') {
         return list.includes('sales-return') || list.includes('manage-sales-returns');
@@ -235,24 +379,42 @@ export function permissionsGrantAction(
       return false;
     case 'purchases':
       return list.includes('purchases') || list.includes('purchase-history');
+    case 'purchase-order':
+      return list.includes('purchase-order') || list.includes('purchases');
+    case 'purchase-quotation':
+      return list.includes('purchase-quotation') || list.includes('purchases');
     case 'purchase-return':
       return (
         list.includes('purchase-return-register') ||
         list.includes('purchase-return-history') ||
         list.includes('purchases')
       );
+    case 'goods-delivery':
+      return list.includes('goods-delivery') || list.includes('sales');
+    case 'goods-receipt':
+      return list.includes('goods-receipt') || list.includes('purchases');
     case 'inventory':
       return list.includes('inventory');
     case 'barcode-print':
       return list.includes('barcode-print') || list.includes('inventory');
+    case 'warranty':
+      return list.includes('warranty') || list.includes('sales') || list.includes('inventory');
     case 'customers':
       return list.includes('customers');
     case 'vendors':
       return list.includes('vendors');
     case 'accounts':
       return list.includes('accounts');
+    case 'banking':
+      return list.includes('banking') || list.includes('accounts');
+    case 'ledger':
+      return list.includes('ledger') || list.includes('accounts');
     case 'reports':
       return list.includes('reports') || list.includes('sales');
+    case 'organization-hr':
+      return list.includes('organization-hr');
+    case 'salary-process':
+      return list.includes('salary-process');
     case 'shift':
       return list.includes('shift') || list.includes('register');
     case 'files':
@@ -353,12 +515,23 @@ export function syncLegacyPermissionTokens(granularTokens: string[]): string[] {
   }
 
   // Other modules
+  if (hasAny('sales-order')) next.add('sales-order');
+  if (hasAny('sales-quotation')) next.add('sales-quotation');
+  if (hasAny('purchase-order')) next.add('purchase-order');
+  if (hasAny('purchase-quotation')) next.add('purchase-quotation');
+  if (hasAny('goods-delivery')) next.add('goods-delivery');
+  if (hasAny('goods-receipt')) next.add('goods-receipt');
   if (hasAny('inventory')) next.add('inventory');
   if (hasAny('barcode-print')) next.add('barcode-print');
+  if (hasAny('warranty')) next.add('warranty');
   if (hasAny('customers')) next.add('customers');
   if (hasAny('vendors')) next.add('vendors');
   if (hasAny('accounts')) next.add('accounts');
+  if (hasAny('banking')) next.add('banking');
+  if (hasAny('ledger')) next.add('ledger');
   if (hasAny('reports')) next.add('reports');
+  if (hasAny('organization-hr')) next.add('organization-hr');
+  if (hasAny('salary-process')) next.add('salary-process');
   if (hasAny('shift')) next.add('shift');
   if (hasAny('files')) next.add('files');
   if (hasAny('zatca')) next.add('zatca');

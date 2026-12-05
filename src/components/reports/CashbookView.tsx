@@ -210,6 +210,7 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
   const [entryDescription, setEntryDescription] = useState('');
   const [entryAmount, setEntryAmount] = useState('');
   const [entryReference, setEntryReference] = useState('');
+  const [entryEmployeeName, setEntryEmployeeName] = useState('');
   const [cashbookError, setCashbookError] = useState<string | null>(null);
   const [savingCashbook, setSavingCashbook] = useState(false);
 
@@ -583,6 +584,7 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
     setEntryDescription('');
     setEntryAmount('');
     setEntryReference('');
+    setEntryEmployeeName('');
     setCashbookError(null);
   };
 
@@ -616,6 +618,7 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
         description: entryDescription.trim(),
         amount: parsedAmount,
         reference: entryReference.trim(),
+        employeeName: entryEmployeeName.trim() || undefined,
       });
       resetForm();
     } catch (error) {
@@ -952,6 +955,16 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
                     </div>
                   </div>
 
+                  <label className="space-y-1.5 text-xs font-semibold text-slate-700">
+                    <span>{isRtl ? 'الموظف (اختياري)' : 'Employee (optional)'}</span>
+                    <input
+                      value={entryEmployeeName}
+                      onChange={(event) => setEntryEmployeeName(event.target.value)}
+                      placeholder={isRtl ? 'اسم الموظف' : 'Employee name'}
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 text-sm font-normal focus:border-blue-600 focus:bg-white focus:outline-none"
+                    />
+                  </label>
+
                   <label className="space-y-1.5 text-xs font-semibold text-slate-700 sm:col-span-2">
                     <span>{isRtl ? 'الحساب / الطرف' : 'Account / Party'}</span>
                     <SearchableAccountInput
@@ -1009,6 +1022,16 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
                       placeholder={
                         isRtl ? 'رقم الفاتورة أو السند' : 'Invoice or voucher no.'
                       }
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 text-sm font-normal focus:border-blue-600 focus:bg-white focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5 text-xs font-semibold text-slate-700">
+                    <span>{isRtl ? 'الموظف (اختياري)' : 'Employee (optional)'}</span>
+                    <input
+                      value={entryEmployeeName}
+                      onChange={(event) => setEntryEmployeeName(event.target.value)}
+                      placeholder={isRtl ? 'اسم الموظف' : 'Employee name'}
                       className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 text-sm font-normal focus:border-blue-600 focus:bg-white focus:outline-none"
                     />
                   </label>

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   Loader2,
+  Lock,
   RefreshCw,
   ShieldCheck,
   Send,
@@ -226,6 +227,8 @@ export const ZatcaPhase2Panel: React.FC<ZatcaPhase2PanelProps> = ({ isRtl, onSta
     return isRtl ? 'فاتورة (388)' : 'Invoice (388)';
   };
 
+  const isPhase2Locked = Boolean(status?.hasProductionCsid);
+
   if (loading) {
     return (
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -324,9 +327,17 @@ export const ZatcaPhase2Panel: React.FC<ZatcaPhase2PanelProps> = ({ isRtl, onSta
 
       {/* 3-Step Onboarding Wizard */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs space-y-4">
-        <h3 className="border-b border-slate-100 pb-2 text-sm font-bold text-slate-900">
-          {isRtl ? 'خطوات الربط مع منصة فاتورة (ZATCA)' : 'Fatoora Direct Onboarding (3 Steps)'}
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+          <h3 className="text-sm font-bold text-slate-900">
+            {isRtl ? 'خطوات الربط مع منصة فاتورة (ZATCA)' : 'Fatoora Direct Onboarding (3 Steps)'}
+          </h3>
+          {isPhase2Locked && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+              <Lock className="h-3 w-3" />
+              {isRtl ? 'مقفل — شهادة الإنتاج نشطة' : 'Locked — Production Active'}
+            </span>
+          )}
+        </div>
 
         {error && (
           <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
@@ -358,8 +369,9 @@ export const ZatcaPhase2Panel: React.FC<ZatcaPhase2PanelProps> = ({ isRtl, onSta
               </span>
               <select
                 value={environment}
+                disabled={isPhase2Locked}
                 onChange={(e) => setEnvironment(e.target.value as 'sandbox' | 'simulation' | 'production')}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 disabled:bg-slate-100 disabled:opacity-60"
               >
                 <option value="sandbox">Sandbox (Developer)</option>
                 <option value="simulation">Simulation (Pre-Prod)</option>
@@ -372,10 +384,11 @@ export const ZatcaPhase2Panel: React.FC<ZatcaPhase2PanelProps> = ({ isRtl, onSta
               </span>
               <input
                 type="text"
+                disabled={isPhase2Locked}
                 value={businessCategory}
                 onChange={(e) => setBusinessCategory(e.target.value)}
                 placeholder="Retail"
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 disabled:bg-slate-100 disabled:opacity-60"
               />
             </label>
             <label className="block">
@@ -385,16 +398,17 @@ export const ZatcaPhase2Panel: React.FC<ZatcaPhase2PanelProps> = ({ isRtl, onSta
               <input
                 type="text"
                 maxLength={6}
+                disabled={isPhase2Locked}
                 value={otp}
                 onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
                 placeholder="123456"
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 disabled:bg-slate-100 disabled:opacity-60"
               />
             </label>
           </div>
           <button
             type="button"
-            disabled={busyAction !== null || otp.length !== 6}
+            disabled={busyAction !== null || otp.length !== 6 || isPhase2Locked}
             onClick={() => void handleOnboardCompliance()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >
@@ -418,7 +432,7 @@ export const ZatcaPhase2Panel: React.FC<ZatcaPhase2PanelProps> = ({ isRtl, onSta
             </div>
             <button
               type="button"
-              disabled={busyAction !== null || !status?.hasComplianceCsid}
+              disabled={busyAction !== null || !status?.hasComplianceCsid || isPhase2Locked}
               onClick={() => void handleRunComplianceChecks()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
             >
@@ -459,12 +473,14 @@ export const ZatcaPhase2Panel: React.FC<ZatcaPhase2PanelProps> = ({ isRtl, onSta
           </div>
           <button
             type="button"
-            disabled={busyAction !== null || !status?.hasComplianceCsid}
+            disabled={busyAction !== null || !status?.hasComplianceCsid || isPhase2Locked}
             onClick={() => void handleActivateProduction()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
           >
-            {busyAction === 'production' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {isRtl ? 'تفعيل Production CSID' : 'Activate Production CSID'}
+            {busyAction === 'production' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : isPhase2Locked ? <Lock className="h-3.5 w-3.5" /> : null}
+            {isPhase2Locked
+              ? isRtl ? 'مفعل ومقفل' : 'Activated & Locked'
+              : isRtl ? 'تفعيل Production CSID' : 'Activate Production CSID'}
           </button>
         </div>
       </section>

@@ -16,6 +16,11 @@ import {
   Loader2,
   Sparkles,
   Barcode,
+  Package,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -33,10 +38,12 @@ import type {
   SalesReturnVoucher,
   StoreSettings,
   ThemeMode,
+  WarrantyClaim,
   WarrantyUnit,
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { ProductImage } from './ProductImage';
+import { WarrantyView } from './WarrantyView';
 import { isFlyErpServiceCategory } from '../utils/flyErpServices';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import { matchesSearchTerms } from '../utils/searchTerms';
@@ -67,6 +74,8 @@ interface InventoryViewProps {
   onSaveSettings?: (updated: StoreSettings) => Promise<void>;
   onSaveFastMovingTabs?: (fastMovingTabs: NonNullable<StoreSettings['fastMovingTabs']>) => Promise<void>;
   onSaveFastMovingShowImages?: (enabled: boolean) => Promise<void>;
+  warrantyClaims?: WarrantyClaim[];
+  onRefreshWarrantyClaims?: () => Promise<void>;
 }
 
 const DEFAULT_UNITS = ['ea', 'pcs', 'box', 'pack', 'btl', 'kg', 'g', 'L', 'ml'];
@@ -378,9 +387,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onSaveSettings,
   onSaveFastMovingTabs,
   onSaveFastMovingShowImages,
+  warrantyClaims = [],
+  onRefreshWarrantyClaims,
 }) => {
   const { t, isRtl } = useLanguage();
   const isRposMode = settings.posScreenLayout === 'rpos';
+  const [inventorySettingsOpen, setInventorySettingsOpen] = useState(false);
+  const [savingInventorySettings, setSavingInventorySettings] = useState(false);
+  const [inventorySettingsDraft, setInventorySettingsDraft] = useState({
+    enableProductImage: Boolean(settings.enableProductImage),
+    allowNegativeStock: Boolean(settings.allowNegativeStock),
+    enableStockAlertsOnCheckout: settings.enableStockAlertsOnCheckout !== false,
+    fastMovingShowImages: Boolean(settings.fastMovingShowImages),
+    enableFlavorOnBarcodeScan: Boolean(settings.enableFlavorOnBarcodeScan),
+    barcodeScanBeep: settings.barcodeScanBeep !== false,
+  });
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'low' | 'out'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -414,6 +435,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     message: string;
   } | null>(null);
   const [multiUnitDrafts, setMultiUnitDrafts] = useState<MultiUnitDraft[]>([]);
+  const [defaultSalesUnitId, setDefaultSalesUnitId] = useState('');
+  const [defaultPurchaseUnitId, setDefaultPurchaseUnitId] = useState('');
+  const [defaultReportUnitId, setDefaultReportUnitId] = useState('');
   const [additionalBarcodeDrafts, setAdditionalBarcodeDrafts] =
     useState<AdditionalBarcodeDraft[]>([]);
   const [productImagePath, setProductImagePath] = useState('');
@@ -426,7 +450,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [optionsLoading, setOptionsLoading] = useState(true);
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const [servicesSearch, setServicesSearch] = useState('');
-  const [inventorySection, setInventorySection] = useState<'products' | 'services' | 'manage' | 'fastMoving'>(
+  const [inventorySection, setInventorySection] = useState<'products' | 'services' | 'manage' | 'fastMoving' | 'warranty' | 'settings'>(
     isFlyErpMode ? 'services' : 'products'
   );
   const [managementType, setManagementType] = useState<InventoryOptionType>('category');
@@ -448,6 +472,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const productLookupInputRef = useRef<HTMLInputElement>(null);
   const handledEditRequestIdRef = useRef<number | null>(null);
   const isServiceInventory = isFlyErpMode || inventorySection === 'services';
+  const canUploadProductImage =
+    !isServiceInventory && (Boolean(settings.enableProductImage) || isRposMode);
 
   useEffect(() => {
     setInventorySection(isFlyErpMode ? 'services' : 'products');
@@ -929,6 +955,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setProductLookupCode('');
     setProductLookupMessage(null);
     setMultiUnitDrafts([]);
+    setDefaultSalesUnitId('');
+    setDefaultPurchaseUnitId('');
+    setDefaultReportUnitId('');
     setAdditionalBarcodeDrafts([]);
     setEnableFlavors(false);
     setFlavorList([]);
@@ -988,6 +1017,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       packsPerBase: unit.unitsPerBase > 0 ? String(Number((1 / unit.unitsPerBase).toFixed(4))) : '1',
       price: unit.price === null ? '' : String(unit.price),
     })));
+    setDefaultSalesUnitId(product.defaultSalesUnitId || '');
+    setDefaultPurchaseUnitId(product.defaultPurchaseUnitId || '');
+    setDefaultReportUnitId(product.defaultReportUnitId || '');
     setAdditionalBarcodeDrafts((product.additionalBarcodes || []).map((barcode) => ({
       id: crypto.randomUUID(),
       barcode: barcode.barcode,
@@ -1078,6 +1110,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const nextSku = /^\d+$/.test(code) ? code : generateNextSku();
     setEditingProduct(null);
     setMultiUnitDrafts([]);
+    setDefaultSalesUnitId('');
+    setDefaultPurchaseUnitId('');
+    setDefaultReportUnitId('');
     setAdditionalBarcodeDrafts([]);
     setEnableFlavors(false);
     setFlavorList([]);
@@ -1284,6 +1319,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         reorderLevel: Math.max(0, parseInt(form.reorderLevel, 10) || 0),
         unit: form.unit.trim() || defaultUnit,
         multiUnits,
+        defaultSalesUnitId: multiUnits.some((u) => u.id === defaultSalesUnitId) ? defaultSalesUnitId : '',
+        defaultPurchaseUnitId: multiUnits.some((u) => u.id === defaultPurchaseUnitId) ? defaultPurchaseUnitId : '',
+        defaultReportUnitId: multiUnits.some((u) => u.id === defaultReportUnitId) ? defaultReportUnitId : '',
         additionalBarcodes,
         imagePath: productImagePath.trim(),
         imageData: productImageData,
@@ -1319,6 +1357,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           category: isServiceInventory ? TRAVEL_SERVICES_CATEGORY : defaultCategory,
         });
         setMultiUnitDrafts([]);
+    setDefaultSalesUnitId('');
+    setDefaultPurchaseUnitId('');
+    setDefaultReportUnitId('');
         setAdditionalBarcodeDrafts([]);
         setEnableFlavors(false);
         setFlavorList([]);
@@ -1801,7 +1842,103 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   };
 
   return (
-    <div className={editProductOnly ? 'hidden' : 'flex-1 overflow-y-auto p-2 sm:p-4 space-y-3 bg-white'}>
+    <div className={editProductOnly ? 'hidden' : 'flex min-h-0 flex-1 flex-col md:flex-row bg-white overflow-hidden'}>
+      {/* Sided Tabs Sidebar (matching Accounts / Settings / Reports) */}
+      <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50/70 md:w-64 md:border-b-0 md:border-e">
+        <div className="border-b border-slate-200 px-4 py-3.5">
+          <h2 className="text-sm font-bold text-slate-900">
+            {isRtl ? 'المخزون' : 'Inventory'}
+          </h2>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            {isRtl
+              ? 'المنتجات، الخدمات، الخيارات والإعدادات'
+              : 'Products, services, options & settings'}
+          </p>
+        </div>
+
+        <nav
+          className="flex flex-row gap-1 overflow-x-auto p-2 md:min-h-0 md:flex-1 md:flex-col md:space-y-1 md:overflow-y-auto md:p-3"
+          aria-label={isRtl ? 'أقسام المخزون' : 'Inventory sections'}
+          role="tablist"
+        >
+          {([
+            ...(!isFlyErpMode
+              ? [{
+                  id: 'products' as const,
+                  label: isRtl ? 'المنتجات' : 'Products',
+                  desc: isRtl ? 'دليل المنتجات والأسعار والمخزون' : 'Product catalog, stock & pricing',
+                  icon: Package,
+                }]
+              : []),
+            {
+              id: 'services' as const,
+              label: isRtl ? 'الخدمات' : 'Services',
+              desc: isRtl ? 'أصناف الخدمات والفوترة' : 'Service items & billing',
+              icon: Wrench,
+            },
+            {
+              id: 'manage' as const,
+              label: isRtl ? 'إدارة الخيارات' : 'Manage Options',
+              desc: isRtl ? 'التصنيفات، العلامات، الوحدات والضرائب' : 'Categories, brands, units & taxes',
+              icon: SlidersHorizontal,
+            },
+            ...(!isFlyErpMode
+              ? [{
+                  id: 'fastMoving' as const,
+                  label: isRtl ? 'المنتجات السريعة' : 'Fast Moving',
+                  desc: isRtl ? 'تبويبات الوصول السريع في نقطة البيع' : 'Quick-access POS tabs & tiles',
+                  icon: Zap,
+                }]
+              : []),
+            {
+              id: 'warranty' as const,
+              label: isRtl ? 'الضمان والمطالبات' : 'Warranty',
+              desc: isRtl ? 'مطالبات الضمان والاستبدال' : 'Warranty claims & replacements',
+              icon: ShieldCheck,
+            },
+            {
+              id: 'settings' as const,
+              label: isRtl ? 'الإعدادات' : 'Settings',
+              desc: isRtl ? 'صور المنتجات، التنبيهات والباركود' : 'Product images, alerts & barcode',
+              icon: Settings,
+            },
+          ] as const).map((section) => {
+            const active = inventorySection === section.id;
+            const SectionIcon = section.icon;
+            return (
+              <button
+                key={section.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setInventorySection(section.id)}
+                className={`flex shrink-0 items-start gap-2.5 rounded-lg px-2.5 py-2 text-start transition md:w-full ${
+                  active
+                    ? 'border border-blue-200 bg-white text-blue-700 shadow-xs'
+                    : 'border border-transparent text-slate-700 hover:bg-slate-200/60 hover:text-slate-900'
+                }`}
+              >
+                <SectionIcon
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    active ? 'text-blue-700' : 'text-slate-400'
+                  }`}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-semibold">
+                    {section.label}
+                  </span>
+                  <span className="hidden truncate text-[10px] text-slate-500 md:block">
+                    {section.desc}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Main Content Pane */}
+      <div className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-5 space-y-3 bg-white">
       {/* Import Notification Banner */}
       {importSuccessMsg && (
         <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs flex items-center justify-between shadow-xs">
@@ -1834,35 +1971,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </button>
         </div>
       )}
-
-      <nav
-        className="settings-section-navigation rounded-lg border border-slate-200"
-        aria-label={isRtl ? 'أقسام المخزون' : 'Inventory sections'}
-        role="tablist"
-      >
-        <div className="settings-section-tabs">
-          {([
-            ...(!isFlyErpMode ? [{ id: 'products' as const, label: isRtl ? 'المنتجات' : 'Products' }] : []),
-            { id: 'services' as const, label: isRtl ? 'الخدمات' : 'Services' },
-            { id: 'manage' as const, label: isRtl ? 'إدارة الخيارات' : 'Manage' },
-            ...(!isFlyErpMode ? [{ id: 'fastMoving' as const, label: isRtl ? 'المنتجات سريعة الحركة' : 'Fast Moving' }] : []),
-          ] as const).map((section) => {
-            const active = inventorySection === section.id;
-            return (
-              <button
-                key={section.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setInventorySection(section.id)}
-                className={`settings-section-tab${active ? ' is-active' : ''}`}
-              >
-                {section.label}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
 
       {inventorySection === 'products' && !isFlyErpMode ? (
       <>
@@ -2586,7 +2694,122 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             )}
           </section>
         );
-      })() : (
+      })() : inventorySection === 'warranty' ? (
+        <WarrantyView
+          sales={sales}
+          claims={warrantyClaims}
+          onRefreshClaims={onRefreshWarrantyClaims ?? (async () => {})}
+        />
+      ) : inventorySection === 'settings' ? (
+        <div className="max-w-2xl space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+              <h3 className="text-sm font-bold text-slate-900">
+                {isRtl ? 'إعدادات المخزون والمنتجات' : 'Inventory & Product Settings'}
+              </h3>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                {isRtl
+                  ? 'التحكم في صور المنتجات، تنبيهات المخزون، وسلوك مسح الباركود'
+                  : 'Configure product images, stock alerts, negative inventory, and barcode behavior'}
+              </p>
+            </div>
+            <div className="space-y-3 p-5 text-xs">
+              {(
+                [
+                  {
+                    key: 'enableProductImage',
+                    title: isRtl ? 'تفعيل صورة المنتج' : 'Enable Product Image',
+                    desc: isRtl
+                      ? 'تفعيل رفع وعرض صور المنتجات في جميع أوضاع الشاشة (POS, RPOS, ERP, FlyERP).'
+                      : 'Enable product image upload in All Screen modes (POS, RPOS, ERP, FlyERP).',
+                  },
+                  {
+                    key: 'allowNegativeStock',
+                    title: isRtl ? 'السماح بالبيع مع رصيد سالب' : 'Allow Negative Inventory Billing',
+                    desc: isRtl
+                      ? 'السماح بإتمام الفواتير حتى عندما يكون رصيد المخزون صفراً أو غير معدود.'
+                      : 'Allow cashiers to complete sales even when stock count is zero or uncounted.',
+                  },
+                  {
+                    key: 'enableStockAlertsOnCheckout',
+                    title: isRtl ? 'تنبيهات المخزون عند الدفع' : 'Stock Alerts on Checkout',
+                    desc: isRtl
+                      ? 'عرض تنبيه عند بيع منتجات منخفضة أو نافدة المخزون.'
+                      : 'Warn when selling low-stock or out-of-stock products.',
+                  },
+                  {
+                    key: 'fastMovingShowImages',
+                    title: isRtl ? 'عرض الصور في المنتجات السريعة' : 'Show Fast Moving Product Images',
+                    desc: isRtl
+                      ? 'عرض صور المنتجات في تبويب المنتجات السريعة ونقطة البيع.'
+                      : 'Display product images on Fast Moving tabs and POS tiles.',
+                  },
+                  {
+                    key: 'enableFlavorOnBarcodeScan',
+                    title: isRtl ? 'اختيار النكهة عند مسح الباركود' : 'Flavor Prompt on Barcode Scan',
+                    desc: isRtl
+                      ? 'فتح نافذة اختيار النكهة/الخيار تلقائياً عند مسح الباركود.'
+                      : 'Prompt for flavor selection automatically when scanning a flavored item.',
+                  },
+                  {
+                    key: 'barcodeScanBeep',
+                    title: isRtl ? 'صوت التنبيه عند مسح الباركود' : 'Barcode Scan Beep',
+                    desc: isRtl
+                      ? 'تشغيل صوت تأكيد عند مسح باركود المنتج.'
+                      : 'Play confirmation sound when scanning product barcodes.',
+                  },
+                ] as const
+              ).map((item) => {
+                const checked = inventorySettingsDraft[item.key];
+                return (
+                  <label
+                    key={item.key}
+                    className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 hover:border-blue-200"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900">{item.title}</div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">{item.desc}</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setInventorySettingsDraft((prev) => ({
+                          ...prev,
+                          [item.key]: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <button
+                type="button"
+                disabled={savingInventorySettings}
+                onClick={async () => {
+                  setSavingInventorySettings(true);
+                  try {
+                    await onSaveSettings?.({
+                      ...settings,
+                      ...inventorySettingsDraft,
+                    });
+                  } finally {
+                    setSavingInventorySettings(false);
+                  }
+                }}
+                className="rounded-lg bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+              >
+                {savingInventorySettings
+                  ? (isRtl ? 'جاري الحفظ...' : 'Saving...')
+                  : (isRtl ? 'حفظ الإعدادات' : 'Save Settings')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
           <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
@@ -3035,7 +3258,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         >
           <div
             data-theme={theme}
-            className="pos-app-shell bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[min(590px,calc(100dvh-1rem))] max-h-[calc(100dvh-1rem)] sm:h-[min(590px,calc(100dvh-2rem))] sm:max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col"
+            className="pos-app-shell bg-white border border-slate-200 rounded-xl w-full max-w-3xl h-[min(760px,calc(100dvh-1rem))] max-h-[calc(100dvh-1rem)] sm:h-[min(780px,calc(100dvh-2rem))] sm:max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col"
           >
             <div className="shrink-0 border-b border-slate-200 px-3 py-2.5 sm:px-5 sm:py-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -3255,7 +3478,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               )}
 
-              {activeProductTab === 'advanced' && isRposMode && !isServiceInventory && (
+              {activeProductTab === 'advanced' && canUploadProductImage && (
                 <div className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
                 <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-400">
                   {productImagePath || productImageData ? (
@@ -3839,6 +4062,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             setAdditionalBarcodeDrafts((current) => current.map((entry) =>
                               entry.unitId === unit.id ? { ...entry, unitId: '' } : entry
                             ));
+                            setDefaultSalesUnitId((current) => (current === unit.id ? '' : current));
+                            setDefaultPurchaseUnitId((current) => (current === unit.id ? '' : current));
+                            setDefaultReportUnitId((current) => (current === unit.id ? '' : current));
                           }}
                           aria-label={`${isRtl ? 'حذف الوحدة' : 'Remove unit'} ${index + 1}`}
                           className="col-span-2 justify-self-end rounded-md p-1 text-slate-500 hover:bg-red-50 hover:text-red-700 sm:col-span-5"
@@ -3849,6 +4075,49 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     ))}
                   </div>
                 )}
+                <div className="mt-2.5 grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2 sm:grid-cols-3">
+                  {[
+                    {
+                      key: 'sales',
+                      label: isRtl ? 'الوحدة الافتراضية (المبيعات)' : 'Default Unit (Sales)',
+                      value: defaultSalesUnitId,
+                      onChange: setDefaultSalesUnitId,
+                    },
+                    {
+                      key: 'purchase',
+                      label: isRtl ? 'الوحدة الافتراضية (المشتريات)' : 'Default Unit (Purchase)',
+                      value: defaultPurchaseUnitId,
+                      onChange: setDefaultPurchaseUnitId,
+                    },
+                    {
+                      key: 'report',
+                      label: isRtl ? 'الوحدة الافتراضية (التقارير)' : 'Default Unit (Reports)',
+                      value: defaultReportUnitId,
+                      onChange: setDefaultReportUnitId,
+                    },
+                  ].map((field) => {
+                    const baseLabel = `${isRtl ? 'الوحدة الأساسية' : 'Base Unit'} (${form.unit.trim() || defaultUnit})`;
+                    return (
+                      <label key={field.key} className="text-[10px] font-semibold text-slate-600">
+                        {field.label}
+                        <select
+                          value={field.value}
+                          onChange={(event) => field.onChange(event.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal text-slate-900 focus:border-blue-600 focus:outline-none"
+                        >
+                          <option value="">{baseLabel}</option>
+                          {multiUnitDrafts
+                            .filter((unit) => unit.name.trim())
+                            .map((unit) => (
+                              <option key={unit.id} value={unit.id}>
+                                {unit.name} ({unit.unitsPerBase || '1'} {form.unit.trim() || defaultUnit})
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    );
+                  })}
+                </div>
               </section>
 
               <section className="rounded-lg border border-slate-200 bg-white p-2.5">
@@ -4071,26 +4340,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     value={form.reorderLevel}
                     onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })}
                     className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
-                  />
-                </div>
-                <div className="col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
-                  <div>
-                    <span className="block text-xs font-semibold text-slate-800">
-                      {isRtl ? 'منتج سريع الحركة (نقطة البيع)' : 'Fast Moving Product (POS)'}
-                    </span>
-                    <span className="mt-0.5 block text-[10px] text-slate-500">
-                      {isRtl
-                        ? 'عرض هذا المنتج كبطاقة اختيار سريع في شاشة نقطة البيع.'
-                        : 'Display this product as a quick-select card on the POS screen.'}
-                    </span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    aria-label={isRtl ? 'منتج سريع الحركة' : 'Fast Moving Product'}
-                    checked={form.fastMoving}
-                    onChange={(e) => setForm({ ...form, fastMoving: e.target.checked })}
-                    className="h-4 w-4 shrink-0 accent-amber-600"
                   />
                 </div>
                 <div className="col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
@@ -4509,6 +4758,173 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         </div>
       )}
+
+      {inventorySettingsOpen && (
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="inventory-settings-modal-title"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingInventorySettings) {
+              setInventorySettingsOpen(false);
+            }
+          }}
+        >
+          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <header className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <Settings className="h-4 w-4 text-blue-700" />
+                <h2 id="inventory-settings-modal-title" className="text-sm font-bold text-slate-900">
+                  {isRtl ? 'إعدادات المخزون والمنتجات' : 'Inventory & Product Settings'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={savingInventorySettings}
+                onClick={() => setInventorySettingsOpen(false)}
+                className="rounded p-1 text-slate-400 hover:text-slate-700 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
+              {(
+                [
+                  {
+                    key: 'enableProductImage',
+                    title: isRtl ? 'تفعيل صورة المنتج' : 'Enable Product Image',
+                    desc: isRtl
+                      ? 'تفعيل رفع وعرض صور المنتجات في جميع أوضاع الشاشة (POS, RPOS, ERP, FlyERP).'
+                      : 'Enable product image upload in All Screen modes (POS, RPOS, ERP, FlyERP).',
+                  },
+                  {
+                    key: 'allowNegativeStock',
+                    title: isRtl ? 'السماح بالبيع مع رصيد سالب' : 'Allow Negative Inventory Billing',
+                    desc: isRtl
+                      ? 'السماح بإتمام الفواتير حتى عندما يكون رصيد المخزون صفراً أو غير معدود.'
+                      : 'Allow cashiers to complete sales even when stock count is zero or uncounted.',
+                  },
+                  {
+                    key: 'enableStockAlertsOnCheckout',
+                    title: isRtl ? 'تنبيهات المخزون عند الدفع' : 'Stock Alerts on Checkout',
+                    desc: isRtl
+                      ? 'عرض تنبيه عند بيع منتجات منخفضة أو نافدة المخزون.'
+                      : 'Warn when selling low-stock or out-of-stock products.',
+                  },
+                  {
+                    key: 'fastMovingShowImages',
+                    title: isRtl ? 'عرض الصور في المنتجات السريعة' : 'Show Fast Moving Product Images',
+                    desc: isRtl
+                      ? 'عرض صور المنتجات في تبويب المنتجات السريعة ونقطة البيع.'
+                      : 'Display product images on Fast Moving tabs and POS tiles.',
+                  },
+                  {
+                    key: 'enableFlavorOnBarcodeScan',
+                    title: isRtl ? 'اختيار النكهة عند مسح الباركود' : 'Flavor Prompt on Barcode Scan',
+                    desc: isRtl
+                      ? 'فتح نافذة اختيار النكهة/الخيار تلقائياً عند مسح الباركود.'
+                      : 'Prompt for flavor selection automatically when scanning a flavored item.',
+                  },
+                  {
+                    key: 'barcodeScanBeep',
+                    title: isRtl ? 'صوت التنبيه عند مسح الباركود' : 'Barcode Scan Beep',
+                    desc: isRtl
+                      ? 'تشغيل صوت تأكيد عند مسح باركود المنتج.'
+                      : 'Play confirmation sound when scanning product barcodes.',
+                  },
+                ] as const
+              ).map((item) => {
+                const checked = inventorySettingsDraft[item.key];
+                return (
+                  <label
+                    key={item.key}
+                    className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 hover:border-blue-200"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900">{item.title}</div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">{item.desc}</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setInventorySettingsDraft((prev) => ({
+                          ...prev,
+                          [item.key]: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                    />
+                  </label>
+                );
+              })}
+
+              <div className="rounded-lg border border-slate-200 bg-white p-3">
+                <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  {isRtl ? 'إدارة خيارات المخزون' : 'Manage Inventory Lists'}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      { type: 'category', label: isRtl ? 'التصنيفات' : 'Categories' },
+                      { type: 'brand', label: isRtl ? 'العلامات التجارية' : 'Brands' },
+                      { type: 'unit', label: isRtl ? 'الوحدات' : 'Units' },
+                      { type: 'taxRate', label: isRtl ? 'نسب الضريبة' : 'Tax Rates' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.type}
+                      type="button"
+                      onClick={() => {
+                        setInventorySettingsOpen(false);
+                        openOptionDialog(opt.type);
+                      }}
+                      className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-800"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <footer className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <button
+                type="button"
+                disabled={savingInventorySettings}
+                onClick={() => setInventorySettingsOpen(false)}
+                className="rounded-lg px-4 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                {isRtl ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={savingInventorySettings}
+                onClick={async () => {
+                  setSavingInventorySettings(true);
+                  try {
+                    await onSaveSettings?.({
+                      ...settings,
+                      ...inventorySettingsDraft,
+                    });
+                    setInventorySettingsOpen(false);
+                  } finally {
+                    setSavingInventorySettings(false);
+                  }
+                }}
+                className="rounded-lg bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+              >
+                {savingInventorySettings
+                  ? (isRtl ? 'جاري الحفظ...' : 'Saving...')
+                  : (isRtl ? 'حفظ الإعدادات' : 'Save Settings')}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+      </div>
     </div>
   );
 };

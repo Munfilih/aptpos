@@ -384,6 +384,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
   const [vendorSelectedIndex, setVendorSelectedIndex] = useState(-1);
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [receivedDate, setReceivedDate] = useState(() => lastPurchaseVoucherDate);
+  const [employeeName, setEmployeeName] = useState('');
   const receivedDateEditedRef = useRef(false);
   const [shippingCost, setShippingCost] = useState('');
   const [isPaid, setIsPaid] = useState(false);
@@ -1125,15 +1126,21 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
     if (!row) return;
     setProductSearchOpenRowId(null);
     pendingRateWarningRowsRef.current.delete(row.rowId);
-    const purchaseUnitCost = getPurchaseUnitCost(product, unitId) ?? product.costPrice;
-    const purchaseUnit = getPurchaseUnit(product, unitId);
+    const resolvedUnitId =
+      !unitId &&
+      product.defaultPurchaseUnitId &&
+      product.multiUnits?.some((entry) => entry.id === product.defaultPurchaseUnitId)
+        ? product.defaultPurchaseUnitId
+        : unitId;
+    const purchaseUnitCost = getPurchaseUnitCost(product, resolvedUnitId) ?? product.costPrice;
+    const purchaseUnit = getPurchaseUnit(product, resolvedUnitId);
     const currentSellingPrice = purchaseUnit.sellingPrice ?? product.retailPrice;
     const taxRate = product.taxRate ?? settings.taxRate;
     const purchaseCostWithTax = purchaseUnitCost * (1 + taxRate / 100);
     updateItemRow(rowIndex, {
       productId: product.id,
-      unitId,
-      barcodeSearch: scannedBarcode,
+      unitId: resolvedUnitId,
+      barcodeSearch: resolvedUnitId ? (product.multiUnits?.find((entry) => entry.id === resolvedUnitId)?.barcode || scannedBarcode) : scannedBarcode,
       productSearch: isRtl && product.nameAr ? product.nameAr : product.name,
       selectedProductIndex: 0,
       quantity: '',
@@ -1707,7 +1714,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
     const shouldPrint = saveAndPrintRef.current;
     saveAndPrintRef.current = false;
 
-    if (!invoiceNumber.trim()) {
+    if (isPurchaseReturnMode && !invoiceNumber.trim()) {
       setFormError(isRtl ? 'رقم الفاتورة مطلوب.' : 'PO / Invoice Number is required.');
       return;
     }
@@ -1781,6 +1788,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
       paymentStatus,
       paidAmount,
       notes: notes.trim(),
+      employeeName: employeeName.trim() || undefined,
       updateCostPrices: !bypassHighCostWarning,
       items: selectedItems.map((item) => {
         const unitFactor = getPurchaseUnit(
@@ -2430,14 +2438,14 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                   <label htmlFor="purchase-invoice-number" className="mb-1 block text-[11px] font-medium text-slate-700">
                     {isPurchaseReturnMode
                       ? (isRtl ? 'فاتورة الشراء *' : 'Purchase Invoice *')
-                      : (isRtl ? 'رقم الفاتورة *' : 'Invoice Number *')}
+                      : (isRtl ? 'رقم الفاتورة (تلقائي إذا فارغ)' : 'Invoice Number (auto if blank)')}
                   </label>
                   <input
                     id="purchase-invoice-number"
                     ref={invoiceNumberInputRef}
                     form="purchase-entry-form"
                     type="text"
-                    required
+                    required={isPurchaseReturnMode}
                     value={invoiceNumber}
                     onChange={(event) => {
                       const nextInvoiceNumber = event.target.value;
@@ -2484,6 +2492,20 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                         if (firstRow) barcodeInputRefs.current.get(firstRow.rowId)?.focus();
                       }
                     }}
+                    className="w-full rounded-md px-3 py-2 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-700"
+                  />
+                </div>
+                <div className="min-w-0 sm:w-40">
+                  <label htmlFor="purchase-employee" className="mb-1 block text-[11px] font-medium text-slate-600">
+                    {isRtl ? 'الموظف' : 'Employee'}
+                  </label>
+                  <input
+                    id="purchase-employee"
+                    type="text"
+                    form="purchase-entry-form"
+                    value={employeeName}
+                    onChange={(event) => setEmployeeName(event.target.value)}
+                    placeholder={isRtl ? 'اسم الموظف...' : 'Employee name...'}
                     className="w-full rounded-md px-3 py-2 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-700"
                   />
                 </div>

@@ -14,7 +14,7 @@ import { PrintPreviewFrame } from './PrintPreviewFrame';
 
 export type OneTimeSaleDocument = Extract<
   PrintDocumentType,
-  'sales-invoice' | 'sales-return' | 'cash-receipt' | 'bank-receipt' | 'kot' | 'shift-report'
+  'sales-invoice' | 'sales-quotation' | 'sales-return' | 'cash-receipt' | 'bank-receipt' | 'kot' | 'shift-report'
 >;
 
 export interface OneTimeDocumentOverride {

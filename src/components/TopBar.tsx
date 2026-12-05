@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ChevronRight,
+  Search,
   Menu,
   ShoppingBag,
   Package,
@@ -18,7 +19,6 @@ import {
   Landmark,
   BookOpen,
   Plus,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import { APP_COMPONENTS } from '../types/pos';
@@ -43,6 +43,7 @@ export type NavTab =
   | 'vendors'
   | 'sales'
   | 'sales-orders'
+  | 'sales-quotations'
   | 'return-register'
   | 'return-history'
   | 'accounts'
@@ -86,6 +87,12 @@ export interface LauncherSummaryData {
   purchaseReturnCount: number;
   purchaseReturnTotal: number;
   todayPurchaseReturnCount: number;
+  salesOrderCount: number;
+  salesOrderOpenCount: number;
+  salesOrderTotal: number;
+  salesQuotationCount: number;
+  salesQuotationOpenCount: number;
+  salesQuotationTotal: number;
   cashbookBalance: number;
   cashbookInTotal: number;
   cashbookOutTotal: number;
@@ -236,7 +243,9 @@ export const TopBar: React.FC<TopBarProps> = ({
     general: language === 'ar' ? 'عام' : 'General',
     business: language === 'ar' ? 'الأعمال' : 'Business',
     billing: language === 'ar' ? 'الفوترة' : 'Billing',
+    'voucher-numbers': language === 'ar' ? 'أرقام الفواتير والسندات' : 'Voucher Numbers',
     zatca: language === 'ar' ? 'الفوترة الإلكترونية' : 'E-Invoicing',
+    'zatca-settings': language === 'ar' ? 'إعدادات الفوترة الإلكترونية' : 'E-Invoice Settings',
     print: language === 'ar' ? 'الطباعة' : 'Print',
     customers: language === 'ar' ? 'العملاء' : 'Customers',
     payment: language === 'ar' ? 'الدفع' : 'Payment',
@@ -250,6 +259,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     openLauncherOnMount && menuType !== 'sidebar-flyerp'
   );
   const [openNavigationGroup, setOpenNavigationGroup] = useState<HubModuleId | null>(null);
+  const [launcherSearch, setLauncherSearch] = useState('');
   const [demoSecondsRemaining, setDemoSecondsRemaining] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(Date.now());
 
@@ -421,8 +431,11 @@ export const TopBar: React.FC<TopBarProps> = ({
       case 'sales-entry':
         return hasModuleAction(currentUser, 'sales', 'add');
       case 'sales':
-      case 'sales-orders':
         return hasAnyModuleAccess(currentUser, 'sales');
+      case 'sales-orders':
+        return hasAnyModuleAccess(currentUser, 'sales-order');
+      case 'sales-quotations':
+        return hasAnyModuleAccess(currentUser, 'sales-quotation');
       case 'return-register':
         return hasModuleAction(currentUser, 'sales-return', 'add');
       case 'return-history':
@@ -446,8 +459,9 @@ export const TopBar: React.FC<TopBarProps> = ({
       case 'accounts':
         return hasAnyModuleAccess(currentUser, 'accounts');
       case 'banking':
+        return hasAnyModuleAccess(currentUser, 'banking');
       case 'ledger':
-        return hasAnyModuleAccess(currentUser, 'accounts');
+        return hasAnyModuleAccess(currentUser, 'ledger');
       case 'reports':
         return hasAnyModuleAccess(currentUser, 'reports');
       case 'shift':
@@ -457,7 +471,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       case 'zatca':
         return hasAnyModuleAccess(currentUser, 'zatca');
       case 'warranty':
-        return hasAnyModuleAccess(currentUser, 'sales') || hasAnyModuleAccess(currentUser, 'inventory');
+        return hasAnyModuleAccess(currentUser, 'warranty');
       case 'settings':
         return hasAnyModuleAccess(currentUser, 'settings');
       default:
@@ -578,8 +592,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   }> = [
     { id: 'sales-return', label: 'Sales Return', labelAr: 'مرتجع مبيعات', icon: RotateCcw, tab: 'return-register' },
     { id: 'purchase-return', label: 'Purchase Return', labelAr: 'مرتجع مشتريات', icon: RotateCcw, tab: 'purchase-return-register' },
-    { id: 'sales-order', label: 'Sales Order', labelAr: 'طلب مبيعات', icon: ShoppingBag, componentId: 'sales-order', tab: 'sales-orders' },
-    { id: 'sales-quotation', label: 'Sales Quotation', labelAr: 'عرض سعر', icon: FileText, componentId: 'sales-quotation', comingSoon: true },
+    { id: 'sales-order', label: 'Sales Order', labelAr: 'طلب مبيعات', icon: ShoppingBag, tab: 'sales-orders' },
+    { id: 'sales-quotation', label: 'Sales Quotation', labelAr: 'عرض سعر', icon: FileText, tab: 'sales-quotations' },
     { id: 'purchase-order', label: 'Purchase Order', labelAr: 'أمر شراء', icon: Package, componentId: 'purchase-order', comingSoon: true },
     { id: 'purchase-quotation', label: 'Purchase Quotation', labelAr: 'عرض سعر شراء', icon: FileText, componentId: 'purchase-quotation', comingSoon: true },
     { id: 'goods-delivery', label: 'Goods Delivery', labelAr: 'تسليم البضائع', icon: Package, componentId: 'goods-delivery', comingSoon: true },
@@ -591,8 +605,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'banking', label: 'Banking', labelAr: 'الخدمات المصرفية', icon: Landmark, tab: 'banking' },
     { id: 'ledger', label: 'Ledger', labelAr: 'دفتر الأستاذ', icon: BookOpen, tab: 'ledger' },
     { id: 'barcode-print', label: 'Barcode Printing', labelAr: 'طباعة الباركود', icon: Barcode, tab: 'barcode-print' },
-    { id: 'warranty', label: 'Warranty & Claims', labelAr: 'الضمان والمطالبات', icon: ShieldCheck, tab: 'warranty' },
-    { id: 'zatca', label: 'E-Invoicing', labelAr: 'الفوترة الإلكترونية', icon: QrCode, tab: 'zatca' },
   ];
   const visibleMenuShortcuts = menuShortcuts.filter(
     (item) =>
@@ -636,6 +648,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
     onSettingsComponentChange(false);
     setOpenNavigationGroup(null);
+    setLauncherSearch('');
     setShowLauncher(false);
   };
 
@@ -684,7 +697,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             ? language === 'ar' ? 'دفتر الأستاذ' : 'Ledger'
             : activeTab === 'sales-orders'
               ? language === 'ar' ? 'طلبات المبيعات' : 'Sales Orders'
-              : undefined);
+              : activeTab === 'sales-quotations'
+                ? language === 'ar' ? 'عروض الأسعار' : 'Sales Quotations'
+                : undefined);
 
   const handleSelectNavigationTab = (tab: NavTab) => {
     onSelectTab(tab);
@@ -898,6 +913,41 @@ export const TopBar: React.FC<TopBarProps> = ({
             { label: isAr ? 'الإجمالي' : 'Total Count', value: String(s.purchaseReturnCount) },
           ],
         };
+      case 'sales-order':
+        return {
+          subtitle: isAr ? 'طلبات المبيعات المعلقة' : 'Pending Sales Orders',
+          headline: formatMoney(s.salesOrderTotal),
+          headlineCaption: isAr ? 'الطلبات المعلقة' : 'Pending Orders',
+          badge: {
+            label: isAr ? `${s.salesOrderOpenCount} معلق` : `${s.salesOrderOpenCount} Pending`,
+            tone: s.salesOrderOpenCount > 0 ? 'blue' : 'slate',
+          },
+          metrics: [
+            {
+              label: isAr ? 'معلق' : 'Pending',
+              value: String(s.salesOrderOpenCount),
+              tone: s.salesOrderOpenCount > 0 ? 'blue' : undefined,
+            },
+          ],
+        };
+      case 'sales-quotation':
+        return {
+          subtitle: isAr ? 'عروض الأسعار المفتوحة' : 'Open Sales Quotations',
+          headline: formatMoney(s.salesQuotationTotal),
+          headlineCaption: isAr ? 'إجمالي عروض الأسعار' : 'Quoted Value',
+          badge: {
+            label: isAr ? `${s.salesQuotationOpenCount} عرض` : `${s.salesQuotationOpenCount} Open`,
+            tone: s.salesQuotationOpenCount > 0 ? 'emerald' : 'slate',
+          },
+          metrics: [
+            {
+              label: isAr ? 'مفتوح' : 'Open',
+              value: String(s.salesQuotationOpenCount),
+              tone: s.salesQuotationOpenCount > 0 ? 'emerald' : undefined,
+            },
+            { label: isAr ? 'الكل' : 'Total', value: String(s.salesQuotationCount) },
+          ],
+        };
       case 'files':
         return {
           subtitle: isAr ? 'أرشيف المستندات والتصدير' : 'Documents & Export Center',
@@ -966,6 +1016,410 @@ export const TopBar: React.FC<TopBarProps> = ({
     .filter((item) => !item.comingSoon)
     .sort((a, b) => (a.id === 'files' ? 1 : b.id === 'files' ? -1 : 0));
   const upgradeLauncherItems = launcherItems.filter((item) => item.comingSoon);
+
+  type LauncherEntry = {
+    id: string;
+    label: string;
+    labelAr: string;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+    tab?: NavTab;
+    comingSoon?: boolean;
+    moduleId?: HubModuleId;
+    reportTab?: ReportTab;
+    action?: 'logout' | 'open-cashbook';
+    settingsSection?: SettingsSectionId;
+    keywords?: string;
+    categoryLabel?: string;
+    categoryLabelAr?: string;
+  };
+
+  const handleLauncherEntry = (entry: LauncherEntry) => {
+    if (entry.action === 'logout') {
+      closeLauncher();
+      onLogout();
+    } else if (entry.action === 'open-cashbook') {
+      onOpenCashbook();
+      setShowLauncher(false);
+      setOpenNavigationGroup(null);
+      setLauncherSearch('');
+    } else if (entry.settingsSection) {
+      onSelectTab('settings');
+      onSettingsSectionChange(entry.settingsSection);
+      onSettingsLauncherChange(false);
+      onSettingsComponentChange(false);
+      setOpenNavigationGroup(null);
+      setLauncherSearch('');
+      setShowLauncher(false);
+    } else if (entry.reportTab && onSelectReport) {
+      onSelectReport(entry.reportTab);
+      setShowLauncher(false);
+      setOpenNavigationGroup(null);
+      setLauncherSearch('');
+    } else if (entry.tab) {
+      handleSelectNavigationTab(entry.tab);
+      setLauncherSearch('');
+    } else if (entry.moduleId === 'settings') {
+      onSelectTab('settings');
+      onSettingsLauncherChange(false);
+      onSettingsComponentChange(false);
+      setOpenNavigationGroup(null);
+      setLauncherSearch('');
+      setShowLauncher(false);
+    } else if (entry.moduleId) {
+      setOpenNavigationGroup(entry.moduleId);
+    }
+  };
+
+  const settingsSearchEntries: LauncherEntry[] = hasTabPermission('settings')
+    ? ([
+        {
+          id: 'settings-zatca',
+          label: 'E-Invoicing (ZATCA)',
+          labelAr: 'الفوترة الإلكترونية (زكاة)',
+          icon: QrCode,
+          settingsSection: 'zatca' as SettingsSectionId,
+          keywords: 'e invoice einvoice e-invoice zatca phase 1 phase 2 qr onboarding فاتورة الكترونية',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-zatca-config',
+          label: 'E-Invoice Settings',
+          labelAr: 'إعدادات الفوترة الإلكترونية',
+          icon: QrCode,
+          settingsSection: 'zatca-settings' as SettingsSectionId,
+          keywords: 'e invoice einvoice e-invoice zatca qr visibility size إعدادات الفوترة',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-voucher-numbers',
+          label: 'Voucher Numbers',
+          labelAr: 'أرقام الفواتير والسندات',
+          icon: Receipt,
+          settingsSection: 'voucher-numbers' as SettingsSectionId,
+          keywords: 'voucher invoice draft order quotation sequence prefix numbering ترقيم تسلسل',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-business',
+          label: 'Business Details',
+          labelAr: 'بيانات المنشأة',
+          icon: SettingsIcon,
+          settingsSection: 'business' as SettingsSectionId,
+          keywords: 'company store name address vat cr building additional number شعار عنوان',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-general',
+          label: 'General Settings',
+          labelAr: 'الإعدادات العامة',
+          icon: SettingsIcon,
+          settingsSection: 'general' as SettingsSectionId,
+          keywords: 'language currency tax rate decimal general إعدادات عامة',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-billing',
+          label: 'Billing Settings',
+          labelAr: 'إعدادات الفوترة',
+          icon: Receipt,
+          settingsSection: 'billing' as SettingsSectionId,
+          keywords: 'pos erp billing tax inclusive exclusive discount',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-print',
+          label: 'Print & Templates',
+          labelAr: 'الطباعة والقوالب',
+          icon: FileText,
+          settingsSection: 'print' as SettingsSectionId,
+          keywords: 'printer thermal 80mm a4 receipt template طباعة',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-payment',
+          label: 'Payment Settings',
+          labelAr: 'إعدادات الدفع',
+          icon: Wallet,
+          settingsSection: 'payment' as SettingsSectionId,
+          keywords: 'cash card credit payment methods دفع',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-database',
+          label: 'Database & Backup',
+          labelAr: 'قاعدة البيانات والنسخ الاحتياطي',
+          icon: SettingsIcon,
+          settingsSection: 'database' as SettingsSectionId,
+          keywords: 'backup restore export import reset database نسخ احتياطي',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        {
+          id: 'settings-network',
+          label: 'Network & Terminals',
+          labelAr: 'الشبكة والأجهزة',
+          icon: SettingsIcon,
+          settingsSection: 'network' as SettingsSectionId,
+          keywords: 'lan sync terminals server network شبكة',
+          categoryLabel: 'Settings',
+          categoryLabelAr: 'الإعدادات',
+        },
+        ...((currentUser?.role === 'admin')
+          ? [{
+              id: 'settings-users',
+              label: 'Users & Permissions',
+              labelAr: 'المستخدمون والصلاحيات',
+              icon: Users,
+              settingsSection: 'users' as SettingsSectionId,
+              keywords: 'users roles permissions cashier admin مستخدمين صلاحيات',
+              categoryLabel: 'Settings',
+              categoryLabelAr: 'الإعدادات',
+            }]
+          : []),
+      ])
+    : [];
+
+  const extraVisibleDestinations: LauncherEntry[] = [
+    ...(hasTabPermission('zatca')
+      ? [{
+          id: 'direct-zatca',
+          label: 'ZATCA E-Invoicing',
+          labelAr: 'الفوترة الإلكترونية ZATCA',
+          icon: QrCode,
+          tab: 'zatca' as NavTab,
+          keywords: 'e invoice einvoice e-invoice zatca qr فاتورة الكترونية',
+          categoryLabel: 'Module',
+          categoryLabelAr: 'وحدة',
+        }]
+      : []),
+    ...(hasTabPermission('purchase-history')
+      ? [{
+          id: 'direct-purchase-history',
+          label: 'Purchase History',
+          labelAr: 'سجل المشتريات',
+          icon: FileText,
+          tab: 'purchase-history' as NavTab,
+          keywords: 'purchases bills invoices history مشتريات',
+          categoryLabel: 'Module',
+          categoryLabelAr: 'وحدة',
+        }]
+      : []),
+    ...(hasTabPermission('return-history')
+      ? [{
+          id: 'direct-return-history',
+          label: 'Sales Return History',
+          labelAr: 'سجل مرتجعات المبيعات',
+          icon: RotateCcw,
+          tab: 'return-history' as NavTab,
+          keywords: 'sales return credit note history مرتجع مبيعات',
+          categoryLabel: 'Module',
+          categoryLabelAr: 'وحدة',
+        }]
+      : []),
+    ...(hasTabPermission('purchase-return-history')
+      ? [{
+          id: 'direct-purchase-return-history',
+          label: 'Purchase Return History',
+          labelAr: 'سجل مرتجعات المشتريات',
+          icon: RotateCcw,
+          tab: 'purchase-return-history' as NavTab,
+          keywords: 'purchase return debit note history مرتجع مشتريات',
+          categoryLabel: 'Module',
+          categoryLabelAr: 'وحدة',
+        }]
+      : []),
+  ];
+
+  const allAdvancedSearchItems: LauncherEntry[] = (() => {
+    const items: LauncherEntry[] = [...activeLauncherItems];
+    const seenKeys = new Set(
+      items.map((e) => `${e.tab || ''}|${e.reportTab || ''}|${e.action || ''}|${e.settingsSection || ''}`)
+    );
+
+    if (!selectedHubModule) {
+      for (const mod of visibleHubModules) {
+        for (const dest of mod.destinations) {
+          if (dest.comingSoon) continue;
+          const key = `${dest.tab || ''}|${dest.reportTab || ''}|${dest.action || ''}|`;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          items.push({
+            id: `search-${mod.id}-${dest.label}`,
+            label: dest.label,
+            labelAr: dest.labelAr,
+            icon: dest.icon,
+            tab: dest.tab,
+            reportTab: dest.reportTab,
+            action: dest.action,
+            categoryLabel: mod.label,
+            categoryLabelAr: mod.labelAr,
+          });
+        }
+      }
+      for (const extra of [...extraVisibleDestinations, ...settingsSearchEntries]) {
+        const key = `${extra.tab || ''}|${extra.reportTab || ''}|${extra.action || ''}|${extra.settingsSection || ''}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        items.push(extra);
+      }
+    }
+    return items;
+  })();
+
+  const matchesLauncherSearch = (entry: LauncherEntry, rawQuery: string) => {
+    const q = rawQuery.trim().toLowerCase();
+    if (!q) return true;
+    const compactQ = q.replace(/[\s\-_]+/g, '');
+    const haystack = `${entry.label} ${entry.labelAr} ${entry.keywords || ''} ${entry.categoryLabel || ''}`.toLowerCase();
+    const compactHaystack = haystack.replace(/[\s\-_]+/g, '');
+    if (haystack.includes(q) || compactHaystack.includes(compactQ)) return true;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return tokens.length > 1 && tokens.every((tok) => haystack.includes(tok));
+  };
+
+  const launcherQuery = launcherSearch.trim().toLowerCase();
+  const filteredLauncherItems = launcherQuery
+    ? allAdvancedSearchItems.filter((entry) => matchesLauncherSearch(entry, launcherQuery))
+    : activeLauncherItems;
+
+  const launcherGroups: Array<{
+    id: string;
+    label: string;
+    labelAr: string;
+    bar: string;
+    dot: string;
+    ids: string[];
+  }> = [
+    {
+      id: 'trade',
+      label: 'Sales',
+      labelAr: 'المبيعات',
+      bar: 'bg-blue-500',
+      dot: 'bg-blue-500',
+      ids: ['sales', 'sales-order', 'sales-quotation', 'sales-return'],
+    },
+    {
+      id: 'stock',
+      label: 'Purchasing & Inventory',
+      labelAr: 'المشتريات والمخزون',
+      bar: 'bg-emerald-500',
+      dot: 'bg-emerald-500',
+      ids: ['purchase', 'purchase-return', 'inventory', 'barcode-print'],
+    },
+    {
+      id: 'finance',
+      label: 'Accounts & Banking',
+      labelAr: 'الحسابات والبنوك',
+      bar: 'bg-amber-500',
+      dot: 'bg-amber-500',
+      ids: ['accounts', 'cashbook', 'banking', 'ledger'],
+    },
+    {
+      id: 'operations',
+      label: 'Reports & System',
+      labelAr: 'التقارير والنظام',
+      bar: 'bg-violet-500',
+      dot: 'bg-violet-500',
+      ids: ['reports', 'organization-shift', 'files', 'settings'],
+    },
+  ];
+  const groupedIds = new Set(launcherGroups.flatMap((group) => group.ids));
+  const groupedLauncherSections = launcherGroups
+    .map((group) => ({
+      ...group,
+      items: group.ids
+        .map((id) => filteredLauncherItems.find((entry) => entry.id === id))
+        .filter((entry): entry is LauncherEntry => Boolean(entry)),
+    }))
+    .map((group) =>
+      group.id === 'operations'
+        ? {
+            ...group,
+            items: [
+              ...group.items,
+              ...filteredLauncherItems.filter((entry) => !groupedIds.has(entry.id)),
+            ],
+          }
+        : group
+    )
+    .filter((group) => group.items.length > 0);
+
+  const renderLauncherTile = (entry: LauncherEntry, bar?: string) => {
+    const Icon = entry.icon;
+    const label = language === 'ar' ? entry.labelAr : entry.label;
+    const isTopLevelArt =
+      !selectedHubModule &&
+      !entry.id.startsWith('search-') &&
+      !entry.id.startsWith('settings-') &&
+      !entry.id.startsWith('direct-');
+    const summary = getTileSummary(entry.id);
+    const categoryText =
+      language === 'ar' ? entry.categoryLabelAr || entry.categoryLabel : entry.categoryLabel;
+    return (
+      <button
+        key={entry.id}
+        type="button"
+        aria-label={label}
+        title={label}
+        onClick={() => handleLauncherEntry(entry)}
+        className="group relative flex min-h-[64px] w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-xl border border-slate-200/90 bg-white/95 p-2.5 text-start shadow-xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-[68px] sm:p-2.5"
+      >
+        {bar && (
+          <span
+            aria-hidden="true"
+            className={`absolute inset-x-0 top-0 h-1 origin-left scale-x-0 transition-transform duration-300 group-hover:scale-x-100 ${bar}`}
+          />
+        )}
+        <span
+          data-art={isTopLevelArt ? entry.id : undefined}
+          className="win11-launcher-icon relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105"
+        >
+          {isTopLevelArt ? (
+            <LauncherAppArt id={entry.id} />
+          ) : (
+            <Icon strokeWidth={1.75} className="relative z-10 h-5 w-5 text-blue-700 sm:h-6 sm:w-6" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-sm font-bold text-slate-900 group-hover:text-blue-700">{label}</span>
+            {summary?.badge ? (
+              <span
+                className={`shrink-0 truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${badgeToneClass(summary.badge.tone)}`}
+              >
+                {summary.badge.label}
+              </span>
+            ) : categoryText ? (
+              <span className="shrink-0 truncate rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                {categoryText}
+              </span>
+            ) : null}
+          </div>
+          {!iconOnlyLauncher && summary && (
+            <div className="mt-0.5 flex min-w-0 flex-col">
+              <span className="truncate font-mono text-xs font-bold tabular-nums text-slate-700">
+                {summary.headline}
+              </span>
+              <span className="truncate text-[11px] text-slate-400">{summary.headlineCaption}</span>
+            </div>
+          )}
+        </div>
+        <ChevronRight
+          className={`h-4 w-4 shrink-0 text-slate-300 transition-transform group-hover:text-blue-600 ${
+            language === 'ar' ? 'rotate-180 group-hover:-translate-x-0.5' : 'group-hover:translate-x-0.5'
+          }`}
+        />
+      </button>
+    );
+  };
 
   const badgeToneClass = (tone: 'emerald' | 'amber' | 'red' | 'blue' | 'slate') => {
     if (tone === 'emerald') return 'border-emerald-200 bg-emerald-50 text-emerald-700';
@@ -1251,14 +1705,14 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {!usesSideNav && showLauncher && (
         <div
-          className="app-launcher-backdrop fixed inset-x-0 bottom-0 top-14 z-[60] flex items-start justify-center bg-white p-1.5 sm:p-4"
+          className="app-launcher-backdrop fixed inset-x-0 bottom-0 top-14 z-[60] flex items-start justify-center bg-white p-0 sm:px-4 sm:pb-0 sm:pt-0"
           onClick={(event) => {
             if (event.target === event.currentTarget) closeLauncher();
           }}
         >
           <div
             dir={language === 'ar' ? 'rtl' : 'ltr'}
-            className="win11-start-panel relative flex h-full max-h-full w-full max-w-7xl flex-col overflow-hidden rounded-t-2xl p-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:px-7 sm:pb-6 sm:pt-5"
+            className="win11-start-panel relative flex h-full max-h-full w-full max-w-7xl flex-col overflow-hidden rounded-t-2xl p-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:px-7 sm:pb-1 sm:pt-2"
             style={launcherBackgroundDataUrl
               ? {
                   backgroundImage: `linear-gradient(var(--theme-launcher-image-overlay), var(--theme-launcher-image-overlay)), url("${launcherBackgroundDataUrl}")`,
@@ -1385,134 +1839,121 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </nav>
               </>
             ) : (
-              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-3">
+              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 sm:gap-3">
                 {launcherSummary && (
-                  <div className="flex flex-col gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 shadow-xs sm:px-4 sm:py-2.5 lg:flex-row lg:items-center lg:justify-between">
-                    <div className="min-w-0 flex items-center gap-2 sm:gap-2.5">
-                      <h2 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">
-                        {launcherSummary.storeName || appName}
-                      </h2>
-                      <span className="shrink-0 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
-                        {appName}
-                      </span>
-                      <span className="hidden text-xs text-slate-400 sm:inline">
-                        · {new Date(currentTime).toLocaleDateString(
-                          language === 'ar' ? 'ar-SA' : 'en-GB',
-                          { weekday: 'short', month: 'short', day: 'numeric' }
-                        )}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:gap-4">
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          {language === 'ar' ? 'اليوم' : 'Today'}
-                        </span>
-                        <span className="font-mono font-bold tabular-nums text-emerald-700">
-                          {formatMoney(launcherSummary.todaySalesTotal)}
-                        </span>
+                  <div className="relative shrink-0 overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-600 px-4 py-2 text-white shadow-md sm:px-5 sm:py-2.5">
+                    <div aria-hidden="true" className="pointer-events-none absolute -end-10 -top-12 h-40 w-40 rounded-full bg-white/10" />
+                    <div aria-hidden="true" className="pointer-events-none absolute -bottom-16 end-24 h-36 w-36 rounded-full bg-white/5" />
+                    <div className="relative flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="min-w-0">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <h2 className="truncate text-base font-bold tracking-tight sm:text-lg">
+                            {launcherSummary.storeName || appName}
+                          </h2>
+                          <span className="shrink-0 rounded-full border border-white/30 bg-white/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+                            {appName}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-blue-100">
+                          {currentUser?.displayName
+                            ? `${language === 'ar' ? 'مرحباً' : 'Welcome'}, ${currentUser.displayName} · `
+                            : ''}
+                          {new Date(currentTime).toLocaleDateString(
+                            language === 'ar' ? 'ar-SA' : 'en-GB',
+                            { weekday: 'long', month: 'short', day: 'numeric' }
+                          )}
+                        </p>
                       </div>
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          {language === 'ar' ? 'الفواتير' : 'Bills'}
-                        </span>
-                        <span className="font-mono font-bold tabular-nums text-slate-900">
-                          {launcherSummary.todaySalesCount}
-                        </span>
-                      </div>
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          {language === 'ar' ? 'النقد' : 'Cash'}
-                        </span>
-                        <span className={`font-mono font-bold tabular-nums ${
-                          launcherSummary.cashbookBalance >= 0 ? 'text-blue-700' : 'text-red-600'
-                        }`}>
-                          {formatMoney(launcherSummary.cashbookBalance)}
-                        </span>
+                      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                        {[
+                          {
+                            label: language === 'ar' ? 'مبيعات اليوم' : "Today's Sales",
+                            value: formatMoney(launcherSummary.todaySalesTotal),
+                          },
+                          {
+                            label: language === 'ar' ? 'الفواتير' : 'Bills',
+                            value: String(launcherSummary.todaySalesCount),
+                          },
+                          {
+                            label: language === 'ar' ? 'رصيد النقد' : 'Cash Balance',
+                            value: formatMoney(launcherSummary.cashbookBalance),
+                          },
+                        ].map((kpi) => (
+                          <div
+                            key={kpi.label}
+                            className="min-w-0 rounded-xl border border-white/20 bg-white/15 px-3 py-1.5 backdrop-blur-sm"
+                          >
+                            <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-blue-100">
+                              {kpi.label}
+                            </div>
+                            <div className="truncate font-mono text-sm font-bold tabular-nums">{kpi.value}</div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </div>
                 )}
 
-                <div className="launcher-grid grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 lg:grid-cols-3">
-                  {activeLauncherItems.map((entry) => {
-                    const Icon = entry.icon;
-                    const label = language === 'ar' ? entry.labelAr : entry.label;
-                    const isMenuLanding = !selectedHubModule;
-                    const summary = getTileSummary(entry.id);
-                    return (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        aria-label={label}
-                        title={label}
-                        onClick={() => {
-                          if (entry.action === 'logout') {
-                            closeLauncher();
-                            onLogout();
-                          } else if (entry.action === 'open-cashbook') {
-                            onOpenCashbook();
-                            setShowLauncher(false);
-                            setOpenNavigationGroup(null);
-                          } else if (entry.reportTab && onSelectReport) {
-                            onSelectReport(entry.reportTab);
-                            setShowLauncher(false);
-                            setOpenNavigationGroup(null);
-                          } else if (entry.tab) {
-                            handleSelectNavigationTab(entry.tab);
-                          } else if (entry.moduleId === 'settings') {
-                            onSelectTab('settings');
-                            onSettingsLauncherChange(false);
-                            onSettingsComponentChange(false);
-                            setOpenNavigationGroup(null);
-                            setShowLauncher(false);
-                          } else if (entry.moduleId) {
-                            setOpenNavigationGroup(entry.moduleId);
-                          }
-                        }}
-                        className="group flex min-h-[76px] w-full min-w-0 items-center justify-between gap-2.5 rounded-2xl border border-slate-200/90 bg-white/95 px-3 py-2.5 text-start shadow-xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-[96px] sm:gap-3.5 sm:px-4 sm:py-3.5 lg:min-h-[112px] lg:gap-4 lg:px-5 lg:py-4"
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3.5 lg:gap-4">
-                          <span
-                            data-art={isMenuLanding ? entry.id : undefined}
-                            className="win11-launcher-icon relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 sm:h-12 sm:w-12 lg:h-14 lg:w-14"
-                          >
-                            {isMenuLanding ? (
-                              <LauncherAppArt id={entry.id} />
-                            ) : (
-                              <Icon strokeWidth={1.75} className="relative z-10 h-5 w-5 text-blue-700 sm:h-6 sm:w-6 lg:h-7 lg:w-7" />
-                            )}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span className="truncate text-sm font-bold text-slate-900 group-hover:text-blue-700 sm:text-base">
-                                {label}
-                              </span>
-                              {summary?.badge && (
-                                <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badgeToneClass(summary.badge.tone)}`}>
-                                  {summary.badge.label}
-                                </span>
-                              )}
-                            </div>
-                            {!iconOnlyLauncher && summary && (
-                              <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:mt-1.5">
-                                <span className="truncate font-mono text-xs font-bold tabular-nums text-slate-700 sm:text-sm">
-                                  {summary.headline}
-                                </span>
-                                <span className="truncate text-[11px] text-slate-400 sm:text-xs">
-                                  {summary.headlineCaption}
-                                </span>
-                              </div>
-                            )}
-                          </div>
+                <div className="relative shrink-0">
+                  <Search
+                    aria-hidden="true"
+                    className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                  />
+                  <input
+                    type="search"
+                    value={launcherSearch}
+                    onChange={(event) => setLauncherSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && filteredLauncherItems[0]) {
+                        handleLauncherEntry(filteredLauncherItems[0]);
+                      }
+                    }}
+                    placeholder={language === 'ar' ? 'ابحث عن وحدة...' : 'Search modules...'}
+                    aria-label={language === 'ar' ? 'بحث في الوحدات' : 'Search modules'}
+                    className="w-full rounded-xl border border-slate-200 bg-white/95 py-2 pe-3 ps-9 text-sm text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                  />
+                </div>
+
+                {filteredLauncherItems.length === 0 && (
+                  <div className="py-10 text-center text-sm text-slate-400">
+                    {language === 'ar' ? 'لا توجد وحدات مطابقة' : 'No matching modules'}
+                  </div>
+                )}
+
+                <div className="shrink-0 space-y-2.5">
+                  {launcherQuery ? (
+                    filteredLauncherItems.length > 0 && (
+                      <section aria-label={language === 'ar' ? 'نتائج البحث' : 'Matching Modules'}>
+                        <div className="mb-1.5 flex items-center gap-2 px-0.5">
+                          <span aria-hidden="true" className="h-2 w-2 rounded-full bg-blue-500" />
+                          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            {language === 'ar'
+                              ? `نتائج البحث (${filteredLauncherItems.length})`
+                              : `Matching Modules (${filteredLauncherItems.length})`}
+                          </h3>
+                          <span aria-hidden="true" className="h-px flex-1 bg-slate-200/80" />
                         </div>
-                        <ChevronRight
-                          className={`h-5 w-5 shrink-0 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-600 ${
-                            language === 'ar' ? 'rotate-180 group-hover:-translate-x-0.5' : ''
-                          }`}
-                        />
-                      </button>
-                    );
-                  })}
+                        <div className="launcher-grid grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
+                          {filteredLauncherItems.map((entry) => renderLauncherTile(entry, 'bg-blue-500'))}
+                        </div>
+                      </section>
+                    )
+                  ) : (
+                    groupedLauncherSections.map((group) => (
+                      <section key={group.id} aria-label={language === 'ar' ? group.labelAr : group.label}>
+                        <div className="mb-1.5 flex items-center gap-2 px-0.5">
+                          <span aria-hidden="true" className={`h-2 w-2 rounded-full ${group.dot}`} />
+                          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            {language === 'ar' ? group.labelAr : group.label}
+                          </h3>
+                          <span aria-hidden="true" className="h-px flex-1 bg-slate-200/80" />
+                        </div>
+                        <div className="launcher-grid grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
+                          {group.items.map((entry) => renderLauncherTile(entry, group.bar))}
+                        </div>
+                      </section>
+                    ))
+                  )}
                 </div>
 
                 {upgradeLauncherItems.length > 0 && (

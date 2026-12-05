@@ -1,7 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardList, Edit2, FileText, History, Loader2, Plus, Printer, Save, Search, Settings, Trash2, X } from 'lucide-react';
-import type { CreateSalesOrderInput, Customer, Product, PurchaseEntry, Sale, SalesOrder, StoreSettings } from '../types/pos';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, ClipboardList, Edit2, FileText, History, Loader2, Plus, Printer, RotateCcw, Save, Search, Settings, Trash2, X } from 'lucide-react';
+import type {
+  CreateSalesOrderInput,
+  CreateSalesQuotationInput,
+  Customer,
+  Product,
+  PurchaseEntry,
+  QuotationExtraSection,
+  Sale,
+  SalesOrder,
+  SalesQuotation,
+  StoreSettings,
+} from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { calculateSalesTax, getTaxExcludedUnitPrice } from '../utils/salesTax';
 import { getSaleBalanceDue } from '../utils/saleBalances';
@@ -9,10 +20,15 @@ import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import { matchesSearchTerms, tokenizeSearchTerms } from '../utils/searchTerms';
 import { ERP_INVOICE_PREFERENCES_KEY } from '../utils/erpInvoiceDefaults';
 import { formatWarrantyDuration } from '../utils/warranty';
+import { formatUnitConversionDetail } from '../utils/unitConversion';
+import { formatVoucherNumber, resolveVoucherNumberRule } from '../utils/voucherNumbering';
 import { getPrintDocumentFormat } from '../printTemplates/catalog';
 import { createVoucherTemplateJob, printTemplateJob } from '../printTemplates/render';
 import { AppDateInput } from './AppDateInput';
 import { CustomerFormModal } from './CustomerFormModal';
+import { QuotationDetailsModal } from './QuotationDetailsModal';
+import { QuotationHistoryModal } from './QuotationHistoryModal';
+import { QuotationSummaryModal } from './QuotationSummaryModal';
 import {
   createEmptyErpRow,
   ensureErpRowCapacity,
@@ -30,6 +46,7 @@ interface ErpSalesViewProps {
   products: Product[];
   customers: Customer[];
   sales: Sale[];
+  salesDrafts?: Sale[];
   purchases: PurchaseEntry[];
   settings: StoreSettings;
   ticket: ErpTicketTab;
@@ -51,11 +68,21 @@ interface ErpSalesViewProps {
   onOpenCustomerLedger?: (customerId: number) => void;
   salesOrders?: SalesOrder[];
   onOpenSalesOrders?: () => void;
+  onOpenSalesQuotations?: () => void;
+  onOpenSalesReturn?: () => void;
   onConvertSalesOrder?: (orderId: number) => Promise<{ order: SalesOrder; sale: Sale }>;
-  documentMode?: 'sale' | 'sales-order';
+  documentMode?: 'sale' | 'sales-order' | 'sales-quotation';
   cashierName?: string;
   onSaveSalesOrder?: (input: CreateSalesOrderInput, editingOrderId?: number) => Promise<SalesOrder>;
+  onDeleteSalesOrder?: (orderId: number) => Promise<void>;
+  onLoadSalesOrdersToSales?: (orders: SalesOrder[]) => void;
   onSalesOrdersInvoiced?: (orderIds: number[], sale: Sale) => void;
+  salesQuotations?: SalesQuotation[];
+  onSaveSalesQuotation?: (input: CreateSalesQuotationInput, editingQuotationId?: number) => Promise<SalesQuotation>;
+  onDeleteSalesQuotation?: (quotationId: number) => Promise<void>;
+  onLoadSalesQuotationsToSales?: (quotations: SalesQuotation[]) => void;
+  onConvertSalesQuotationToOrder?: (quotationId: number) => Promise<{ quotation: SalesQuotation; order: SalesOrder }>;
+  onSalesQuotationsInvoiced?: (quotationIds: number[], sale: Sale) => void;
 }
 
 type GridField = 'barcode' | 'productSearch' | 'quantity' | 'unit' | 'unitPrice';
@@ -303,6 +330,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   products,
   customers,
   sales,
+  salesDrafts = [],
   purchases,
   settings,
   ticket,
@@ -324,13 +352,25 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   onOpenCustomerLedger,
   salesOrders = [],
   onOpenSalesOrders,
+  onOpenSalesQuotations,
+  onOpenSalesReturn,
   onConvertSalesOrder,
   documentMode = 'sale',
   cashierName = 'System',
   onSaveSalesOrder,
+  onDeleteSalesOrder,
+  onLoadSalesOrdersToSales,
   onSalesOrdersInvoiced,
+  salesQuotations = [],
+  onSaveSalesQuotation,
+  onDeleteSalesQuotation,
+  onLoadSalesQuotationsToSales,
+  onConvertSalesQuotationToOrder,
+  onSalesQuotationsInvoiced,
 }) => {
   const isSalesOrderMode = documentMode === 'sales-order';
+  const isSalesQuotationMode = documentMode === 'sales-quotation';
+  const isNonSaleDocumentMode = isSalesOrderMode || isSalesQuotationMode;
   const { isRtl } = useLanguage();
   const currency = settings.currencySymbol || 'SAR';
   const decimalPlaces = settings.decimalPoints ?? 2;
@@ -368,6 +408,10 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   };
   const setCashTendered = (nextCash: string) => {
     onUpdateTicket((current) => ({ ...current, cashTendered: nextCash }));
+  };
+  const employeeName = ticket.employeeName || '';
+  const setEmployeeName = (nextEmployee: string) => {
+    onUpdateTicket((current) => ({ ...current, employeeName: nextEmployee }));
   };
   const setNotes = (nextNotes: string) => {
     onUpdateTicket((current) => ({ ...current, notes: nextNotes }));
@@ -408,8 +452,22 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   const [pendingOrdersSearch, setPendingOrdersSearch] = useState('');
   const [selectedPendingOrderIds, setSelectedPendingOrderIds] = useState<number[]>([]);
   const [salesOrderSavedNotice, setSalesOrderSavedNotice] = useState<string | null>(null);
+  const [quotationHeader, setQuotationHeader] = useState('Sales Quotation');
+  const [validUntilDate, setValidUntilDate] = useState('');
+  const [quotationsModalOpen, setQuotationsModalOpen] = useState(false);
+  const [quotationsModalFilter, setQuotationsModalFilter] = useState<'pending' | 'past'>('pending');
+  const [quotationsSearch, setQuotationsSearch] = useState('');
+  const [salesQuotationSavedNotice, setSalesQuotationSavedNotice] = useState<string | null>(null);
+  const [convertingQuotationId, setConvertingQuotationId] = useState<number | null>(null);
+  const [quotationSummaryModalTarget, setQuotationSummaryModalTarget] = useState<SalesQuotation | null>(null);
+  const [quotationHistoryModalOpen, setQuotationHistoryModalOpen] = useState(false);
+  const [quotationExtraDetails, setQuotationExtraDetails] = useState<QuotationExtraSection[]>([]);
+  const [quotationDetailsModalOpen, setQuotationDetailsModalOpen] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const createMenuRef = useRef<HTMLDivElement | null>(null);
   const [printingSaleId, setPrintingSaleId] = useState<number | null>(null);
   const [deletingDraftId, setDeletingDraftId] = useState<number | null>(null);
+  const [deletingPendingOrderId, setDeletingPendingOrderId] = useState<number | null>(null);
   const [preferenceLoad] = useState(() =>
     loadErpInvoicePreferences(
       settings.allowInvoiceDateEdit === true,
@@ -495,10 +553,10 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
 
   const draftSales = useMemo(
     () =>
-      sales
-        .filter((sale) => sale.status === 'DRAFT' && sale.appScreenMode !== 'flyerp')
+      salesDrafts
+        .filter((sale) => sale.appScreenMode !== 'flyerp')
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
-    [sales]
+    [salesDrafts]
   );
 
   const filteredDraftSales = useMemo(() => {
@@ -894,7 +952,25 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     activeInvoiceRow && activeInvoiceRow.productId !== null
       ? productsById.get(activeInvoiceRow.productId)
       : undefined;
-  const displayedInvoiceNumber = ticket.invoiceNumber || ticket.editingReceiptNumber;
+  const upcomingSalesInvoiceNumber = formatVoucherNumber(
+    resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice'),
+    resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice').nextNumber
+  );
+  const upcomingSalesOrderNumber = formatVoucherNumber(
+    resolveVoucherNumberRule(settings.voucherNumbering, 'salesOrder'),
+    resolveVoucherNumberRule(settings.voucherNumbering, 'salesOrder').nextNumber
+  );
+  const upcomingSalesQuotationNumber = formatVoucherNumber(
+    resolveVoucherNumberRule(settings.voucherNumbering, 'salesQuotation'),
+    resolveVoucherNumberRule(settings.voucherNumbering, 'salesQuotation').nextNumber
+  );
+  const editingSaleRecord = ticket.editingSaleId
+    ? (salesDrafts.find(
+        (sale) => sale.id === ticket.editingSaleId && sale.receiptNumber === ticket.editingReceiptNumber
+      ) || sales.find((sale) => sale.id === ticket.editingSaleId))
+    : undefined;
+  const isEditingDraft = editingSaleRecord?.status === 'DRAFT';
+  const displayedInvoiceNumber = ticket.invoiceNumber || (isEditingDraft ? undefined : ticket.editingReceiptNumber);
   const invoiceHistory = useMemo(
     () =>
       sales
@@ -918,7 +994,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     Boolean(invoicePreferences.itemHistoryPopup && activeProduct) &&
     !isNavigatedInvoiceReadOnly &&
     productSummaryDismissedRowId !== activeInvoiceRow?.id;
-  const headerInvoiceNumber = displayedInvoiceNumber;
+  const headerInvoiceNumber = displayedInvoiceNumber || upcomingSalesInvoiceNumber;
   const navigateInvoiceHistory = (direction: 'previous' | 'next') => {
     if (!onLoadDraft || invoiceHistory.length === 0) return;
     const targetIndex =
@@ -1014,24 +1090,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     };
   }, [activeProduct, invoicePreferences.itemHistoryPopup, purchases, sales]);
   const hasBillableRow = rows.some((row) => row.productId !== null);
-  useEffect(() => {
-    if (
-      ticket.editingSaleId ||
-      ticket.invoiceNumber ||
-      !hasBillableRow
-    ) {
-      return;
-    }
-    const currentTicket = ticketRef.current;
-    void ensureInvoiceNumber(currentTicket).catch((requestError: unknown) => {
-      if (activeTicketIdRef.current !== currentTicket.id) return;
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : 'Failed to issue an invoice number.'
-      );
-    });
-  }, [ensureInvoiceNumber, hasBillableRow, ticket.editingSaleId, ticket.id, ticket.invoiceNumber]);
+  // Invoice numbers are issued on invoice completion so drafts and abandoned tickets never skip numbers.
   useEffect(() => {
     const isB2B = Boolean(customer?.vatNumber && /^\d{15}$/.test(customer.vatNumber.trim()));
     onInvoiceTypeChange?.(isB2B ? 'B2B' : 'B2C');
@@ -1549,8 +1608,15 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     advanceToNextLine = false,
     fromBarcodeScan = false
   ) => {
-    const unit = getUnitDetails(product, unitId);
-    const selectedUnit = product.multiUnits?.find((entry) => entry.id === unitId);
+    const resolvedUnitId =
+      !unitId &&
+      !fromBarcodeScan &&
+      product.defaultSalesUnitId &&
+      product.multiUnits?.some((entry) => entry.id === product.defaultSalesUnitId)
+        ? product.defaultSalesUnitId
+        : unitId;
+    const unit = getUnitDetails(product, resolvedUnitId);
+    const selectedUnit = product.multiUnits?.find((entry) => entry.id === resolvedUnitId);
     const taxRate = product.taxRate ?? settings.taxRate;
     const unitRateValue = convertErpUnitPriceTaxMode(
       unit.price,
@@ -1565,7 +1631,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
           (entry) =>
             entry.id !== row.id &&
             entry.productId === product.id &&
-            entry.unitId === unitId
+            entry.unitId === resolvedUnitId
         )
       : undefined;
     if (duplicateRow) {
@@ -1612,7 +1678,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
           productId: product.id,
           barcode: selectedUnit?.barcode || product.barcode,
           productSearch: isRtl ? product.nameAr || product.name : product.name,
-          unitId,
+          unitId: resolvedUnitId,
           quantity: String((Number.isFinite(currentQuantity) ? currentQuantity : 0) + 1),
           unitPrice: currentDuplicate.unitPrice || unitRate,
         };
@@ -1651,7 +1717,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       productId: product.id,
       productSearch: isRtl ? product.nameAr || product.name : product.name,
       barcode: selectedUnit?.barcode || product.barcode,
-      unitId,
+      unitId: resolvedUnitId,
       unitPrice: unitRate,
     });
     setProductSearchOpenRowId(null);
@@ -1794,7 +1860,77 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     setSaving(true);
     setSavingAsDraft(asDraft);
     setSalesOrderSavedNotice(null);
+    setSalesQuotationSavedNotice(null);
     try {
+      if (isSalesQuotationMode && onSaveSalesQuotation) {
+        const savedQuotation = await onSaveSalesQuotation(
+          {
+            quotationHeader: quotationHeader.trim() || 'Sales Quotation',
+            quotationDate: invoiceDate || new Date().toISOString().slice(0, 10),
+            validUntilDate: validUntilDate || undefined,
+            extraDetails: quotationExtraDetails,
+            status: asDraft ? 'draft' : 'sent',
+            customerId: customer ? customer.id : undefined,
+            customerName: customer?.name || settings.defaultCustomer || 'Walk-in Customer',
+            customerPhone: customer?.phone || undefined,
+            customerTaxNumber: customer?.vatNumber || undefined,
+            invoiceType: customer?.vatNumber ? 'b2b' : 'b2c',
+            taxType: invoiceTaxType,
+            subtotal: totals.subtotal,
+            discountAmount: totals.discountAmount,
+            taxAmount: totals.tax,
+            total: totals.total,
+            paymentMethod,
+            notes: notes.trim() || undefined,
+            cashierName,
+            employeeName: employeeName.trim() || undefined,
+            items: billableRows.map((row) => {
+              const prod = products.find((p) => p.id === row.productId);
+              const qty = Number(row.quantity);
+              const price = Number(row.unitPrice);
+              const lineGross = qty * price;
+              const rate = prod?.taxRate ?? settings.taxRate ?? 15;
+              const lineTax =
+                invoiceTaxType === 'inclusive'
+                  ? rate > 0
+                    ? Math.round(((lineGross * rate) / (100 + rate) + Number.EPSILON) * 100) / 100
+                    : 0
+                  : rate > 0
+                    ? Math.round(((lineGross * rate) / 100 + Number.EPSILON) * 100) / 100
+                    : 0;
+              return {
+                productId: row.productId!,
+                sku: row.barcode || prod?.sku || '',
+                productName: prod?.name || row.productSearch,
+                nameAr: prod?.nameAr,
+                quantity: qty,
+                unitPrice: price,
+                discountAmount: 0,
+                taxAmount: lineTax,
+                lineTotal:
+                  invoiceTaxType === 'inclusive' ? lineGross : lineGross + lineTax,
+                unitName: prod?.unit,
+              };
+            }),
+          },
+          ticket.editingSaleId
+        );
+        onCompleteTicket();
+        setQuotationHeader('Sales Quotation');
+        setValidUntilDate('');
+        setQuotationExtraDetails([]);
+        setCustomerSearch('');
+        setCustomerSearchOpen(false);
+        setProductSearchOpenRowId(null);
+        setError(null);
+        setSalesQuotationSavedNotice(
+          isRtl
+            ? `تم حفظ عرض السعر ${savedQuotation.quotationNumber}`
+            : `Saved Sales Quotation ${savedQuotation.quotationNumber}`
+        );
+        return;
+      }
+
       if (isSalesOrderMode && onSaveSalesOrder) {
         const savedOrder = await onSaveSalesOrder(
           {
@@ -1817,6 +1953,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             paymentMethod,
             notes: notes.trim() || undefined,
             cashierName,
+            employeeName: employeeName.trim() || undefined,
             items: billableRows.map((row) => {
               const prod = products.find((p) => p.id === row.productId);
               const qty = Number(row.quantity);
@@ -1861,10 +1998,20 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
         return;
       }
 
-      const invoiceNumber = ticket.editingReceiptNumber || await ensureInvoiceNumber(ticket);
-      const endpoint = ticket.editingSaleId
-        ? `/api/sales/${ticket.editingSaleId}/invoice`
-        : '/api/sales';
+      const invoiceNumber = asDraft
+        ? ticket.editingReceiptNumber || undefined
+        : ticket.editingSaleId
+          ? isEditingDraft
+            ? undefined
+            : ticket.editingReceiptNumber
+          : await ensureInvoiceNumber(ticket);
+      const endpoint = isEditingDraft && ticket.editingSaleId
+        ? `/api/sales-drafts/${ticket.editingSaleId}`
+        : asDraft
+          ? '/api/sales-drafts'
+          : ticket.editingSaleId
+            ? `/api/sales/${ticket.editingSaleId}/invoice`
+            : '/api/sales';
       const method = ticket.editingSaleId ? 'PUT' : 'POST';
       const response = await fetch(endpoint, {
         method,
@@ -1873,12 +2020,16 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
           appScreenMode: 'erp',
           status: asDraft ? 'DRAFT' : 'COMPLETED',
           taxType: invoiceTaxType,
-          invoiceNumber,
+          ...(invoiceNumber ? { invoiceNumber } : {}),
           customerId: customer ? customer.id : null,
           customerName: customer?.name || settings.defaultCustomer,
+          employeeName: employeeName.trim() || undefined,
           ...(invoicePreferences.allowInvoiceDateEdit ? { invoiceDate } : {}),
           ...(!asDraft && ticket.sourceOrderIds?.length
             ? { sourceOrderIds: ticket.sourceOrderIds }
+            : {}),
+          ...(!asDraft && ticket.sourceQuotationIds?.length
+            ? { sourceQuotationIds: ticket.sourceQuotationIds }
             : {}),
           discountType,
           discountValue: Math.max(0, Number(discountValue) || 0),
@@ -1944,6 +2095,9 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       if (result.sale.status === 'COMPLETED' && ticket.sourceOrderIds?.length) {
         onSalesOrdersInvoiced?.(ticket.sourceOrderIds, result.sale);
       }
+      if (result.sale.status === 'COMPLETED' && ticket.sourceQuotationIds?.length) {
+        onSalesQuotationsInvoiced?.(ticket.sourceQuotationIds, result.sale);
+      }
       onCompleteTicket();
       setCustomerSearch('');
       setCustomerSearchOpen(false);
@@ -1961,6 +2115,11 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     }
   };
   submitInvoiceRef.current = submitInvoice;
+
+  const handlePrintQuotation = (q: SalesQuotation) => {
+    setError(null);
+    setQuotationSummaryModalTarget(q);
+  };
 
   const handlePrintSale = async (saleId: number, fallbackError: string) => {
     setPrintingSaleId(saleId);
@@ -2089,7 +2248,11 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             />
           </td>
         );
-      case 'itemName':
+      case 'itemName': {
+        const unitConversionDetail =
+          product && selectedUnit
+            ? formatUnitConversionDetail(selectedUnit.name, selectedUnit.unitsPerBase, product.unit)
+            : '';
         return (
           <td key={column} className="border-b border-e border-slate-200 p-0">
             <div className="relative">
@@ -2162,6 +2325,11 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 aria-label={isRtl ? 'اسم الصنف' : 'Product name'}
                 className="w-full border-0 bg-transparent px-2 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-inset focus:ring-blue-600 disabled:text-slate-400"
               />
+              {unitConversionDetail && (
+                <div className="px-2 pb-1 text-[10px] font-semibold text-blue-700">
+                  {unitConversionDetail}
+                </div>
+              )}
               {productSearchOpenRowId === row.id && matchingProducts.length > 0 && canEdit && (
                 <div
                   data-erp-product-suggestions-for={row.id}
@@ -2224,6 +2392,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             </div>
           </td>
         );
+      }
       case 'arabicName':
         return (
           <td key={column} className="border-b border-e border-slate-200 px-2 py-2 text-right text-xs">
@@ -2412,22 +2581,45 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-bold text-slate-900">
-                  {isSalesOrderMode
+                  {isSalesQuotationMode
                     ? isRtl
-                      ? 'إدخال طلب مبيعات'
-                      : 'Sales Order Entry'
-                    : isRtl
-                      ? 'فاتورة مبيعات'
-                      : 'Sales Invoice Entry'}
+                      ? 'إدخال عرض سعر'
+                      : 'Sales Quotation Entry'
+                    : isSalesOrderMode
+                      ? isRtl
+                        ? 'إدخال طلب مبيعات'
+                        : 'Sales Order Entry'
+                      : isRtl
+                        ? 'فاتورة مبيعات'
+                        : 'Sales Invoice Entry'}
                 </h1>
-                <span className="inline-flex items-center rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
-                  {isSalesOrderMode
-                    ? ticket.editingReceiptNumber || (isRtl ? 'طلب جديد' : 'New Order')
-                    : isRtl
-                      ? `فاتورة #${ticket.tabNumber}`
-                      : ticket.label}
+                <span className="inline-flex items-center rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-violet-800">
+                  {isSalesQuotationMode
+                    ? ticket.editingReceiptNumber || upcomingSalesQuotationNumber
+                    : isSalesOrderMode
+                      ? ticket.editingReceiptNumber || upcomingSalesOrderNumber
+                      : isEditingDraft && editingSaleRecord
+                        ? isRtl
+                          ? `مسودة ${editingSaleRecord.receiptNumber}`
+                          : `Draft ${editingSaleRecord.receiptNumber}`
+                        : isRtl
+                          ? `فاتورة #${ticket.tabNumber}`
+                          : ticket.label}
                 </span>
-                {!isSalesOrderMode && (headerInvoiceNumber || invoiceHistory.length > 0) && (
+                {isSalesQuotationMode && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
+                    <span>{isRtl ? 'عنوان العرض:' : 'Header:'}</span>
+                    <input
+                      type="text"
+                      value={quotationHeader}
+                      onChange={(event) => setQuotationHeader(event.target.value)}
+                      placeholder="Sales Quotation"
+                      aria-label={isRtl ? 'عنوان عرض السعر' : 'Quotation Header'}
+                      className="h-7 w-44 rounded-md border border-slate-300 bg-white px-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                  </label>
+                )}
+                {!isNonSaleDocumentMode && (headerInvoiceNumber || invoiceHistory.length > 0) && (
                   <div
                     dir={isRtl ? 'rtl' : 'ltr'}
                     data-erp-invoice-navigation
@@ -2503,17 +2695,95 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                   ? isRtl
                     ? 'عرض فقط · اختر تعديل الفاتورة لإجراء تغييرات'
                     : 'Read-only · Choose Edit Invoice to make changes'
-                  : isSalesOrderMode
+                  : isSalesQuotationMode
                     ? isRtl
-                      ? 'aptERP · طلبات المبيعات · حفظ Alt+S · مسودة Alt+D'
-                      : 'aptERP · Sales Orders · Save Alt+S · Draft Alt+D'
-                    : isRtl
-                      ? 'aptERP · المبيعات · حفظ Alt+S · مسودة Alt+D'
-                      : 'aptERP · Sales · Save Alt+S · Draft Alt+D'}
+                      ? 'aptERP · عروض الأسعار · حفظ Alt+S · مسودة Alt+D'
+                      : 'aptERP · Sales Quotations · Save Alt+S · Draft Alt+D'
+                    : isSalesOrderMode
+                      ? isRtl
+                        ? 'aptERP · طلبات المبيعات · حفظ Alt+S · مسودة Alt+D'
+                        : 'aptERP · Sales Orders · Save Alt+S · Draft Alt+D'
+                      : isRtl
+                        ? 'aptERP · المبيعات · حفظ Alt+S · مسودة Alt+D'
+                        : 'aptERP · Sales · Save Alt+S · Draft Alt+D'}
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {!isNonSaleDocumentMode && (onOpenSalesOrders || onOpenSalesQuotations || onOpenSalesReturn) && (
+              <div
+                ref={createMenuRef}
+                className="relative"
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    setCreateMenuOpen(false);
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setCreateMenuOpen((open) => !open)}
+                  aria-expanded={createMenuOpen}
+                  aria-haspopup="menu"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-blue-600 bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{isRtl ? 'إنشاء' : 'Create'}</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-85" />
+                </button>
+                {createMenuOpen && (
+                  <div
+                    role="menu"
+                    className={`absolute top-full z-40 mt-1.5 w-48 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg ${
+                      isRtl ? 'left-0' : 'right-0'
+                    }`}
+                  >
+                    {onOpenSalesOrders && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCreateMenuOpen(false);
+                          onOpenSalesOrders();
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-start text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-800"
+                      >
+                        <ClipboardList className="h-3.5 w-3.5 text-blue-600" />
+                        <span>{isRtl ? 'طلب مبيعات' : 'Sales Order'}</span>
+                      </button>
+                    )}
+                    {onOpenSalesQuotations && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCreateMenuOpen(false);
+                          onOpenSalesQuotations();
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-start text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-800"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>{isRtl ? 'عرض سعر' : 'Sales Quotation'}</span>
+                      </button>
+                    )}
+                    {onOpenSalesReturn && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setCreateMenuOpen(false);
+                          onOpenSalesReturn();
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-start text-xs font-medium text-slate-700 hover:bg-amber-50 hover:text-amber-800"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
+                        <span>{isRtl ? 'مرتجع مبيعات' : 'Sales Return'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -2552,7 +2822,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 {isRtl ? 'إعادة طباعة' : 'Reprint'}
               </button>
             )}
-            {onOpenSalesHistory && (
+            {!isNonSaleDocumentMode && onOpenSalesHistory && (
               <button
                 type="button"
                 onClick={onOpenSalesHistory}
@@ -2562,20 +2832,175 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 {isRtl ? 'سجل المبيعات' : 'Sales History'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setPendingOrdersModalOpen(true)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
-            >
-              <ClipboardList className="h-3.5 w-3.5" />
-              <span>{isRtl ? 'الطلبات المعلقة' : 'Pending Orders'}</span>
-              {salesOrders.filter((o) => o.status === 'draft' || o.status === 'confirmed').length > 0 && (
-                <span className="rounded-full bg-blue-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-blue-950">
-                  {salesOrders.filter((o) => o.status === 'draft' || o.status === 'confirmed').length}
-                </span>
-              )}
-            </button>
-            {!isSalesOrderMode && (
+            {!isSalesQuotationMode && (
+              <button
+                type="button"
+                onClick={() => setPendingOrdersModalOpen(true)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+              >
+                <ClipboardList className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'الطلبات المعلقة' : 'Pending Orders'}</span>
+                {salesOrders.filter((o) => o.status === 'draft' || o.status === 'confirmed').length > 0 && (
+                  <span className="rounded-full bg-blue-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-blue-950">
+                    {salesOrders.filter((o) => o.status === 'draft' || o.status === 'confirmed').length}
+                  </span>
+                )}
+              </button>
+            )}
+            {isSalesQuotationMode && (
+              <button
+                type="button"
+                onClick={() => setQuotationDetailsModalOpen(true)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+              >
+                <ClipboardList className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'التفاصيل' : 'Details'}</span>
+                {quotationExtraDetails.length > 0 && (
+                  <span className="rounded-full bg-blue-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-blue-950">
+                    {quotationExtraDetails.length}
+                  </span>
+                )}
+              </button>
+            )}
+            {isSalesQuotationMode && (
+              <button
+                type="button"
+                disabled={!hasBillableRow}
+                onClick={() => {
+                  const printableRows = rows.filter(
+                    (row) => row.productId !== null && Number(row.quantity) > 0
+                  );
+                  const previewQuotation: SalesQuotation = {
+                    id: ticket.editingSaleId || 0,
+                    quotationNumber: ticket.editingReceiptNumber || upcomingSalesQuotationNumber,
+                    quotationHeader: quotationHeader.trim() || 'Sales Quotation',
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                    quotationDate: invoiceDate || new Date().toISOString().slice(0, 10),
+                    validUntilDate: validUntilDate || undefined,
+                    status: 'sent',
+                    customerId: customer?.id,
+                    customerName: customer?.name || settings.defaultCustomer || 'Walk-in Customer',
+                    customerPhone: customer?.phone || undefined,
+                    customerTaxNumber: customer?.vatNumber || undefined,
+                    invoiceType: customer?.vatNumber ? 'b2b' : 'b2c',
+                    taxType: invoiceTaxType,
+                    subtotal: totals.subtotal,
+                    discountAmount: totals.discountAmount,
+                    taxAmount: totals.tax,
+                    total: totals.total,
+                    paymentMethod,
+                    notes: notes.trim() || undefined,
+                    cashierName,
+                    extraDetails: quotationExtraDetails,
+                    items: printableRows.map((row, idx) => {
+                      const prod = products.find((p) => p.id === row.productId);
+                      const qty = Number(row.quantity);
+                      const price = Number(row.unitPrice);
+                      const lineGross = qty * price;
+                      const rate = prod?.taxRate ?? settings.taxRate ?? 15;
+                      const lineTax =
+                        invoiceTaxType === 'inclusive'
+                          ? rate > 0
+                            ? Math.round(((lineGross * rate) / (100 + rate) + Number.EPSILON) * 100) / 100
+                            : 0
+                          : rate > 0
+                            ? Math.round(((lineGross * rate) / 100 + Number.EPSILON) * 100) / 100
+                            : 0;
+                      return {
+                        id: idx + 1,
+                        quotationId: ticket.editingSaleId || 0,
+                        productId: row.productId!,
+                        sku: row.barcode || prod?.sku || '',
+                        productName: prod?.name || row.productSearch,
+                        nameAr: prod?.nameAr,
+                        quantity: qty,
+                        unitPrice: price,
+                        discountAmount: 0,
+                        taxAmount: lineTax,
+                        lineTotal: invoiceTaxType === 'inclusive' ? lineGross : lineGross + lineTax,
+                        unitName: prod?.unit,
+                      };
+                    }),
+                  };
+                  handlePrintQuotation(previewQuotation);
+                }}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'طباعة العرض' : 'Print'}</span>
+              </button>
+            )}
+            {isSalesQuotationMode && ticket.editingSaleId && onConvertSalesQuotationToOrder && (
+              <button
+                type="button"
+                disabled={convertingQuotationId === ticket.editingSaleId}
+                onClick={async () => {
+                  if (!ticket.editingSaleId) return;
+                  setConvertingQuotationId(ticket.editingSaleId);
+                  setError(null);
+                  try {
+                    const { quotation, order } = await onConvertSalesQuotationToOrder(ticket.editingSaleId);
+                    onCompleteTicket();
+                    setQuotationHeader('Sales Quotation');
+                    setValidUntilDate('');
+                    setSalesQuotationSavedNotice(
+                      isRtl
+                        ? `تم تحويل عرض السعر ${quotation.quotationNumber} إلى طلب مبيعات ${order.orderNumber}`
+                        : `Converted ${quotation.quotationNumber} to Sales Order ${order.orderNumber}`
+                    );
+                  } catch (err) {
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : isRtl
+                          ? 'فشل تحويل عرض السعر إلى طلب مبيعات.'
+                          : 'Failed to convert quotation to sales order.'
+                    );
+                  } finally {
+                    setConvertingQuotationId(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-violet-300 bg-violet-50 px-3 py-1.5 text-xs font-semibold text-violet-900 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ClipboardList className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'تحويل لطلب مبيعات' : 'Convert to Sales Order'}</span>
+              </button>
+            )}
+            {(isSalesQuotationMode || (isSalesOrderMode && salesQuotations.some((q) => q.status === 'draft' || q.status === 'sent'))) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuotationsModalFilter('pending');
+                  setQuotationsModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'المعلقة' : 'Pending'}</span>
+                {salesQuotations.filter((q) => q.status === 'draft' || q.status === 'sent').length > 0 && (
+                  <span className="rounded-full bg-emerald-200/80 px-1.5 py-0.2 font-mono text-[10px] font-bold text-emerald-950">
+                    {salesQuotations.filter((q) => q.status === 'draft' || q.status === 'sent').length}
+                  </span>
+                )}
+              </button>
+            )}
+            {isSalesQuotationMode && (
+              <button
+                type="button"
+                onClick={() => setQuotationHistoryModalOpen(true)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>{isRtl ? 'عروض الأسعار السابقة' : 'Past Quotations'}</span>
+                {salesQuotations.filter((q) => q.status === 'accepted' || q.status === 'invoiced' || q.status === 'cancelled').length > 0 && (
+                  <span className="rounded-full bg-slate-200 px-1.5 py-0.2 font-mono text-[10px] font-bold text-slate-800">
+                    {salesQuotations.filter((q) => q.status === 'accepted' || q.status === 'invoiced' || q.status === 'cancelled').length}
+                  </span>
+                )}
+              </button>
+            )}
+            {!isNonSaleDocumentMode && (
               <button
                 type="button"
                 onClick={() => setDraftsModalOpen(true)}
@@ -2611,7 +3036,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             disabled={isNavigatedInvoiceReadOnly}
             className="flex min-h-0 min-w-0 flex-1 flex-col"
           >
-          <div className="grid shrink-0 grid-cols-1 gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid shrink-0 grid-cols-1 gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 sm:grid-cols-2 lg:grid-cols-5">
             <div className="relative min-w-0 lg:col-span-2">
               <label htmlFor="erp-sale-customer" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
                 {isRtl ? 'العميل' : 'Customer'}
@@ -2719,31 +3144,62 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
 
             <div>
               <label htmlFor="erp-sale-date" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
-                {isRtl ? 'تاريخ الفاتورة' : 'Invoice Date'}
+                {isSalesQuotationMode
+                  ? (isRtl ? 'تاريخ العرض' : 'Quotation Date')
+                  : (isRtl ? 'تاريخ الفاتورة' : 'Invoice Date')}
               </label>
               <AppDateInput
                 id="erp-sale-date"
                 value={invoiceDate}
-                disabled={!invoicePreferences.allowInvoiceDateEdit}
+                disabled={!isSalesQuotationMode && !invoicePreferences.allowInvoiceDateEdit}
                 onChange={setInvoiceDate}
                 className="w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
 
+            {isSalesQuotationMode ? (
+              <div>
+                <label htmlFor="erp-quotation-valid-until" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                  {isRtl ? 'صالح حتى' : 'Valid Until'}
+                </label>
+                <AppDateInput
+                  id="erp-quotation-valid-until"
+                  value={validUntilDate}
+                  onChange={setValidUntilDate}
+                  className="w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="erp-sale-payment" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                  {isRtl ? 'طريقة الدفع' : 'Payment Method'}
+                </label>
+                <select
+                  id="erp-sale-payment"
+                  value={paymentMethod}
+                  onChange={(event) => setPaymentMethod(event.target.value as 'Cash' | 'Card' | 'Credit')}
+                  className="w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-blue-700 focus:outline-none"
+                >
+                  <option value="Cash">{isRtl ? 'نقداً' : 'Cash'}</option>
+                  <option value="Card">{isRtl ? 'بطاقة' : 'Card'}</option>
+                  <option value="Credit">{isRtl ? 'آجل' : 'Credit'}</option>
+                </select>
+              </div>
+            )}
+
             <div>
-              <label htmlFor="erp-sale-payment" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
-                {isRtl ? 'طريقة الدفع' : 'Payment Method'}
+              <label htmlFor="erp-sale-employee" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                {isRtl ? 'الموظف' : 'Employee'}
               </label>
-              <select
-                id="erp-sale-payment"
-                value={paymentMethod}
-                onChange={(event) => setPaymentMethod(event.target.value as 'Cash' | 'Card' | 'Credit')}
-                className="w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-blue-700 focus:outline-none"
-              >
-                <option value="Cash">{isRtl ? 'نقداً' : 'Cash'}</option>
-                <option value="Card">{isRtl ? 'بطاقة' : 'Card'}</option>
-                <option value="Credit">{isRtl ? 'آجل' : 'Credit'}</option>
-              </select>
+              <input
+                id="erp-sale-employee"
+                type="text"
+                disabled={isNavigatedInvoiceReadOnly}
+                value={employeeName}
+                onChange={(event) => setEmployeeName(event.target.value)}
+                placeholder={isRtl ? 'اسم الموظف...' : 'Employee name...'}
+                className="w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+              />
             </div>
           </div>
 
@@ -2759,6 +3215,18 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSalesOrderSavedNotice(null)}
+                className="text-emerald-700 hover:text-emerald-950"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          {salesQuotationSavedNotice && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-800">
+              <span>{salesQuotationSavedNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSalesQuotationSavedNotice(null)}
                 className="text-emerald-700 hover:text-emerald-950"
               >
                 <X className="h-3.5 w-3.5" />
@@ -3097,7 +3565,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 </div>
               </div>
 
-              {paymentMethod === 'Cash' && (
+              {!isSalesQuotationMode && paymentMethod === 'Cash' && (
                 <div>
                   <label htmlFor="erp-sale-tendered" className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-600">
                     {isRtl ? 'المبلغ المستلم' : 'Amount Tendered'}
@@ -3119,7 +3587,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
 
               <div
                 className={
-                  paymentMethod === 'Cash'
+                  !isSalesQuotationMode && paymentMethod === 'Cash'
                     ? 'col-span-2 sm:col-span-1'
                     : 'col-span-2 sm:col-span-2'
                 }
@@ -3133,7 +3601,11 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                   disabled={isNavigatedInvoiceReadOnly}
                   value={notes}
                   onChange={(event) => setNotes(event.target.value)}
-                  placeholder={isRtl ? 'ملاحظات الفاتورة الاختيارية...' : 'Optional invoice notes...'}
+                  placeholder={
+                    isSalesQuotationMode
+                      ? (isRtl ? 'شروط العرض، الصلاحية، أو ملاحظات التسليم...' : 'Quotation terms, validity, or delivery notes...')
+                      : (isRtl ? 'ملاحظات الفاتورة الاختيارية...' : 'Optional invoice notes...')
+                  }
                   className="w-full rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
                 />
               </div>
@@ -3188,7 +3660,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                       {currency} {totals.total.toFixed(decimalPlaces)}
                     </td>
                   </tr>
-                  {changeAmount > 0 && (
+                  {!isSalesQuotationMode && changeAmount > 0 && (
                     <tr>
                       <th scope="row" className={`py-0.5 text-[11px] font-medium text-emerald-700 ${isRtl ? 'text-right' : 'text-left'}`}>
                         {isRtl ? 'الباقي للعميل:' : 'Change:'}
@@ -3235,13 +3707,17 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                     <Save className="h-4 w-4 shrink-0" />
                     {saving && !savingAsDraft
                       ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
-                      : isSalesOrderMode
+                      : isSalesQuotationMode
                         ? ticket.editingSaleId
-                          ? (isRtl ? 'تحديث الطلب (Alt+S)' : 'Update Order (Alt+S)')
-                          : (isRtl ? 'حفظ الطلب (Alt+S)' : 'Save Order (Alt+S)')
-                        : ticket.editingSaleId
-                          ? (isRtl ? 'إتمام وحفظ الفاتورة (Alt+S)' : 'Complete Invoice (Alt+S)')
-                          : (isRtl ? 'حفظ الفاتورة (Alt+S)' : 'Save Invoice (Alt+S)')}
+                          ? (isRtl ? 'تحديث عرض السعر (Alt+S)' : 'Update Quotation (Alt+S)')
+                          : (isRtl ? 'حفظ عرض السعر (Alt+S)' : 'Save Quotation (Alt+S)')
+                        : isSalesOrderMode
+                          ? ticket.editingSaleId
+                            ? (isRtl ? 'تحديث الطلب (Alt+S)' : 'Update Order (Alt+S)')
+                            : (isRtl ? 'حفظ الطلب (Alt+S)' : 'Save Order (Alt+S)')
+                          : ticket.editingSaleId
+                            ? (isRtl ? 'إتمام وحفظ الفاتورة (Alt+S)' : 'Complete Invoice (Alt+S)')
+                            : (isRtl ? 'حفظ الفاتورة (Alt+S)' : 'Save Invoice (Alt+S)')}
                   </button>
                 </div>
               )}
@@ -3906,6 +4382,12 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                     }
                     const loadOrdersIntoTicket = (ordersToLoad: SalesOrder[]) => {
                       if (ordersToLoad.length === 0) return;
+                      if (onLoadSalesOrdersToSales) {
+                        onLoadSalesOrdersToSales(ordersToLoad);
+                        setSelectedPendingOrderIds([]);
+                        setPendingOrdersModalOpen(false);
+                        return;
+                      }
                       const mergedItems: Array<{
                         productId: number;
                         sku: string;
@@ -4079,6 +4561,40 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                               >
                                 {isRtl ? 'تحميل للمبيعات' : 'Load to Sales'}
                               </button>
+                              {onDeleteSalesOrder && (
+                                <button
+                                  type="button"
+                                  disabled={deletingPendingOrderId === order.id}
+                                  onClick={async () => {
+                                    const confirmed = window.confirm(
+                                      isRtl
+                                        ? `هل تريد بالتأكيد حذف طلب المبيعات ${order.orderNumber}؟ لا يمكن التراجع عن ذلك.`
+                                        : `Are you sure you want to delete sales order ${order.orderNumber}? This cannot be undone.`
+                                    );
+                                    if (!confirmed) return;
+                                    setDeletingPendingOrderId(order.id);
+                                    try {
+                                      await onDeleteSalesOrder(order.id);
+                                      setSelectedPendingOrderIds((prev) => prev.filter((id) => id !== order.id));
+                                    } catch (deleteErr) {
+                                      setError(
+                                        deleteErr instanceof Error
+                                          ? deleteErr.message
+                                          : isRtl
+                                            ? 'تعذر حذف طلب المبيعات.'
+                                            : 'Could not delete sales order.'
+                                      );
+                                    } finally {
+                                      setDeletingPendingOrderId(null);
+                                    }
+                                  }}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                                  title={isRtl ? 'حذف طلب المبيعات' : 'Delete sales order'}
+                                  aria-label={isRtl ? 'حذف طلب المبيعات' : 'Delete sales order'}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
                           );
@@ -4112,6 +4628,12 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                           selectedPendingOrderIds.includes(o.id)
                         );
                         if (picked.length === 0) return;
+                        if (onLoadSalesOrdersToSales) {
+                          onLoadSalesOrdersToSales(picked);
+                          setSelectedPendingOrderIds([]);
+                          setPendingOrdersModalOpen(false);
+                          return;
+                        }
                         const mergedItems: Array<{
                           productId: number;
                           sku: string;
@@ -4332,6 +4854,357 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 </footer>
               </form>
             </div>,
+            document.body
+          )}
+        {quotationsModalOpen &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/50 p-3"
+              role="dialog"
+              aria-modal="true"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) setQuotationsModalOpen(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation();
+                  setQuotationsModalOpen(false);
+                }
+              }}
+            >
+              <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+                <header className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      {quotationsModalFilter === 'past'
+                        ? (isRtl ? 'عروض الأسعار السابقة' : 'Past Quotations')
+                        : (isRtl ? 'عروض الأسعار المعلقة' : 'Pending Quotations')}
+                    </h2>
+                    <p className="text-[11px] text-slate-500">
+                      {quotationsModalFilter === 'past'
+                        ? (isRtl
+                            ? 'عروض الأسعار المحولة أو الملغاة'
+                            : 'Converted or cancelled quotations')
+                        : (isRtl
+                            ? 'اختر عرض سعر للتعديل أو التحميل إلى المبيعات أو الطباعة'
+                            : 'Select a pending quotation to edit, convert, load into Sales, or print')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQuotationsModalOpen(false)}
+                    className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </header>
+
+                <div className="border-b border-slate-200 px-4 py-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={quotationsSearch}
+                      onChange={(e) => setQuotationsSearch(e.target.value)}
+                      placeholder={
+                        isRtl
+                          ? 'بحث برقم العرض أو العنوان أو العميل...'
+                          : 'Search by quotation #, header, customer, or phone...'
+                      }
+                      className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-3">
+                  {(() => {
+                    const qText = quotationsSearch.trim().toLowerCase();
+                    const list = salesQuotations.filter((q) => {
+                      const isPending = q.status === 'draft' || q.status === 'sent';
+                      if (quotationsModalFilter === 'pending' && !isPending) return false;
+                      if (quotationsModalFilter === 'past' && isPending) return false;
+                      if (!qText) return true;
+                      return (
+                        q.quotationNumber.toLowerCase().includes(qText) ||
+                        q.quotationHeader.toLowerCase().includes(qText) ||
+                        q.customerName.toLowerCase().includes(qText) ||
+                        (q.customerPhone || '').toLowerCase().includes(qText)
+                      );
+                    });
+                    if (list.length === 0) {
+                      return (
+                        <div className="py-12 text-center text-xs text-slate-400">
+                          {quotationsModalFilter === 'past'
+                            ? (isRtl ? 'لا توجد عروض أسعار سابقة' : 'No past quotations')
+                            : (isRtl ? 'لا توجد عروض أسعار معلقة' : 'No pending quotations')}
+                        </div>
+                      );
+                    }
+                    const loadQuotationForEdit = (q: SalesQuotation) => {
+                      const loadedRows: ErpSaleRow[] = q.items.map((item, idx) => {
+                        const prod = products.find((p) => p.id === item.productId);
+                        return {
+                          id: idx + 1,
+                          productId: item.productId,
+                          barcode: prod?.barcode || item.sku || '',
+                          productSearch: item.productName,
+                          unitId: '',
+                          quantity: String(item.quantity),
+                          unitPrice: String(item.unitPrice),
+                          remark: '',
+                        };
+                      });
+                      const padded = ensureErpRowCapacity(loadedRows, loadedRows.length + 1);
+                      setQuotationHeader(q.quotationHeader || 'Sales Quotation');
+                      setValidUntilDate(q.validUntilDate || '');
+                      onUpdateTicket((current) => ({
+                        ...current,
+                        editingSaleId: q.id,
+                        editingReceiptNumber: q.quotationNumber,
+                        customerId: q.customerId ?? null,
+                        discountType: 'fixed',
+                        discountValue: String(
+                          Math.round((Number(q.discountAmount || 0) + Number.EPSILON) * 100) / 100
+                        ),
+                        notes: q.notes || '',
+                        paymentMethod: (
+                          q.paymentMethod === 'Card' || q.paymentMethod === 'Credit'
+                            ? q.paymentMethod
+                            : 'Cash'
+                        ) as ErpPaymentMethod,
+                        taxType: q.taxType === 'exclusive' ? 'exclusive' : 'inclusive',
+                        invoiceDate: q.quotationDate || new Date().toISOString().slice(0, 10),
+                        rows: padded.rows,
+                        nextRowId: padded.nextRowId,
+                      }));
+                      setQuotationsModalOpen(false);
+                    };
+                    return (
+                      <div className="space-y-2">
+                        {list.map((q) => (
+                          <div
+                            key={q.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2.5 hover:border-emerald-300"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-xs font-bold text-emerald-700">
+                                  {q.quotationNumber}
+                                </span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                  {q.quotationHeader || 'Sales Quotation'}
+                                </span>
+                                <span className="text-[11px] font-medium text-slate-800">
+                                  {q.customerName}
+                                </span>
+                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-700">
+                                  {q.status}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-slate-500">
+                                {q.quotationDate}
+                                {q.validUntilDate ? ` · ${isRtl ? 'صالح حتى' : 'Valid until'} ${q.validUntilDate}` : ''}
+                                {' · '}
+                                {q.items.length}{' '}
+                                {isRtl ? 'صنف' : q.items.length === 1 ? 'item' : 'items'}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <div className="text-right font-mono text-xs font-bold text-slate-900">
+                                {currency} {q.total.toFixed(decimalPlaces)}
+                              </div>
+                              {isSalesQuotationMode && (
+                                <button
+                                  type="button"
+                                  onClick={() => loadQuotationForEdit(q)}
+                                  className="rounded-md bg-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                                >
+                                  {isRtl ? 'تعديل' : 'Edit'}
+                                </button>
+                              )}
+                              {onConvertSalesQuotationToOrder && (
+                                <button
+                                  type="button"
+                                  disabled={convertingQuotationId === q.id}
+                                  onClick={async () => {
+                                    setConvertingQuotationId(q.id);
+                                    setError(null);
+                                    try {
+                                      const { quotation, order } = await onConvertSalesQuotationToOrder(q.id);
+                                      setQuotationsModalOpen(false);
+                                      setSalesQuotationSavedNotice(
+                                        isRtl
+                                          ? `تم تحويل عرض السعر ${quotation.quotationNumber} إلى طلب مبيعات ${order.orderNumber}`
+                                          : `Converted ${quotation.quotationNumber} to Sales Order ${order.orderNumber}`
+                                      );
+                                    } catch (err) {
+                                      setError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : isRtl
+                                            ? 'فشل تحويل عرض السعر إلى طلب مبيعات.'
+                                            : 'Failed to convert quotation to sales order.'
+                                      );
+                                    } finally {
+                                      setConvertingQuotationId(null);
+                                    }
+                                  }}
+                                  className="rounded-md bg-violet-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                                >
+                                  {isRtl ? 'تحويل لطلب مبيعات' : 'To Sales Order'}
+                                </button>
+                              )}
+                              {onLoadSalesQuotationsToSales && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onLoadSalesQuotationsToSales([q]);
+                                    setQuotationsModalOpen(false);
+                                  }}
+                                  className="rounded-md bg-blue-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800"
+                                >
+                                  {isRtl ? 'تحميل للمبيعات' : 'Load to Sales'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handlePrintQuotation(q)}
+                                title={isRtl ? 'طباعة عرض السعر' : 'Print Quotation'}
+                                className="rounded-md border border-slate-300 bg-white p-1.5 text-slate-600 hover:bg-slate-50"
+                              >
+                                <Printer className="h-3.5 w-3.5" />
+                              </button>
+                              {onDeleteSalesQuotation && (
+                                <button
+                                  type="button"
+                                  onClick={() => void onDeleteSalesQuotation(q.id)}
+                                  title={isRtl ? 'حذف عرض السعر' : 'Delete Quotation'}
+                                  className="rounded-md border border-red-200 bg-red-50 p-1.5 text-red-700 hover:bg-red-100"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
+        {quotationSummaryModalTarget && (
+          <QuotationSummaryModal
+            quotation={quotationSummaryModalTarget}
+            settings={settings}
+            customer={
+              customers.find((c) => c.id === quotationSummaryModalTarget.customerId) ||
+              customers.find((c) => c.name === quotationSummaryModalTarget.customerName)
+            }
+            onClose={() => setQuotationSummaryModalTarget(null)}
+          />
+        )}
+        {quotationHistoryModalOpen &&
+          createPortal(
+            <QuotationHistoryModal
+              quotations={salesQuotations}
+              salesOrders={salesOrders}
+              settings={settings}
+              isSalesQuotationMode={isSalesQuotationMode}
+              convertingQuotationId={convertingQuotationId}
+              onEdit={(q) => {
+                const loadedRows: ErpSaleRow[] = q.items.map((item, idx) => {
+                  const prod = products.find((p) => p.id === item.productId);
+                  return {
+                    id: idx + 1,
+                    productId: item.productId,
+                    barcode: prod?.barcode || item.sku || '',
+                    productSearch: item.productName,
+                    unitId: '',
+                    quantity: String(item.quantity),
+                    unitPrice: String(item.unitPrice),
+                    remark: '',
+                  };
+                });
+                const padded = ensureErpRowCapacity(loadedRows, loadedRows.length + 1);
+                setQuotationHeader(q.quotationHeader || 'Sales Quotation');
+                setValidUntilDate(q.validUntilDate || '');
+                setQuotationExtraDetails(q.extraDetails || []);
+                onUpdateTicket((current) => ({
+                  ...current,
+                  editingSaleId: q.id,
+                  editingReceiptNumber: q.quotationNumber,
+                  customerId: q.customerId ?? null,
+                  discountType: 'fixed',
+                  discountValue: String(
+                    Math.round((Number(q.discountAmount || 0) + Number.EPSILON) * 100) / 100
+                  ),
+                  notes: q.notes || '',
+                  paymentMethod: (
+                    q.paymentMethod === 'Card' || q.paymentMethod === 'Credit'
+                      ? q.paymentMethod
+                      : 'Cash'
+                  ) as ErpPaymentMethod,
+                  taxType: q.taxType === 'exclusive' ? 'exclusive' : 'inclusive',
+                  invoiceDate: q.quotationDate || new Date().toISOString().slice(0, 10),
+                  rows: padded.rows,
+                  nextRowId: padded.nextRowId,
+                }));
+                setQuotationHistoryModalOpen(false);
+              }}
+              onConvertToOrder={
+                onConvertSalesQuotationToOrder
+                  ? async (quotationId) => {
+                      setConvertingQuotationId(quotationId);
+                      setError(null);
+                      try {
+                        const { quotation, order } = await onConvertSalesQuotationToOrder(quotationId);
+                        setSalesQuotationSavedNotice(
+                          isRtl
+                            ? `تم تحويل عرض السعر ${quotation.quotationNumber} إلى طلب مبيعات ${order.orderNumber}`
+                            : `Converted ${quotation.quotationNumber} to Sales Order ${order.orderNumber}`
+                        );
+                      } catch (err) {
+                        setError(
+                          err instanceof Error
+                            ? err.message
+                            : isRtl
+                              ? 'فشل تحويل عرض السعر إلى طلب مبيعات.'
+                              : 'Failed to convert quotation to sales order.'
+                        );
+                      } finally {
+                        setConvertingQuotationId(null);
+                      }
+                    }
+                  : undefined
+              }
+              onLoadToSales={
+                onLoadSalesQuotationsToSales
+                  ? (q) => {
+                      onLoadSalesQuotationsToSales([q]);
+                      setQuotationHistoryModalOpen(false);
+                    }
+                  : undefined
+              }
+              onPrint={(q) => handlePrintQuotation(q)}
+              onDelete={
+                onDeleteSalesQuotation
+                  ? (quotationId) => void onDeleteSalesQuotation(quotationId)
+                  : undefined
+              }
+              onClose={() => setQuotationHistoryModalOpen(false)}
+            />,
+            document.body
+          )}
+        {quotationDetailsModalOpen &&
+          createPortal(
+            <QuotationDetailsModal
+              sections={quotationExtraDetails}
+              onSave={setQuotationExtraDetails}
+              onClose={() => setQuotationDetailsModalOpen(false)}
+            />,
             document.body
           )}
       </div>

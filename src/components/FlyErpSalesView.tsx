@@ -9,6 +9,7 @@ import type {
   StoreSettings,
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
+import { formatVoucherNumber, resolveVoucherNumberRule } from '../utils/voucherNumbering';
 import { calculateSalesTax } from '../utils/salesTax';
 import { matchesSearchTerms } from '../utils/searchTerms';
 import {
@@ -44,6 +45,7 @@ interface FlyErpSalesViewProps {
   products: Product[];
   customers: Customer[];
   sales: Sale[];
+  salesDrafts?: Sale[];
   settings: StoreSettings;
   editingSale?: Sale | null;
   onSaleCompleted: (sale: Sale, queuedOffline: boolean) => void;
@@ -115,6 +117,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   products,
   customers,
   sales = [],
+  salesDrafts = [],
   settings,
   editingSale = null,
   onSaleCompleted,
@@ -255,10 +258,10 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   );
   const draftSales = useMemo(
     () =>
-      sales
-        .filter((sale) => sale.status === 'DRAFT')
+      salesDrafts
+        .slice()
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
-    [sales]
+    [salesDrafts]
   );
   const openInvoiceSettings = () => {
     const savedDefaults = loadErpInvoiceDefaults();
@@ -949,8 +952,16 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
     setSavingAsDraft(asDraft);
     setDraftNotice(null);
     try {
+      const isEditingDraft = editingSale?.status === 'DRAFT';
+      const endpoint = isEditingDraft && editingSale
+        ? `/api/sales-drafts/${editingSale.id}`
+        : asDraft
+          ? '/api/sales-drafts'
+          : editingSale
+            ? `/api/sales/${editingSale.id}/invoice`
+            : '/api/sales';
       const response = await fetch(
-        editingSale ? `/api/sales/${editingSale.id}/invoice` : '/api/sales',
+        endpoint,
         {
           method: editingSale ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1041,6 +1052,13 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   const paymentInputClass =
     'mt-1 block w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-600';
 
+  const ongoingInvoiceNumber =
+    (editingSale && editingSale.status !== 'DRAFT' ? editingSale.receiptNumber : undefined) ||
+    formatVoucherNumber(
+      resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice'),
+      resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice').nextNumber
+    );
+
   return (
     <div className="entry-grid-scroll flex min-h-0 flex-1 min-w-0 flex-col overflow-auto bg-emerald-50/50 p-0">
       <form onSubmit={handleSubmit} className="mx-auto flex min-h-full w-full max-w-[1440px] flex-col border-y border-slate-200 bg-white">
@@ -1061,6 +1079,12 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              <span
+                className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-800"
+                title={text('Ongoing Invoice Number', 'رقم الفاتورة الحالية')}
+              >
+                {text(`Invoice ${ongoingInvoiceNumber}`, `فاتورة ${ongoingInvoiceNumber}`)}
+              </span>
               <button
                 type="button"
                 onClick={() => {

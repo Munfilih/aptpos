@@ -123,6 +123,9 @@ export const SalesReturnRegisterView: React.FC<SalesReturnRegisterViewProps> = (
   const [refundPaymentMethod, setRefundPaymentMethod] = useState<PaymentMethod>(
     editingVoucher?.paymentMethod || initialSales[0]?.paymentMethod || 'Cash'
   );
+  const [employeeName, setEmployeeName] = useState<string>(
+    editingVoucher?.employeeName || ''
+  );
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [mobileTab, setMobileTab] = useState<'table' | 'checkout'>('table');
@@ -229,6 +232,7 @@ export const SalesReturnRegisterView: React.FC<SalesReturnRegisterViewProps> = (
     try {
       const input = {
         paymentMethod: refundPaymentMethod,
+        employeeName: employeeName.trim() || undefined,
         sales: selectedSales
           .map((sale) => ({
             saleId: sale.id,
@@ -640,6 +644,20 @@ export const SalesReturnRegisterView: React.FC<SalesReturnRegisterViewProps> = (
             </header>
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+              <section className="space-y-1.5">
+                <label htmlFor="sales-return-employee" className="block text-xs font-semibold text-slate-700">
+                  {isRtl ? 'الموظف' : 'Employee'}
+                </label>
+                <input
+                  id="sales-return-employee"
+                  type="text"
+                  value={employeeName}
+                  onChange={(event) => setEmployeeName(event.target.value)}
+                  placeholder={isRtl ? 'اسم الموظف...' : 'Employee name...'}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-700 focus:outline-none"
+                />
+              </section>
+
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold text-slate-700">
                   {isRtl ? 'طريقة رد المبلغ' : 'Refund Payment Method'}

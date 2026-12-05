@@ -31,8 +31,8 @@ const THERMAL_PALETTE = {
 
 const MODERN_TEXT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const MODERN_DIGIT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-const THERMAL_TEXT_FONT = 'Arial, Tahoma, sans-serif';
-const THERMAL_DIGIT_FONT = 'Arial, Helvetica, sans-serif';
+const THERMAL_TEXT_FONT = '"DejaVu Sans", Arial, Tahoma, sans-serif';
+const THERMAL_DIGIT_FONT = '"DejaVu Sans", Arial, Helvetica, sans-serif';
 const RECEIPT_80MM_FONT = THERMAL_TEXT_FONT;
 
 function stripItemCurrencyPrefix(value: string): string {
@@ -133,7 +133,7 @@ function renderBilingualText(
             ...style,
           }}
         >
-          <span dir="ltr" style={{ textAlign: 'left', minWidth: 0, wordBreak: 'break-word' }}>
+          <span dir="ltr" style={{ textAlign: 'left', minWidth: 0, wordBreak: 'break-word', fontWeight: 400 }}>
             {split.english}
           </span>
           <span dir="rtl" style={{ textAlign: 'right', minWidth: 0, wordBreak: 'break-word' }}>
@@ -269,7 +269,7 @@ function renderResponsiveProductCell(
 
   if (subLines.length === 0) {
     return renderBilingualText(primaryLine, isMultiLanguage, isRtlOnly, {
-      fontWeight: 700,
+      fontWeight: ARABIC_REGEX.test(primaryLine) ? 700 : 400,
       fontSize: '1em',
       lineHeight: 1.3,
       color: isThermal ? '#000000' : '#0f172a',
@@ -288,7 +288,7 @@ function renderResponsiveProductCell(
     return (
       <div dir={cellDir} style={{ display: 'flex', flexDirection: 'column', gap: '4px', textAlign: cellAlign }}>
         {renderBilingualText(primaryLine, isMultiLanguage, isRtlOnly, {
-          fontWeight: 700,
+          fontWeight: ARABIC_REGEX.test(primaryLine) ? 700 : 400,
           fontSize: '1em',
           lineHeight: 1.3,
           color: '#0f172a',
@@ -353,7 +353,7 @@ function renderResponsiveProductCell(
   return (
     <div dir={cellDir} style={{ display: 'flex', flexDirection: 'column', gap: isCompact ? '1px' : '2px', textAlign: cellAlign }}>
       {renderBilingualText(primaryLine, isMultiLanguage, isRtlOnly, {
-        fontWeight: 700,
+        fontWeight: ARABIC_REGEX.test(primaryLine) ? 700 : 400,
         fontSize: '1em',
         lineHeight: 1.28,
         color: isThermal ? '#000000' : '#0f172a',
@@ -444,7 +444,6 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   const strongDivider = isThermal ? '1.5px solid #000000' : `2px solid ${palette.accent}`;
 
   if (isModern80mm) {
-    const rule = '1px solid #000000';
     const isRtlOnly = data.direction === 'rtl' && !data.multiLanguage;
     const isMulti = Boolean(data.multiLanguage);
     const lbl = (en: string, ar: string) => (isMulti ? `${en} / ${ar}` : isRtlOnly ? ar : en);
@@ -506,6 +505,10 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
       .filter((idx) => idx !== itemColIndex && !(hasSerialColumn && idx === 0));
     const useTwoLineItems = !isKot && detailColIndices.length >= 2;
 
+    const dashedRule = '1px dashed #000000';
+    const dottedRule = '1px dotted #000000';
+    const strongRule = '1.5px solid #000000';
+
     return (
       <article
         data-print-document
@@ -521,7 +524,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           background: '#ffffff',
           color: '#000000',
           fontFamily: RECEIPT_80MM_FONT,
-          fontSize: '12.5px',
+          fontSize: '12px',
           fontWeight: 600,
           lineHeight: 1.38,
           letterSpacing: '0',
@@ -530,12 +533,12 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           overflowWrap: 'break-word',
         }}
       >
-        {/* ── 1. HEADER: LOGO ON TOP + COMPANY DETAILS BELOW ──────────────── */}
+        {/* ── 1. HEADER: LOGO + STORE IDENTITY ──────────────────────────────── */}
         {!isKot && (
           <header
             style={{
               textAlign: 'center',
-              paddingBottom: '7px',
+              paddingBottom: '8px',
             }}
           >
             {data.companyLogo && (
@@ -547,60 +550,69 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   maxWidth: `${logoWidthMm}mm`,
                   maxHeight: `${logoHeightMm}mm`,
                   objectFit: 'contain',
-                  margin: '0 auto 5px',
+                  margin: '0 auto 6px',
                   filter: 'grayscale(1) contrast(1.45)',
                 }}
               />
             )}
-            <div style={{ fontSize: '1.22em', fontWeight: 800, lineHeight: 1.2, textTransform: 'uppercase' }}>
+            <div style={{ fontSize: '1.28em', fontWeight: 800, lineHeight: 1.2, textTransform: 'uppercase', letterSpacing: '0.02em' }}>
               {data.companyName}
             </div>
             {data.companyNameAr && (
-              <div dir="rtl" style={{ fontSize: '1.08em', fontWeight: 700, marginTop: '1px', lineHeight: 1.2 }}>
+              <div dir="rtl" style={{ fontSize: '1.1em', fontWeight: 700, marginTop: '2px', lineHeight: 1.2 }}>
                 {data.companyNameAr}
               </div>
             )}
             {data.companyAddress && (
-              <div style={{ fontSize: '0.88em', marginTop: '2px', lineHeight: 1.3 }}>
+              <div style={{ fontSize: '0.86em', marginTop: '3px', lineHeight: 1.35, fontWeight: 500 }}>
                 {data.companyAddress}
               </div>
             )}
-            {data.companyPhone && (
-              <div style={{ fontSize: '0.88em', lineHeight: 1.3, fontFamily: THERMAL_DIGIT_FONT }}>
-                {lbl('Tel', 'هاتف')} : {data.companyPhone}
+            {(data.companyPhone || data.companyEmail) && (
+              <div style={{ fontSize: '0.85em', marginTop: '2px', lineHeight: 1.3, fontWeight: 500 }}>
+                {[data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
               </div>
             )}
-            {data.companyEmail && (
-              <div style={{ fontSize: '0.88em', lineHeight: 1.3 }}>
-                {lbl('Email', 'البريد الإلكتروني')} : {data.companyEmail}
-              </div>
-            )}
-            {data.companyTaxId && (
-              <div style={{ fontSize: '0.86em', lineHeight: 1.3 }}>
-                {lbl('VAT No', 'الرقم الضريبي')} :{' '}
-                <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{data.companyTaxId}</span>
-              </div>
-            )}
-            {data.companyCrNumber && (
-              <div style={{ fontSize: '0.86em', lineHeight: 1.3 }}>
-                {lbl('CR No', 'السجل التجاري')} :{' '}
-                <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{data.companyCrNumber}</span>
+            {(data.companyTaxId || data.companyCrNumber) && (
+              <div
+                style={{
+                  marginTop: '3px',
+                  fontSize: '0.84em',
+                  lineHeight: 1.3,
+                  display: 'flex',
+                  justifyContent: 'center',
+                  flexWrap: 'wrap',
+                  gap: '2px 10px',
+                }}
+              >
+                {data.companyTaxId && (
+                  <span>
+                    {lbl('VAT', 'الرقم الضريبي')}:{' '}
+                    <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontWeight: 700 }}>{data.companyTaxId}</span>
+                  </span>
+                )}
+                {data.companyCrNumber && (
+                  <span>
+                    {lbl('CR', 'السجل')}:{' '}
+                    <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontWeight: 700 }}>{data.companyCrNumber}</span>
+                  </span>
+                )}
               </div>
             )}
           </header>
         )}
 
-        {/* ── 2. VOUCHER TITLE STRIP BETWEEN TWO THIN HORIZONTAL RULES ─────── */}
+        {/* ── 2. VOUCHER TITLE STRIP ────────────────────────────────────────── */}
         <div
           style={{
-            borderTop: rule,
-            borderBottom: rule,
-            padding: '4px 0',
+            borderTop: strongRule,
+            borderBottom: strongRule,
+            padding: isKot ? '6px 4px' : '5px 4px',
             textAlign: 'center',
-            marginBottom: '5px',
+            marginBottom: '6px',
           }}
         >
-          <div style={{ fontSize: isKot ? '1.3em' : '1.02em', fontWeight: 700, letterSpacing: '0.03em', textTransform: 'uppercase' }}>
+          <div style={{ fontSize: isKot ? '1.3em' : '1.05em', fontWeight: 800, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
             {titleParts.primary}
           </div>
           {titleParts.secondary && (
@@ -610,40 +622,58 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           )}
         </div>
 
-        {/* ── 3. BILL NO / DATE / EXTRA METADATA ───────────────────────────── */}
-        <section style={{ paddingBottom: '5px', borderBottom: rule, fontSize: '0.94em' }}>
-          {data.number && (
-            <div style={{ display: 'flex', gap: '4px', fontWeight: isKot ? 800 : 500, fontSize: isKot ? '1.35em' : '1em' }}>
-              <span>{isKot ? lbl('Order No', 'رقم الطلب') : lbl('Bill No', 'رقم الفاتورة')} :</span>
-              <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontWeight: 700 }}>{data.number}</span>
-            </div>
-          )}
-          {data.date && (
-            <div style={{ display: 'flex', gap: '4px', marginTop: '1px' }}>
-              <span>{lbl('Date', 'التاريخ')} :</span>
-              <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{data.date}</span>
+        {/* ── 3. BILL NO / DATE / METADATA ──────────────────────────────────── */}
+        <section style={{ paddingBottom: '6px', borderBottom: dashedRule, fontSize: '0.92em' }}>
+          {(data.number || data.date) && (
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'baseline',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
+              {data.number && (
+                <div style={{ fontWeight: isKot ? 800 : 600, fontSize: isKot ? '1.3em' : '1em' }}>
+                  <span>{isKot ? lbl('Order', 'الطلب') : lbl('Bill', 'فاتورة')}: </span>
+                  <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontWeight: 800 }}>{data.number}</span>
+                </div>
+              )}
+              {data.date && (
+                <div style={{ fontFamily: THERMAL_DIGIT_FONT, fontSize: '0.94em', fontWeight: 600 }}>
+                  {data.date}
+                </div>
+              )}
             </div>
           )}
           {extraFields.map((field, idx) => (
-            <div key={`${field.label}-${idx}`} style={{ display: 'flex', gap: '4px', marginTop: '1px' }}>
-              <span><bdi dir="auto">{field.label}</bdi> :</span>
-              <span style={{ fontWeight: 600 }}><bdi dir="auto">{field.value || '—'}</bdi></span>
+            <div
+              key={`${field.label}-${idx}`}
+              style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '2px' }}
+            >
+              <span><bdi dir="auto">{field.label}</bdi></span>
+              <span style={{ fontWeight: 700, textAlign: 'end' }}><bdi dir="auto">{field.value || '—'}</bdi></span>
             </div>
           ))}
         </section>
 
-        {/* ── 3B. CUSTOMER DETAILS (ABOVE ITEM LIST) ───────────────────────── */}
+        {/* ── 3B. CUSTOMER DETAILS ──────────────────────────────────────────── */}
         {(customerField || customerDetailFields.length > 0) && (
-          <section style={{ padding: '4px 0', borderBottom: rule, fontSize: '0.92em' }}>
+          <section style={{ padding: '5px 0', borderBottom: dashedRule, fontSize: '0.9em' }}>
             {customerField && (
-              <div>
-                {lbl('Customer', 'العميل')} : <strong><bdi dir="auto">{customerField.value}</bdi></strong>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                <span>{lbl('Customer', 'العميل')}</span>
+                <strong style={{ textAlign: 'end' }}><bdi dir="auto">{customerField.value}</bdi></strong>
               </div>
             )}
             {customerDetailFields.map((field, idx) => (
-              <div key={`${field.label}-${idx}`} style={{ marginTop: '1px', fontSize: '0.94em' }}>
-                <bdi dir="auto">{field.label}</bdi> :{' '}
-                <span style={{ fontWeight: 600 }}><bdi dir="auto">{field.value}</bdi></span>
+              <div
+                key={`${field.label}-${idx}`}
+                style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '1.5px', fontSize: '0.94em' }}
+              >
+                <span><bdi dir="auto">{field.label}</bdi></span>
+                <span style={{ fontWeight: 600, textAlign: 'end' }}><bdi dir="auto">{field.value}</bdi></span>
               </div>
             ))}
           </section>
@@ -652,16 +682,18 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         {/* ── 4. ITEMS TABLE (CLEAN 2-LINE RETAIL FORMAT) ──────────────────── */}
         {data.columns.length > 0 && (
           useTwoLineItems ? (
-            <section style={{ borderBottom: rule, paddingBottom: '4px' }}>
+            <section style={{ borderBottom: strongRule, paddingBottom: '2px' }}>
               <div
                 style={{
                   display: 'grid',
                   gridTemplateColumns: `minmax(0, 1.25fr) ${detailColIndices.map(() => 'minmax(0, 1fr)').join(' ')}`,
                   gap: '4px',
-                  padding: '4px 0',
-                  borderBottom: rule,
-                  fontWeight: 700,
-                  fontSize: '0.92em',
+                  padding: '5px 0',
+                  borderBottom: strongRule,
+                  fontWeight: 800,
+                  fontSize: '0.88em',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.02em',
                 }}
               >
                 <span style={{ textAlign: 'start' }}>
@@ -674,13 +706,20 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 ))}
               </div>
               {data.rows.length === 0 ? (
-                <div style={{ padding: '8px 0', textAlign: 'center' }}>—</div>
+                <div style={{ padding: '10px 0', textAlign: 'center' }}>—</div>
               ) : (
                 data.rows.map((row, rowIndex) => {
                   const itemText = row.values[itemColIndex] ?? '';
+                  const isLastRow = rowIndex === data.rows.length - 1;
                   return (
-                    <div key={rowIndex} style={{ padding: '4px 0' }}>
-                      <div style={{ fontWeight: 700, lineHeight: 1.28 }}>
+                    <div
+                      key={rowIndex}
+                      style={{
+                        padding: '5px 0',
+                        borderBottom: isLastRow ? 'none' : dottedRule,
+                      }}
+                    >
+                      <div style={{ lineHeight: 1.3 }}>
                         {renderResponsiveProductCell(itemText, true, false, isMulti, isRtlOnly)}
                       </div>
                       <div
@@ -694,7 +733,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                           fontSize: '0.94em',
                         }}
                       >
-                        <span />
+                        <span style={{ fontSize: '0.86em', fontWeight: 600 }}>
+                          {hasSerialColumn ? `#${row.values[0] ?? rowIndex + 1}` : ''}
+                        </span>
                         {detailColIndices.map((colIdx, pos) => (
                           <span
                             key={colIdx}
@@ -720,18 +761,18 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 borderCollapse: 'collapse',
                 tableLayout: 'fixed',
                 fontSize: isKot ? '13.5px' : '10px',
-                borderBottom: rule,
+                borderBottom: strongRule,
               }}
             >
               <thead>
-                <tr style={{ borderBottom: rule }}>
+                <tr style={{ borderBottom: strongRule }}>
                   {data.columns.map((column, index) => (
                     <th
                       key={`${column}-${index}`}
                       style={{
-                        padding: '4px 2px',
+                        padding: '5px 2px',
                         textAlign: index === data.columns.length - 1 ? 'end' : 'start',
-                        fontWeight: 700,
+                        fontWeight: 800,
                       }}
                     >
                       <bdi dir="auto">{column}</bdi>
@@ -746,7 +787,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                     style={{
                       borderBottom:
                         rowIndex < data.rows.length - 1
-                          ? '1px dashed #000000'
+                          ? dottedRule
                           : 'none',
                     }}
                   >
@@ -775,123 +816,105 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           )
         )}
 
-        {/* ── 5. SUM & TOTAL AMOUNT BLOCK ──────────────────────────────────── */}
+        {/* ── 5. TOTALS SUMMARY ────────────────────────────────────────────── */}
         {data.totals.length > 0 && (
-          <>
-            {(beforeDiscountTotal || grandTotal) && (
+          <section style={{ padding: '6px 0 4px', borderBottom: dashedRule, fontSize: '0.92em' }}>
+            {totalQty > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '2px' }}>
+                <span>{lbl('Total Qty', 'إجمالي الكمية')}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontWeight: 700 }}>{totalQty.toFixed(2)}</span>
+              </div>
+            )}
+            {beforeDiscountTotal && discountTotal && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '2px' }}>
+                <span>{lbl('Before Discount', 'الإجمالي قبل الخصم')}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                  {beforeDiscountTotal.value}
+                </span>
+              </div>
+            )}
+            {discountTotal && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '2px' }}>
+                <span>{lbl('Discount', 'الخصم')}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>
+                  {discountTotal.value.startsWith('−') || discountTotal.value.startsWith('-')
+                    ? discountTotal.value
+                    : `−${discountTotal.value}`}
+                </span>
+              </div>
+            )}
+            {subtotalTotal && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '2px' }}>
+                <span><bdi dir="auto">{subtotalTotal.label}</bdi></span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                  {subtotalTotal.value}
+                </span>
+              </div>
+            )}
+            {taxTotal && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '2px' }}>
+                <span><bdi dir="auto">{taxTotal.label}</bdi></span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                  {taxTotal.value}
+                </span>
+              </div>
+            )}
+            {otherTotals.map((t, idx) => (
+              <div key={`${t.label}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px', marginBottom: '2px' }}>
+                <span><bdi dir="auto">{t.label}</bdi></span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{t.value}</span>
+              </div>
+            ))}
+            {grandTotal && (
               <div
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'baseline',
-                  padding: '4px 0',
-                  borderBottom: rule,
-                  fontWeight: 700,
-                  fontSize: '0.98em',
+                  gap: '8px',
+                  marginTop: '5px',
+                  padding: '6px 0',
+                  borderTop: strongRule,
+                  borderBottom: strongRule,
                 }}
               >
-                <span>{lbl('SUM', 'المجموع')}</span>
-                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
-                  {(beforeDiscountTotal || grandTotal)!.value}
+                <span style={{ fontWeight: 800, fontSize: '1.12em' }}>
+                  {lbl('Total Amount', 'المبلغ الإجمالي')}
+                </span>
+                <span
+                  style={{
+                    fontFamily: THERMAL_DIGIT_FONT,
+                    fontVariantNumeric: 'tabular-nums',
+                    fontWeight: 900,
+                    fontSize: '1.52em',
+                    lineHeight: 1.15,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {grandTotal.value}
                 </span>
               </div>
             )}
-
-            <section style={{ padding: '4px 0', borderBottom: rule, fontSize: '0.92em' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
-                <span>
-                  {totalQty > 0 ? (
-                    <>
-                      {lbl('Total Qty', 'إجمالي الكمية')} :{' '}
-                      <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{totalQty.toFixed(2)}</span>
-                    </>
-                  ) : (
-                    subtotalTotal ? `${subtotalTotal.label} : ${subtotalTotal.value}` : ''
-                  )}
-                </span>
-              </div>
-              {discountTotal && (
-                <div style={{ marginTop: '3px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                  {beforeDiscountTotal && (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
-                      <span>{lbl('Before Discount', 'الإجمالي قبل الخصم')}</span>
-                      <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
-                        {beforeDiscountTotal.value}
-                      </span>
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
-                    <span>{lbl('Discount', 'الخصم')}</span>
-                    <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>
-                      {discountTotal.value.startsWith('−') || discountTotal.value.startsWith('-')
-                        ? discountTotal.value
-                        : `−${discountTotal.value}`}
-                    </span>
-                  </div>
-                </div>
-              )}
-              {grandTotal && (
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'baseline',
-                    gap: '8px',
-                    marginTop: '5px',
-                    paddingTop: '5px',
-                    paddingBottom: '2px',
-                    borderTop: '1.5px solid #000000',
-                  }}
-                >
-                  <span style={{ fontWeight: 800, fontSize: '1.16em', letterSpacing: '0' }}>
-                    {lbl('Total Amount', 'المبلغ الإجمالي')}
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: THERMAL_DIGIT_FONT,
-                      fontVariantNumeric: 'tabular-nums',
-                      fontWeight: 900,
-                      fontSize: '1.62em',
-                      lineHeight: 1.15,
-                      letterSpacing: '0',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {grandTotal.value}
-                  </span>
-                </div>
-              )}
-              {otherTotals.map((t, idx) => (
-                <div key={`${t.label}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1px' }}>
-                  <span><bdi dir="auto">{t.label}</bdi></span>
-                  <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{t.value}</span>
-                </div>
-              ))}
-            </section>
-          </>
+          </section>
         )}
 
         {/* ── 6. PAY MODE RECEIVED BLOCK ───────────────────────────────────── */}
         {(paymentField || paidTotal || changeTotal || balanceTotal) && (
-          <section style={{ padding: '4px 0', borderBottom: rule, fontSize: '0.92em' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, marginBottom: '2px' }}>
-              <span>{lbl('Pay Mode Received', 'طريقة الدفع المستلمة')}</span>
-              <span>{lbl('Amount', 'المبلغ')}</span>
-            </div>
+          <section style={{ padding: '5px 0', borderBottom: dashedRule, fontSize: '0.9em' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-              <span>{paymentField?.value || lbl('Cash', 'نقدي')}</span>
-              <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums' }}>
+              <span style={{ fontWeight: 700 }}>{paymentField?.value || lbl('Cash', 'نقدي')}</span>
+              <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>
                 {paidTotal?.value || grandTotal?.value || '—'}
               </span>
             </div>
             {changeTotal && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1px', fontSize: '0.94em' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '2px' }}>
                 <span><bdi dir="auto">{changeTotal.label}</bdi></span>
-                <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{changeTotal.value}</span>
+                <span style={{ fontFamily: THERMAL_DIGIT_FONT, fontWeight: 700 }}>{changeTotal.value}</span>
               </div>
             )}
             {balanceTotal && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '1px', fontWeight: 700, fontSize: '0.94em' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '2px', fontWeight: 700 }}>
                 <span><bdi dir="auto">{balanceTotal.label}</bdi></span>
                 <span style={{ fontFamily: THERMAL_DIGIT_FONT }}>{balanceTotal.value}</span>
               </div>
@@ -901,9 +924,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
 
         {/* ── 7. TAX DETAILS SUMMARY TABLE (TAX ORIENTED DESIGN) ───────────── */}
         {isTaxOriented && subtotalTotal && taxTotal && grandTotal && (
-          <section style={{ padding: '5px 0', borderBottom: rule, fontSize: '0.9em' }}>
-            <div style={{ fontWeight: 700, marginBottom: '3px' }}>
-              {lbl('Tax Details', 'تفاصيل الضريبة')} :
+          <section style={{ padding: '5px 0', borderBottom: dashedRule, fontSize: '0.88em' }}>
+            <div style={{ fontWeight: 800, marginBottom: '3px', textTransform: 'uppercase', letterSpacing: '0.02em' }}>
+              {lbl('Tax Breakdown', 'تفاصيل الضريبة')}
             </div>
             <div
               style={{
@@ -912,62 +935,51 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 gap: '4px',
                 fontWeight: 700,
                 paddingBottom: '2px',
+                borderBottom: dottedRule,
               }}
             >
-              <span>{lbl('Tax Name', 'الضريبة')}</span>
-              <span style={{ textAlign: 'end' }}>{lbl('Taxable Amt', 'الخاضع')}</span>
-              <span style={{ textAlign: 'end' }}>{lbl('Tax Amt', 'الضريبة')}</span>
-              <span style={{ textAlign: 'end' }}>{lbl('Total Amt', 'الإجمالي')}</span>
+              <span>{lbl('Tax', 'الضريبة')}</span>
+              <span style={{ textAlign: 'end' }}>{lbl('Taxable', 'الخاضع')}</span>
+              <span style={{ textAlign: 'end' }}>{lbl('VAT', 'الضريبة')}</span>
+              <span style={{ textAlign: 'end' }}>{lbl('Total', 'الإجمالي')}</span>
             </div>
             <div
               style={{
                 display: 'grid',
                 gridTemplateColumns: '1.1fr 1fr 1fr 1fr',
                 gap: '4px',
-                padding: '2px 0',
+                padding: '3px 0',
                 fontFamily: THERMAL_DIGIT_FONT,
                 fontVariantNumeric: 'tabular-nums',
               }}
             >
-              <span style={{ fontFamily: THERMAL_TEXT_FONT }}>{lbl('VAT', 'ق.م')}</span>
+              <span style={{ fontFamily: THERMAL_TEXT_FONT, fontWeight: 600 }}>{lbl('VAT', 'ق.م')}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{subtotalTotal.value}</span>
               <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{taxTotal.value}</span>
-              <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{grandTotal.value}</span>
-            </div>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1.1fr 1fr 1fr 1fr',
-                gap: '4px',
-                marginTop: '3px',
-                paddingTop: '3px',
-                borderTop: rule,
-                fontWeight: 800,
-                fontFamily: THERMAL_DIGIT_FONT,
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              <span style={{ fontFamily: THERMAL_TEXT_FONT }}>{lbl('Total', 'الإجمالي')}</span>
-              <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{subtotalTotal.value}</span>
-              <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{taxTotal.value}</span>
-              <span style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>{grandTotal.value}</span>
+              <span style={{ textAlign: 'end', whiteSpace: 'nowrap', fontWeight: 700 }}>{grandTotal.value}</span>
             </div>
           </section>
         )}
 
         {/* ── 8. ZATCA QR CODE ─────────────────────────────────────────────── */}
         {data.qrDataUrl && (
-          <div style={{ padding: '8px 0', textAlign: 'center', borderBottom: rule, breakInside: 'avoid', pageBreakInside: 'avoid' }}>
-            <img
-              src={data.qrDataUrl}
-              alt="ZATCA e-Invoice QR Code"
-              style={{
-                display: 'inline-block',
-                width: `${qrSizeMm}mm`,
-                height: `${qrSizeMm}mm`,
-                imageRendering: 'pixelated',
-              }}
-            />
+          <div style={{ padding: '8px 0', textAlign: 'center', borderBottom: dashedRule, breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+            <div style={{ display: 'inline-block', border: '1px solid #000000', borderRadius: '4px', padding: '5px' }}>
+              <img
+                src={data.qrDataUrl}
+                alt="ZATCA e-Invoice QR Code"
+                style={{
+                  display: 'block',
+                  width: `${qrSizeMm}mm`,
+                  height: `${qrSizeMm}mm`,
+                  margin: '0 auto',
+                  imageRendering: 'pixelated',
+                }}
+              />
+              <div style={{ marginTop: '3px', fontSize: '0.75em', fontWeight: 700, letterSpacing: '0.02em' }}>
+                {lbl('ZATCA e-Invoice', 'الفاتورة الإلكترونية')}
+              </div>
+            </div>
           </div>
         )}
 
@@ -978,12 +990,12 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'baseline',
-              paddingTop: '4px',
-              fontSize: '0.9em',
+              paddingTop: '5px',
+              fontSize: '0.88em',
             }}
           >
             <span>
-              {lbl('Cashier', 'الكاشير')} : <bdi dir="auto">{cashierField.value}</bdi>
+              {lbl('Cashier', 'الكاشير')}: <strong><bdi dir="auto">{cashierField.value}</bdi></strong>
             </span>
           </div>
         )}
@@ -993,7 +1005,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             style={{
               marginTop: '12mm',
               paddingTop: '6px',
-              borderTop: '1px dashed #000000',
+              borderTop: dashedRule,
               textAlign: 'center',
               fontSize: '0.9em',
               fontWeight: 700,
@@ -1008,8 +1020,8 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             <footer
               style={{
                 marginTop: '6px',
-                paddingTop: '5px',
-                borderTop: rule,
+                paddingTop: '6px',
+                borderTop: dashedRule,
                 textAlign: 'center',
                 fontSize: '0.88em',
                 fontWeight: 600,
@@ -1508,7 +1520,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                           {isProductCol
                             ? hasFullWidthDetails && extracted
                               ? renderBilingualText(extracted.primaryLine, isMultiLang, isRtlOnly, {
-                                  fontWeight: 700,
+                                  fontWeight: ARABIC_REGEX.test(extracted.primaryLine) ? 700 : 400,
                                   fontSize: '1em',
                                   lineHeight: 1.3,
                                   color: '#0f172a',
