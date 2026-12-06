@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     html?: string;
     copies?: number;
     scaling?: 'fit-to-page' | 'actual-size';
+    exactPageSize?: boolean;
+    orientation?: 'auto' | 'portrait' | 'landscape';
   }) =>
     ipcRenderer.invoke('pos:print-receipt', options || {}),
   exportPdf: (options: { fileName: string }) =>

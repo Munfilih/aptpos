@@ -81,4 +81,6 @@ export interface PrintTemplateJob {
   pageSize: { width: number; height: number };
   printerName?: string;
   silent: boolean;
+  exactPageSize?: boolean;
+  orientation?: 'auto' | 'portrait' | 'landscape';
 }

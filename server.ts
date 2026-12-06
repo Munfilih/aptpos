@@ -829,9 +829,6 @@ async function getCurrentDemoAccess(eventType: 'login' | 'check' = 'check'): Pro
           typeof module === 'string' &&
           APP_COMPONENTS.some((component) => component.id === module)
       );
-      if (allowedModules.length !== response.allowedModules.length) {
-        throw new Error('The demo system configuration contains an unknown module.');
-      }
 
       const demoPermissions = getDemoPermissions(allowedModules);
       const disabledAppComponents = APP_COMPONENTS

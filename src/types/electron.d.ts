@@ -15,6 +15,8 @@ declare global {
         html?: string;
         copies?: number;
         scaling?: 'fit-to-page' | 'actual-size';
+        exactPageSize?: boolean;
+        orientation?: 'auto' | 'portrait' | 'landscape';
       }) => Promise<{ ok: boolean; error?: string }>;
       exportPdf: (options: { fileName: string }) => Promise<{ canceled: boolean; filePath?: string }>;
       exportDesignPdf: (options: {

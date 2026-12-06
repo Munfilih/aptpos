@@ -73,8 +73,6 @@ export interface NetworkServerInfo {
 export const APP_COMPONENTS = [
   { id: 'register', label: 'Counter', labelAr: 'نقطة البيع' },
   { id: 'inventory', label: 'Inventory', labelAr: 'المخزون' },
-  { id: 'barcode-print', label: 'Barcode Printing', labelAr: 'طباعة الباركود' },
-  { id: 'warranty', label: 'Warranty & Claims', labelAr: 'الضمان والمطالبات' },
   { id: 'purchases', label: 'Purchases', labelAr: 'المشتريات' },
   { id: 'purchase-history', label: 'Purchase History', labelAr: 'سجل المشتريات' },
   { id: 'purchase-return-register', label: 'Purchase Returns', labelAr: 'مرتجعات المشتريات' },
@@ -96,7 +94,6 @@ export const APP_COMPONENTS = [
   { id: 'salary-process', label: 'Salary Process', labelAr: 'معالجة الرواتب' },
   { id: 'shift', label: 'Shift', labelAr: 'الوردية' },
   { id: 'files', label: 'Files', labelAr: 'الملفات' },
-  { id: 'zatca', label: 'E-Invoicing (ZATCA)', labelAr: 'الفوترة الإلكترونية' },
   { id: 'settings', label: 'Settings', labelAr: 'الإعدادات' },
 ] as const;
 

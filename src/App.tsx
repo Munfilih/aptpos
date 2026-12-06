@@ -19,6 +19,7 @@ import {
 import { FlyErpSalesView } from './components/FlyErpSalesView';
 import { InventoryView } from './components/InventoryView';
 import { BarcodePrintView } from './components/BarcodePrintView';
+import { AppLoadingSplash } from './components/AppLoadingSplash';
 import { PurchasesView } from './components/PurchasesView';
 import {
   PurchaseReturnHistoryView,
@@ -2336,7 +2337,12 @@ export function App() {
 
   const hasPermission = (tabId: NavTab) => {
     if (!currentUser) return false;
-    const componentId = tabId === 'banking' || tabId === 'ledger' ? 'accounts' : tabId;
+    const componentId =
+      tabId === 'banking' || tabId === 'ledger'
+        ? 'accounts'
+        : tabId === 'barcode-print'
+          ? 'inventory'
+          : tabId;
     if (
       tabId !== 'unavailable' &&
       (!isAppAdmin || settings.registeredSystem === true) &&
@@ -2747,14 +2753,14 @@ export function App() {
           )}
 
           {loading ? (
-            <main className="flex-1 flex items-center justify-center">
-              <div className="text-sm text-slate-500">
-                {settings.appLanguage === 'ar' ? 'مرحباً بعودتك،' : 'Welcome Back,'}{' '}
-                {settings.appLanguage === 'ar'
+            <AppLoadingSplash
+              isRtl={settings.appLanguage === 'ar'}
+              businessName={
+                settings.appLanguage === 'ar'
                   ? settings.storeNameAr || settings.storeName || terminalBusinessName || appName
-                  : settings.storeName || terminalBusinessName || appName}
-              </div>
-            </main>
+                  : settings.storeName || terminalBusinessName || appName
+              }
+            />
           ) : (
             <main className="win11-app-content flex-1 flex min-h-0 overflow-hidden">
           {usesSideNav && (

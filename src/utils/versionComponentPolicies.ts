@@ -44,7 +44,6 @@ export function parseVersionComponentPolicies(value: unknown): VersionComponentP
         typeof component === 'string' &&
         APP_COMPONENTS.some((known) => known.id === component)
     );
-    if (knownComponents.length !== components.length) return null;
     parsed[version] = Array.from(new Set(knownComponents));
   }
   return parsed;

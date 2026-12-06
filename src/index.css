@@ -1793,3 +1793,152 @@ body select,
 body textarea {
   border-radius: var(--app-common-radius) !important;
 }
+
+/* Gmail-style animated aptERP loading splash */
+.apterp-splash-root {
+  background: radial-gradient(circle at 50% 42%, rgba(0, 180, 255, 0.08) 0%, rgba(255, 255, 255, 1) 60%);
+}
+
+.apterp-splash-halo {
+  position: absolute;
+  width: 132px;
+  height: 132px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(0, 180, 255, 0.24) 0%, rgba(10, 75, 217, 0) 70%);
+  animation: apterpHaloPulse 2.2s ease-in-out infinite;
+}
+
+.apterp-splash-svg {
+  filter: drop-shadow(0 14px 28px rgba(10, 75, 217, 0.22));
+  animation: apterpLogoPop 0.6s cubic-bezier(0.22, 1, 0.36, 1) both,
+    apterpLogoFloat 2.8s ease-in-out 0.65s infinite;
+}
+
+.apterp-draw-bag {
+  stroke-dasharray: 280;
+  stroke-dashoffset: 280;
+  animation: apterpStrokeDraw 0.65s cubic-bezier(0.4, 0, 0.2, 1) 0.12s forwards;
+}
+
+.apterp-draw-handle {
+  stroke-dasharray: 110;
+  stroke-dashoffset: 110;
+  animation: apterpStrokeDraw 0.45s cubic-bezier(0.4, 0, 0.2, 1) 0.35s forwards;
+}
+
+.apterp-draw-smile {
+  stroke-dasharray: 70;
+  stroke-dashoffset: 70;
+  animation: apterpStrokeDraw 0.4s cubic-bezier(0.22, 1, 0.36, 1) 0.55s forwards;
+}
+
+.apterp-splash-wordmark {
+  opacity: 0;
+  animation: apterpFadeUp 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.25s forwards;
+}
+
+.apterp-splash-accent {
+  transform: scaleX(0);
+  animation: apterpAccentGrow 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.48s forwards;
+}
+
+.apterp-splash-welcome {
+  opacity: 0;
+  animation: apterpFadeUp 0.5s ease-out 0.4s forwards;
+}
+
+.apterp-splash-bar {
+  width: 42%;
+  background: linear-gradient(90deg, #0A4BD9 0%, #00B4FF 65%, #FF8A00 100%);
+  animation: apterpProgressSlide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes apterpLogoPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translateY(10px);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.04) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes apterpLogoFloat {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes apterpHaloPulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes apterpStrokeDraw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes apterpFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes apterpAccentGrow {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes apterpProgressSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  55% {
+    transform: translateX(135%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apterp-splash-halo,
+  .apterp-splash-svg,
+  .apterp-draw-bag,
+  .apterp-draw-handle,
+  .apterp-draw-smile,
+  .apterp-splash-wordmark,
+  .apterp-splash-accent,
+  .apterp-splash-welcome,
+  .apterp-splash-bar {
+    animation: none !important;
+    opacity: 1 !important;
+    stroke-dashoffset: 0 !important;
+    transform: none !important;
+  }
+}

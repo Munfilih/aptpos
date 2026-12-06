@@ -422,7 +422,12 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const hasTabPermission = (tabId: NavTab) => {
     if (!currentUser) return false;
-    const componentId = tabId === 'banking' || tabId === 'ledger' ? 'accounts' : tabId;
+    const componentId =
+      tabId === 'banking' || tabId === 'ledger'
+        ? 'accounts'
+        : tabId === 'barcode-print'
+          ? 'inventory'
+          : tabId;
     if (
       (!isAppAdmin || currentUser.registeredSystem === true) &&
       disabledAppComponents.some((component) => component === componentId)

@@ -1306,14 +1306,23 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
     html?: unknown;
     copies?: unknown;
     scaling?: unknown;
+    exactPageSize?: unknown;
+    orientation?: unknown;
   };
   const copies = options.copies === undefined ? 1 : options.copies;
   const scaling = options.scaling === undefined ? 'actual-size' : options.scaling;
+  const exactPageSize = options.exactPageSize === true;
+  const requestedOrientation = options.orientation;
   let pageSize: { width: number; height: number } | undefined;
   if (
     (options.silent !== undefined && typeof options.silent !== 'boolean') ||
     (options.printerName !== undefined && typeof options.printerName !== 'string') ||
     (options.html !== undefined && typeof options.html !== 'string') ||
+    (options.exactPageSize !== undefined && typeof options.exactPageSize !== 'boolean') ||
+    (requestedOrientation !== undefined &&
+      requestedOrientation !== 'auto' &&
+      requestedOrientation !== 'portrait' &&
+      requestedOrientation !== 'landscape') ||
     typeof copies !== 'number' ||
     !Number.isInteger(copies) ||
     copies < 1 ||
@@ -1408,12 +1417,14 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
     let tempPdfPath: string | null = null;
     try {
       const isThermalJob = pageSize.width <= 90_000;
-      // Guarantee height > width on thermal rolls so 1-item KOTs / short receipts never rotate 90° to Landscape.
-      const effectiveHeightMicrons = isThermalJob
-        ? Math.max(pageSize.height, pageSize.width + 22_000)
-        : pageSize.height;
+      // Guarantee height > width on continuous thermal receipt rolls so 1-item KOTs / short receipts never rotate 90° to Landscape.
+      // Preserve exact dimensions for fixed-size jobs such as die-cut barcode labels.
+      const effectiveHeightMicrons =
+        isThermalJob && !exactPageSize
+          ? Math.max(pageSize.height, pageSize.width + 22_000)
+          : pageSize.height;
       const preparedHtml =
-        isThermalJob && effectiveHeightMicrons !== pageSize.height
+        isThermalJob && !exactPageSize && effectiveHeightMicrons !== pageSize.height
           ? html.replace(
               /@page\s*\{\s*size:\s*[^;]+;/i,
               `@page { size: ${pageSize.width / 1000}mm ${effectiveHeightMicrons / 1000}mm;`
@@ -1444,9 +1455,16 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
           ? printerName.trim()
           : undefined;
 
+      const pdfOrientation: 'portrait' | 'landscape' | undefined =
+        requestedOrientation === 'portrait' || requestedOrientation === 'landscape'
+          ? requestedOrientation
+          : requestedOrientation === 'auto' || exactPageSize
+            ? undefined
+            : 'portrait';
+
       await pdfPrint(tempPdfPath, {
         ...(normalizedPrinterName ? { printer: normalizedPrinterName } : {}),
-        orientation: 'portrait',
+        ...(pdfOrientation ? { orientation: pdfOrientation } : {}),
         scale: scaling === 'fit-to-page' ? 'shrink' : 'noscale',
         ...(isThermalJob ? { monochrome: true } : {}),
         copies,

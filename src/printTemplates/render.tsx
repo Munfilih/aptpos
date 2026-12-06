@@ -635,6 +635,8 @@ export async function printTemplateJob(job: PrintTemplateJob): Promise<boolean> 
       printerName: job.printerName,
       pageSize: job.pageSize,
       html: job.html,
+      exactPageSize: job.exactPageSize,
+      orientation: job.orientation,
     });
     const reason = result.error?.toLowerCase();
     if (!result.ok && reason !== 'cancelled' && reason !== 'canceled') {

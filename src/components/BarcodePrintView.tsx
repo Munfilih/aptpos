@@ -85,6 +85,7 @@ interface BarcodePrefs {
   gapMm: number;
   printerName: string;
   silentPrint: boolean;
+  printOrientation: 'auto' | 'portrait' | 'landscape';
   instantPrintOnScan: boolean;
   showStoreName: boolean;
   showPrice: boolean;
@@ -138,6 +139,7 @@ const DEFAULT_PREFS: BarcodePrefs = {
   gapMm: 2,
   printerName: '',
   silentPrint: true,
+  printOrientation: 'auto',
   instantPrintOnScan: false,
   showStoreName: true,
   showPrice: true,
@@ -544,6 +546,8 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
           html: fullHtml,
           silent: silentOverride ?? (Boolean(window.electronAPI?.isElectron) && prefs.silentPrint && Boolean(prefs.printerName)),
           printerName: prefs.printerName || undefined,
+          exactPageSize: !isA4Sheet,
+          orientation: isA4Sheet ? 'portrait' : prefs.printOrientation,
           pageSize: {
             width: Math.round(pageWidthMm * 1000),
             height: Math.round(pageHeightMm * 1000),
@@ -1584,6 +1588,27 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
                   />
                   <span>{text('Direct Silent Print (skip print dialog)', 'طباعة مباشرة بدون نافذة الطباعة')}</span>
                 </label>
+                {!isA4Sheet && (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      {text('Thermal Label Orientation', 'اتجاه طباعة الملصق')}
+                    </span>
+                    <select
+                      value={prefs.printOrientation}
+                      onChange={(e) =>
+                        setPrefs((c) => ({
+                          ...c,
+                          printOrientation: e.target.value as 'auto' | 'portrait' | 'landscape',
+                        }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                    >
+                      <option value="auto">{text('Auto (Exact Label Size)', 'تلقائي (حجم الملصق الفعلي)')}</option>
+                      <option value="portrait">{text('Portrait', 'عمودي')}</option>
+                      <option value="landscape">{text('Landscape', 'أفقي')}</option>
+                    </select>
+                  </label>
+                )}
               </>
             ) : (
               <p className="text-[11px] text-slate-500">
