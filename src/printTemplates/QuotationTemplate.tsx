@@ -4,9 +4,9 @@ import type { QuotationExtraSection } from '../types/pos';
 import { formatQuotationMarker } from '../components/QuotationDetailsModal';
 
 const TEXT_FONT =
-  '"Cairo", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif';
+  '"SaudiRiyalSymbol", "Cairo", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif';
 const DIGIT_FONT =
-  '"JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace';
+  '"SaudiRiyalSymbol", "Plus Jakarta Sans", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif';
 
 const PALETTE = {
   navy: '#1e3a8a',

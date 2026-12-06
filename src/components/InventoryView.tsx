@@ -22,6 +22,7 @@ import {
   SlidersHorizontal,
   Wrench,
   Zap,
+  GitMerge,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type {
@@ -43,6 +44,7 @@ import type {
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { ProductImage } from './ProductImage';
+import { ProductMergeModal } from './ProductMergeModal';
 import { WarrantyView } from './WarrantyView';
 import { isFlyErpServiceCategory } from '../utils/flyErpServices';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
@@ -74,6 +76,8 @@ interface InventoryViewProps {
   onSaveSettings?: (updated: StoreSettings) => Promise<void>;
   onSaveFastMovingTabs?: (fastMovingTabs: NonNullable<StoreSettings['fastMovingTabs']>) => Promise<void>;
   onSaveFastMovingShowImages?: (enabled: boolean) => Promise<void>;
+  onSaveFastMovingMode?: (mode: 'frequent' | 'manual') => Promise<void>;
+  onProductMerged?: () => Promise<void>;
   warrantyClaims?: WarrantyClaim[];
   onRefreshWarrantyClaims?: () => Promise<void>;
 }
@@ -387,6 +391,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onSaveSettings,
   onSaveFastMovingTabs,
   onSaveFastMovingShowImages,
+  onSaveFastMovingMode,
+  onProductMerged,
   warrantyClaims = [],
   onRefreshWarrantyClaims,
 }) => {
@@ -401,9 +407,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     fastMovingShowImages: Boolean(settings.fastMovingShowImages),
     enableFlavorOnBarcodeScan: Boolean(settings.enableFlavorOnBarcodeScan),
     barcodeScanBeep: settings.barcodeScanBeep !== false,
+    rposDefaultCatalogView: (settings.rposDefaultCatalogView === 'items' ? 'items' : 'categories') as 'categories' | 'items',
   });
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'low' | 'out'>('all');
+  const [showInactiveProducts, setShowInactiveProducts] = useState(false);
+  const [mergingProduct, setMergingProduct] = useState<Product | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [sortConfig, setSortConfig] = useState<{
     key: InventorySortKey;
@@ -687,8 +696,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     [products]
   );
 
+  const inactiveProductsCount = useMemo(
+    () => products.filter((p) => p.isActive === false).length,
+    [products]
+  );
+
+  const productsByIdLookup = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products]
+  );
+
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
+      if (!showInactiveProducts && p.isActive === false) {
+        return false;
+      }
       if (categoryFilter !== 'ALL' && p.category !== categoryFilter) {
         return false;
       }
@@ -709,11 +731,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       }
       return true;
     });
-  }, [products, categoryFilter, stockFilter, search]);
+  }, [products, showInactiveProducts, categoryFilter, stockFilter, search]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, stockFilter, categoryFilter]);
+  }, [search, stockFilter, categoryFilter, showInactiveProducts]);
 
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / pageSize));
 
@@ -1392,6 +1414,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     }
   };
 
+  const handleChangeFastMovingMode = (mode: 'frequent' | 'manual') => {
+    if (onSaveFastMovingMode) {
+      void onSaveFastMovingMode(mode);
+    } else if (onSaveSettings) {
+      void onSaveSettings({ ...settings, fastMovingMode: mode });
+    }
+  };
+
   const handleToggleFastMoving = async (product: Product) => {
     if (togglingFastMovingId === product.id) return;
     setTogglingFastMovingId(product.id);
@@ -2023,6 +2053,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </button>
               ))}
             </div>
+
+            {inactiveProductsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowInactiveProducts((prev) => !prev)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  showInactiveProducts
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {isRtl
+                  ? `${showInactiveProducts ? 'إخفاء' : 'عرض'} غير النشطة (${inactiveProductsCount})`
+                  : `${showInactiveProducts ? 'Hide' : 'Show'} Inactive (${inactiveProductsCount})`}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -2167,7 +2213,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   return (
                     <tr
                       key={p.id}
-                      className="border-b border-slate-200 even:bg-slate-50/60 hover:bg-blue-50/50 transition-colors [&>td]:border-e [&>td]:border-slate-200 [&>td:last-child]:border-e-0"
+                      className={`border-b border-slate-200 even:bg-slate-50/60 hover:bg-blue-50/50 transition-colors [&>td]:border-e [&>td]:border-slate-200 [&>td:last-child]:border-e-0 ${
+                        p.isActive === false ? 'opacity-65 bg-slate-100/70' : ''
+                      }`}
                       onDoubleClick={(event) => handleProductRowDoubleClick(event, p)}
                     >
                       <td className="py-1.5 px-2.5 font-mono text-slate-700 whitespace-nowrap">
@@ -2175,17 +2223,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         {p.barcode && <span className="ml-1.5 text-[11px] text-slate-400">{p.barcode}</span>}
                       </td>
                       <td className="py-1.5 px-2.5 font-medium text-slate-900">
-                        {isRtl ? (
-                          <span>
-                            {p.nameAr || p.name}
-                            {p.nameAr && p.name && <span className="ml-2 text-[11px] font-normal text-slate-500">{p.name}</span>}
-                          </span>
-                        ) : (
-                          <span>
-                            {p.name}
-                            {p.nameAr && <span className="ml-2 text-[11px] text-slate-500" dir="rtl">{p.nameAr}</span>}
-                          </span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isRtl ? (
+                            <span>
+                              {p.nameAr || p.name}
+                              {p.nameAr && p.name && <span className="ml-2 text-[11px] font-normal text-slate-500">{p.name}</span>}
+                            </span>
+                          ) : (
+                            <span>
+                              {p.name}
+                              {p.nameAr && <span className="ml-2 text-[11px] text-slate-500" dir="rtl">{p.nameAr}</span>}
+                            </span>
+                          )}
+                          {p.isActive === false && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                              {p.mergedIntoProductId
+                                ? `${isRtl ? 'مُدمج في' : 'Merged →'} ${
+                                    productsByIdLookup.get(p.mergedIntoProductId)?.name || `#${p.mergedIntoProductId}`
+                                  }`
+                                : (isRtl ? 'غير نشط' : 'Inactive')}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-1.5 px-2.5 text-slate-700 whitespace-nowrap">
                         {p.category}
@@ -2405,9 +2464,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         };
 
         const pickerProducts = products.filter((p) => {
+          if (p.isActive === false) return false;
           if (fastMovingSearch.trim() === '') return true;
           return matchesSearchTerms(fastMovingSearch, [p.name, p.nameAr, p.sku, p.barcode, p.category]);
         });
+
+        const fastMovingMode = settings.fastMovingMode === 'manual' ? 'manual' : 'frequent';
 
         return (
           <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
@@ -2417,12 +2479,46 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {isRtl ? 'إدارة البطاقات سريعة الحركة' : 'Fast Moving Cards (5 Tabs × 9 Cards)'}
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
-                  {isRtl
-                    ? 'انقر على أي بطاقة فارغة أو معيّنة لاختيار المنتج الذي سيظهر في شاشة نقطة البيع.'
-                    : 'Click any card to choose which product displays in that slot on the POS screen.'}
+                  {fastMovingMode === 'frequent'
+                    ? (isRtl
+                      ? 'تعرض نافذة المنتجات السريعة في نقطة البيع المنتجات الأكثر مبيعاً تلقائياً. يمكنك التبديل إلى القائمة اليدوية في أي وقت.'
+                      : 'The POS Fast Moving window currently displays Frequent Products automatically. Switch to Manual List to use your custom tabs below.')
+                    : (isRtl
+                      ? 'انقر على أي بطاقة فارغة أو معيّنة لاختيار المنتج الذي سيظهر في شاشة نقطة البيع.'
+                      : 'Click any card to choose which product displays in that slot on the POS screen.')}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+                <div
+                  role="group"
+                  aria-label={isRtl ? 'سلوك نافذة المنتجات السريعة' : 'Fast Moving Tab Behaviour'}
+                  className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={fastMovingMode === 'frequent'}
+                    onClick={() => handleChangeFastMovingMode('frequent')}
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      fastMovingMode === 'frequent'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'المنتجات الأكثر مبيعاً' : 'Frequent Products'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={fastMovingMode === 'manual'}
+                    onClick={() => handleChangeFastMovingMode('manual')}
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      fastMovingMode === 'manual'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'القائمة اليدوية' : 'Manual List'}
+                  </button>
+                </div>
                 <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
                   <input
                     type="checkbox"
@@ -2784,6 +2880,59 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </label>
                 );
               })}
+
+              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900">
+                    {isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    {isRtl
+                      ? 'اختر ما إذا كانت شاشة RPOS تعرض المجموعات/التصنيفات أولاً أو المنتجات مباشرة.'
+                      : 'Choose whether RPOS opens on Categories (Groups) first or directly on Items (Products).'}
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label={isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
+                  className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'categories'}
+                    onClick={() =>
+                      setInventorySettingsDraft((prev) => ({
+                        ...prev,
+                        rposDefaultCatalogView: 'categories',
+                      }))
+                    }
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      inventorySettingsDraft.rposDefaultCatalogView === 'categories'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'التصنيفات' : 'Categories'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'items'}
+                    onClick={() =>
+                      setInventorySettingsDraft((prev) => ({
+                        ...prev,
+                        rposDefaultCatalogView: 'items',
+                      }))
+                    }
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      inventorySettingsDraft.rposDefaultCatalogView === 'items'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'المنتجات' : 'Items'}
+                  </button>
+                </div>
+              </div>
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
               <button
@@ -4206,6 +4355,32 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
                 )}
               </section>
+
+              {editingProduct && editingProduct.isActive !== false && (
+                <section className="rounded-lg border border-blue-200 bg-blue-50/50 p-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <h3 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                        <GitMerge className="h-3.5 w-3.5 text-blue-700 shrink-0" />
+                        <span>{isRtl ? 'دمج مع منتج آخر' : 'Merge into Another Item'}</span>
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-slate-600">
+                        {isRtl
+                          ? 'تعطيل هذا المنتج ونقل الباركود الخاص به تلقائياً كوحدة متعددة أو وحدة أساسية لمنتج آخر دون التأثير على الفواتير السابقة.'
+                          : 'Deactivate this product and move its barcode(s) to another item as a Multi-Unit or Base Unit without altering past vouchers.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMergingProduct(editingProduct)}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-blue-600 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 shadow-xs transition-colors hover:bg-blue-700 hover:text-white"
+                    >
+                      <GitMerge className="h-3.5 w-3.5" />
+                      <span>{isRtl ? 'دمج المنتج...' : 'Merge Product...'}</span>
+                    </button>
+                  </div>
+                </section>
+              )}
               </>
               )}
 
@@ -4861,6 +5036,59 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 );
               })}
 
+              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900">
+                    {isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    {isRtl
+                      ? 'اختر ما إذا كانت شاشة RPOS تعرض المجموعات/التصنيفات أولاً أو المنتجات مباشرة.'
+                      : 'Choose whether RPOS opens on Categories (Groups) first or directly on Items (Products).'}
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label={isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
+                  className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'categories'}
+                    onClick={() =>
+                      setInventorySettingsDraft((prev) => ({
+                        ...prev,
+                        rposDefaultCatalogView: 'categories',
+                      }))
+                    }
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      inventorySettingsDraft.rposDefaultCatalogView === 'categories'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'التصنيفات' : 'Categories'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'items'}
+                    onClick={() =>
+                      setInventorySettingsDraft((prev) => ({
+                        ...prev,
+                        rposDefaultCatalogView: 'items',
+                      }))
+                    }
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      inventorySettingsDraft.rposDefaultCatalogView === 'items'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isRtl ? 'المنتجات' : 'Items'}
+                  </button>
+                </div>
+              </div>
+
               <div className="rounded-lg border border-slate-200 bg-white p-3">
                 <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   {isRtl ? 'إدارة خيارات المخزون' : 'Manage Inventory Lists'}
@@ -4923,6 +5151,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </footer>
           </div>
         </div>
+      )}
+
+      {mergingProduct && createPortal(
+        <ProductMergeModal
+          sourceProduct={mergingProduct}
+          activeProducts={products.filter((p) => p.isActive !== false)}
+          unitOptions={units}
+          currencySymbol={c}
+          onClose={() => setMergingProduct(null)}
+          onMerged={async () => {
+            setMergingProduct(null);
+            setModalOpen(false);
+            setEditingProduct(null);
+            if (onProductMerged) {
+              await onProductMerged();
+            } else {
+              await onRefreshProducts();
+            }
+          }}
+        />,
+        document.body
       )}
       </div>
     </div>

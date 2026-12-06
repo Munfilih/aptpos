@@ -2359,10 +2359,16 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                       setVendorSearchOpen(true);
                       setVendorSelectedIndex(-1);
                     }}
+                    onClick={() => {
+                      if (!vendorSearchOpen) {
+                        setVendorSearch('');
+                        setVendorSearchOpen(true);
+                        setVendorSelectedIndex(-1);
+                      }
+                    }}
                     onBlur={() => setVendorSearchOpen(false)}
                     onChange={(event) => {
                       setVendorSearch(event.target.value);
-                      setVendorId(0);
                       setVendorSearchOpen(true);
                       setVendorSelectedIndex(-1);
                     }}

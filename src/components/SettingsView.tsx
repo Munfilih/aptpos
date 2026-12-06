@@ -117,11 +117,38 @@ interface SettingsViewProps {
     appVersion: AppVersion;
   }>;
   onLoadVersionComponentPolicies: () => Promise<VersionComponentPolicies>;
-  onResetDatabase?: (password: string) => Promise<void>;
+  onResetDatabase?: (password: string, mode?: DatabaseResetMode) => Promise<void>;
   onRestoreDatabase?: (buffer: ArrayBuffer) => Promise<void>;
 }
 
+type DatabaseResetMode = 'factory' | 'products_and_vouchers';
 type BackupMode = 'on-close' | 'manual' | 'scheduled';
+
+const MIDDLE_EAST_CURRENCY_OPTIONS: ReadonlyArray<{
+  value: string;
+  label: string;
+  labelAr: string;
+}> = [
+  { value: '\u20C1', label: 'Saudi Arabia — Saudi Riyal Symbol (\u20C1)', labelAr: 'السعودية — رمز الريال السعودي (\u20C1)' },
+  { value: 'SAR', label: 'Saudi Arabia — SAR (Saudi Riyal)', labelAr: 'السعودية — SAR (ريال سعودي)' },
+  { value: 'ر.س', label: 'Saudi Arabia — ر.س (Saudi Riyal Arabic)', labelAr: 'السعودية — ر.س (ريال سعودي)' },
+  { value: 'AED', label: 'United Arab Emirates — AED (UAE Dirham)', labelAr: 'الإمارات — AED (درهم إماراتي)' },
+  { value: 'QAR', label: 'Qatar — QAR (Qatari Riyal)', labelAr: 'قطر — QAR (ريال قطري)' },
+  { value: 'KWD', label: 'Kuwait — KWD (Kuwaiti Dinar)', labelAr: 'الكويت — KWD (دينار كويتي)' },
+  { value: 'BHD', label: 'Bahrain — BHD (Bahraini Dinar)', labelAr: 'البحرين — BHD (دينار بحريني)' },
+  { value: 'OMR', label: 'Oman — OMR (Omani Rial)', labelAr: 'عُمان — OMR (ريال عماني)' },
+  { value: 'YER', label: 'Yemen — YER (Yemeni Rial)', labelAr: 'اليمن — YER (ريال يمني)' },
+  { value: 'JOD', label: 'Jordan — JOD (Jordanian Dinar)', labelAr: 'الأردن — JOD (دينار أردني)' },
+  { value: 'IQD', label: 'Iraq — IQD (Iraqi Dinar)', labelAr: 'العراق — IQD (دينار عراقي)' },
+  { value: 'SYP', label: 'Syria — SYP (Syrian Pound)', labelAr: 'سوريا — SYP (ليرة سورية)' },
+  { value: 'LBP', label: 'Lebanon — LBP (Lebanese Pound)', labelAr: 'لبنان — LBP (ليرة لبنانية)' },
+  { value: 'EGP', label: 'Egypt — EGP (Egyptian Pound)', labelAr: 'مصر — EGP (جنيه مصري)' },
+  { value: 'TRY', label: 'Turkey — TRY (Turkish Lira)', labelAr: 'تركيا — TRY (ليرة تركية)' },
+  { value: 'IRR', label: 'Iran — IRR (Iranian Rial)', labelAr: 'إيران — IRR (ريال إيراني)' },
+  { value: 'ILS', label: 'Palestine — ILS (New Shekel)', labelAr: 'فلسطين — ILS (شيكل)' },
+  { value: 'EUR', label: 'Cyprus — EUR (Euro)', labelAr: 'قبرص — EUR (يورو)' },
+  { value: 'USD', label: 'United States — USD ($)', labelAr: 'الدولار الأمريكي — USD ($)' },
+];
 type UpdateSettingsPanel = 'software' | 'version';
 type CardDimensionField =
   | 'productCardWidthIn'
@@ -761,9 +788,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editingPaymentMethod, setEditingPaymentMethod] = useState<string | null>(null);
   const [paymentMethodError, setPaymentMethodError] = useState<string | null>(null);
   const [showResetModal, setShowResetModal] = useState(false);
+  const [resetMode, setResetMode] = useState<DatabaseResetMode>('factory');
   const [resetAdminPassword, setResetAdminPassword] = useState('');
   const [isResetting, setIsResetting] = useState(false);
-  const [resetSuccess, setResetSuccess] = useState(false);
+  const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle' });
   const [updateSettingsPanel, setUpdateSettingsPanel] = useState<UpdateSettingsPanel>('software');
@@ -1922,17 +1950,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleConfirmReset = async () => {
     if (!onResetDatabase) return;
     if (!resetAdminPassword.trim()) {
-      setResetError('Enter the app admin password to reset the database.');
+      setResetError(
+        isRtl
+          ? 'أدخل كلمة مرور مسؤول التطبيق لإعادة ضبط قاعدة البيانات.'
+          : 'Enter the app admin password to reset the database.'
+      );
       return;
     }
     setIsResetting(true);
     setResetError(null);
     try {
-      await onResetDatabase(resetAdminPassword);
+      await onResetDatabase(resetAdminPassword, resetMode);
       setShowResetModal(false);
       setResetAdminPassword('');
-      setResetSuccess(true);
-      setTimeout(() => setResetSuccess(false), 4000);
+      setResetSuccessMessage(
+        resetMode === 'products_and_vouchers'
+          ? isRtl
+            ? 'تم مسح المنتجات والسندات بنجاح مع الاحتفاظ ببيانات النشاط التجاري والإعدادات.'
+            : 'Products and vouchers have been cleared. Your business details and settings were preserved.'
+          : isRtl
+            ? 'تمت إعادة ضبط قاعدة البيانات واستعادة البيانات الافتراضية بنجاح!'
+            : 'Database has been reset and seed catalog successfully restored!'
+      );
+      setTimeout(() => setResetSuccessMessage(null), 5000);
     } catch (error) {
       setResetError(`Database reset failed: ${(error as Error).message}`);
     } finally {
@@ -3527,16 +3567,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                   {activeSettingsSection === 'billing' && (
                   <div className="settings-item-row settings-input-row">
-                    <label className="settings-item-copy text-sm font-semibold text-slate-700">
-                      Currency Symbol
+                    <label htmlFor="settings-currency-symbol" className="settings-item-copy text-sm font-semibold text-slate-700">
+                      {isRtl ? 'رمز العملة' : 'Currency Symbol'}
                     </label>
-                    <input
-                      type="text"
-                      maxLength={4}
+                    <select
+                      id="settings-currency-symbol"
                       value={form.currencySymbol}
                       onChange={(e) => setForm({ ...form, currencySymbol: e.target.value })}
-                      className="settings-item-control border border-slate-200 px-3 py-2 font-mono text-slate-900 focus:border-blue-700 focus:outline-none"
-                    />
+                      className="settings-item-control rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      {form.currencySymbol &&
+                        !MIDDLE_EAST_CURRENCY_OPTIONS.some((opt) => opt.value === form.currencySymbol) && (
+                          <option value={form.currencySymbol}>{form.currencySymbol}</option>
+                        )}
+                      {MIDDLE_EAST_CURRENCY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {isRtl ? opt.labelAr : opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   )}
                   {activeSettingsSection === 'billing' && appScreenMode !== 'rpos' && (
@@ -3607,6 +3656,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {isRtl ? 'جميع التفاصيل (All Details)' : 'All Details'}
                       </option>
                     </select>
+                  </div>
+                  )}
+                  {activeSettingsSection === 'billing' && (appScreenMode === 'rpos' || appScreenMode === 'pos') && (
+                  <div className="settings-item-row settings-toggle-row">
+                    <div className="settings-item-copy">
+                      <span className="font-semibold text-slate-900 block">
+                        {isRtl ? 'سؤال نوع الطلب عند الدفع (RPOS)' : 'Ask Order Type on Settlement (RPOS)'}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {isRtl
+                          ? 'عند التفعيل في وضع RPOS، تظهر نافذة لاختيار محلي (Dine In) أو سفري (Take Away) أو توصيل (Delivery) قبل تسوية الدفع.'
+                          : 'When enabled in RPOS mode, shows a Dine In / Take Away / Delivery prompt before settling tender.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={isRtl ? 'سؤال نوع الطلب عند الدفع (RPOS)' : 'Ask Order Type on Settlement (RPOS)'}
+                      aria-checked={Boolean(form.enableRposOrderTypePrompt)}
+                      onClick={() =>
+                        setForm((current) => ({
+                          ...current,
+                          enableRposOrderTypePrompt: !current.enableRposOrderTypePrompt,
+                        }))
+                      }
+                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                        form.enableRposOrderTypePrompt ? 'bg-blue-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                          isRtl ? 'right-0.5' : 'left-0.5'
+                        } ${
+                          form.enableRposOrderTypePrompt
+                            ? isRtl
+                              ? '-translate-x-4'
+                              : 'translate-x-4'
+                            : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
                   </div>
                   )}
                   {activeSettingsSection === 'billing' && (
@@ -5166,10 +5256,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 )}
 
-                {resetSuccess && (
+                {resetSuccessMessage && (
                   <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs flex items-center gap-2">
                     <Check className="w-4 h-4 shrink-0" />
-                    <span>Database has been reset and seed catalog successfully restored!</span>
+                    <span>{resetSuccessMessage}</span>
                   </div>
                 )}
 
@@ -5465,6 +5555,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
+                {/* Reset Products & Vouchers (Keep Business Details & Settings) */}
+                <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-xl space-y-3">
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 bg-amber-100 text-amber-800 rounded-lg shrink-0 mt-0.5">
+                      <AlertTriangle className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-semibold text-amber-950">
+                        {isRtl
+                          ? 'إعادة ضبط المنتجات والسندات (مع الاحتفاظ ببيانات النشاط والإعدادات)'
+                          : 'Reset Products & Vouchers (Keep Business Details & Settings)'}
+                      </h3>
+                      <p className="text-[11px] text-amber-800 mt-1 leading-relaxed">
+                        {isRtl
+                          ? 'يمسح جميع المنتجات والسندات (فواتير المبيعات، المسودات، المرتجعات، الطلبات، عروض الأسعار، المشتريات، مرتجعات المشتريات، سندات الصندوق، الورديات، ومطالبات الضمان) دون مسح بيانات النشاط التجاري أو الإعدادات أو المستخدمين أو العملاء والموردين.'
+                          : 'Clears all products and vouchers (sales invoices, drafts, returns, orders, quotations, purchases, purchase returns, cashbook vouchers, shifts, and warranty claims) while preserving your business details, settings, users, customers, vendors, and accounts.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetMode('products_and_vouchers');
+                        setResetError(null);
+                        setResetAdminPassword('');
+                        setShowResetModal(true);
+                      }}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>
+                        {isRtl ? 'مسح المنتجات والسندات...' : 'Clear Products & Vouchers...'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
                 {/* Danger Zone: Reset Database */}
                 <div className="p-4 bg-red-50/60 border border-red-200 rounded-xl space-y-3">
                   <div className="flex items-start gap-3">
@@ -5485,6 +5614,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setResetMode('factory');
                         setResetError(null);
                         setResetAdminPassword('');
                         setShowResetModal(true);
@@ -5689,21 +5819,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  resetMode === 'products_and_vouchers'
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-red-100 text-red-700'
+                }`}
+              >
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-slate-900">Confirm Database Reset</h3>
-                <p className="text-xs text-slate-500">This action cannot be undone.</p>
+                <h3 className="text-base font-bold text-slate-900">
+                  {resetMode === 'products_and_vouchers'
+                    ? isRtl
+                      ? 'تأكيد مسح المنتجات والسندات'
+                      : 'Confirm Clear Products & Vouchers'
+                    : isRtl
+                      ? 'تأكيد إعادة ضبط قاعدة البيانات'
+                      : 'Confirm Database Reset'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {isRtl ? 'لا يمكن التراجع عن هذا الإجراء.' : 'This action cannot be undone.'}
+                </p>
               </div>
             </div>
 
-            <p className="text-xs text-slate-600 leading-relaxed bg-red-50 p-3 rounded-lg border border-red-100">
-              Are you sure you want to completely reset the database? All sales transactions, inventory records, purchase orders, and customers will be cleared and restored to default factory seed data.
-            </p>
+            {resetMode === 'products_and_vouchers' ? (
+              <p className="text-xs text-amber-950 leading-relaxed bg-amber-50 p-3 rounded-lg border border-amber-200">
+                {isRtl
+                  ? 'سيتم حذف جميع المنتجات وجميع السندات (المبيعات، المسودات، المرتجعات، الطلبات، عروض الأسعار، المشتريات، مرتجعات المشتريات، سندات الصندوق، الورديات، ومطالبات الضمان). ستبقى بيانات النشاط التجاري والإعدادات والمستخدمون والعملاء والموردون كما هي.'
+                  : 'All products and vouchers (sales, drafts, returns, orders, quotations, purchases, purchase returns, cashbook vouchers, shifts, and warranty claims) will be permanently deleted. Your business details, settings, users, customers, vendors, and accounts will remain intact.'}
+              </p>
+            ) : (
+              <p className="text-xs text-slate-600 leading-relaxed bg-red-50 p-3 rounded-lg border border-red-100">
+                Are you sure you want to completely reset the database? All sales transactions, inventory records, purchase orders, and customers will be cleared and restored to default factory seed data.
+              </p>
+            )}
 
             <label htmlFor="reset-admin-password" className="block text-xs font-semibold text-slate-700">
-              App admin password
+              {isRtl ? 'كلمة مرور مسؤول التطبيق' : 'App admin password'}
               <input
                 id="reset-admin-password"
                 type="password"
@@ -5733,23 +5887,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
               >
-                Cancel
+                {isRtl ? 'إلغاء' : 'Cancel'}
               </button>
               <button
                 type="button"
                 disabled={isResetting || !resetAdminPassword.trim()}
                 onClick={handleConfirmReset}
-                className="px-4 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-lg shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50 ${
+                  resetMode === 'products_and_vouchers'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : 'bg-red-700 hover:bg-red-800'
+                }`}
               >
                 {isResetting ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Resetting...</span>
+                    <span>{isRtl ? 'جاري التنفيذ...' : 'Resetting...'}</span>
                   </>
                 ) : (
                   <>
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Yes, Reset Database</span>
+                    <span>
+                      {resetMode === 'products_and_vouchers'
+                        ? isRtl
+                          ? 'نعم، مسح المنتجات والسندات'
+                          : 'Yes, Clear Products & Vouchers'
+                        : isRtl
+                          ? 'نعم، إعادة ضبط قاعدة البيانات'
+                          : 'Yes, Reset Database'}
+                    </span>
                   </>
                 )}
               </button>

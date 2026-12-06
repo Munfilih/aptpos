@@ -1901,6 +1901,12 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                       setCustomerSearch('');
                       setCustomerDropdownOpen(true);
                     }}
+                    onClick={() => {
+                      if (!customerDropdownOpen) {
+                        setCustomerSearch('');
+                        setCustomerDropdownOpen(true);
+                      }
+                    }}
                     onBlur={() => {
                       window.setTimeout(() => setCustomerDropdownOpen(false), 140);
                     }}

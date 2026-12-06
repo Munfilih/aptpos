@@ -412,6 +412,10 @@ export function App() {
   const [rposTicketWidth, setRposTicketWidth] = useState(loadRposTicketWidth);
   const handleLauncherOpened = useCallback(() => setOpenLauncherAfterLogin(false), []);
   const [products, setProducts] = useState<Product[]>([]);
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.isActive !== false),
+    [products]
+  );
   const [sales, setSales] = useState<Sale[]>([]);
   const [salesDrafts, setSalesDrafts] = useState<Sale[]>([]);
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
@@ -2000,15 +2004,27 @@ export function App() {
     await fetchAll();
   }, [fetchAll]);
 
-  const handleResetDatabase = async (password: string) => {
+  const handleResetDatabase = async (
+    password: string,
+    mode: 'factory' | 'products_and_vouchers' = 'factory'
+  ) => {
     const res = await fetch('/api/database/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, mode }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
       throw new Error(data?.error || `Database reset failed (HTTP ${res.status}).`);
+    }
+    if (mode === 'products_and_vouchers') {
+      try {
+        sessionStorage.removeItem('counterline_register_state');
+      } catch (error) {
+        console.error('Failed to clear register session state after partial reset:', error);
+      }
+      await fetchAll();
+      return;
     }
     try {
       sessionStorage.removeItem('counterline_register_state');
@@ -2042,7 +2058,7 @@ export function App() {
   };
 
   const saveFastMovingSettingsPatch = async (
-    patch: Partial<Pick<StoreSettings, 'fastMovingTabs' | 'fastMovingShowImages'>>
+    patch: Partial<Pick<StoreSettings, 'fastMovingMode' | 'fastMovingTabs' | 'fastMovingShowImages'>>
   ) => {
     setSettings((prev) => ({ ...prev, ...patch }));
     const res = await fetch('/api/settings', {
@@ -2069,6 +2085,10 @@ export function App() {
 
   const handleSaveFastMovingShowImages = async (fastMovingShowImages: boolean) => {
     await saveFastMovingSettingsPatch({ fastMovingShowImages });
+  };
+
+  const handleSaveFastMovingMode = async (fastMovingMode: 'frequent' | 'manual') => {
+    await saveFastMovingSettingsPatch({ fastMovingMode });
   };
 
   const handleSaveSettings = async (updated: StoreSettings) => {
@@ -2683,6 +2703,7 @@ export function App() {
           <TopBar
             appName={appName}
             appScreenMode={effectiveScreenMode}
+            rposTicketWidth={isRposMode && effectiveTab === 'register' ? rposTicketWidth : undefined}
             menuType={effectiveMenuType}
             activeTab={effectiveTab}
             activeSettingsSection={settingsSection}
@@ -2767,7 +2788,7 @@ export function App() {
           {effectiveTab === 'sales-entry' && (
             isFlyErpMode || flyErpInvoiceToEdit ? (
               <FlyErpSalesView
-                products={products}
+                products={activeProducts}
                 customers={customers}
                 sales={sales}
                 salesDrafts={salesDrafts}
@@ -2815,7 +2836,7 @@ export function App() {
               />
             ) : (
               <ErpSalesView
-                products={products}
+                products={activeProducts}
                 customers={customers}
                 sales={sales}
                 salesDrafts={salesDrafts}
@@ -2978,8 +2999,9 @@ export function App() {
             >
               <div className="flex-1 min-w-0 min-h-0 flex">
                 <RegisterView
-                  products={products}
+                  products={activeProducts}
                   customers={customers}
+                  onRefreshCustomers={refreshCustomers}
                   sales={sales}
                   settings={{ ...settings, posScreenLayout: isRposMode ? 'rpos' : 'pos' }}
                   rposTicketWidth={rposTicketWidth}
@@ -3066,7 +3088,9 @@ export function App() {
                 onSaveSettings={handleSaveSettings}
                 onSaveFastMovingTabs={handleSaveFastMovingTabs}
                 onSaveFastMovingShowImages={handleSaveFastMovingShowImages}
+                onSaveFastMovingMode={handleSaveFastMovingMode}
                 onRefreshProducts={refreshProducts}
+                onProductMerged={fetchAll}
                 createProductRequest={productCreateRequest}
                 createProductBarcode={productCreateBarcode}
                 createServiceRequest={productCreateReturnTab === 'sales-entry'}
@@ -3121,7 +3145,7 @@ export function App() {
                 sales={sales}
                 salesReturnVouchers={salesReturnVouchers}
                 vendors={vendors}
-                products={products}
+                products={activeProducts}
                 settings={settings}
                 onRefreshPurchases={refreshPurchases}
                 onRefreshProducts={refreshProducts}
@@ -3244,7 +3268,7 @@ export function App() {
             <ErpSalesView
               documentMode="sales-order"
               cashierName={currentUser.displayName}
-              products={products}
+              products={activeProducts}
               customers={customers}
               sales={sales}
               purchases={purchases}
@@ -3337,7 +3361,7 @@ export function App() {
             <ErpSalesView
               documentMode="sales-quotation"
               cashierName={currentUser.displayName}
-              products={products}
+              products={activeProducts}
               customers={customers}
               sales={sales}
               purchases={purchases}
@@ -3511,7 +3535,7 @@ export function App() {
 
           {effectiveTab === 'barcode-print' && (
             <BarcodePrintView
-              products={products}
+              products={activeProducts}
               settings={settings}
             />
           )}

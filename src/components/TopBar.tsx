@@ -111,6 +111,7 @@ export interface LauncherSummaryData {
 interface TopBarProps {
   appName: string;
   appScreenMode: AppScreenMode;
+  rposTicketWidth?: number;
   menuType?: AppMenuType;
   activeTab: NavTab;
   activeSettingsSection: SettingsSectionId;
@@ -204,6 +205,7 @@ interface HubModule {
 export const TopBar: React.FC<TopBarProps> = ({
   appName,
   appScreenMode,
+  rposTicketWidth,
   menuType = 'launcher',
   activeTab,
   activeSettingsSection,
@@ -1304,7 +1306,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       labelAr: 'المبيعات',
       bar: 'bg-blue-500',
       dot: 'bg-blue-500',
-      ids: ['sales', 'sales-order', 'sales-quotation', 'sales-return'],
+      ids: ['sales', 'sales-return', 'sales-order', 'sales-quotation'],
     },
     {
       id: 'stock',
@@ -1370,7 +1372,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         aria-label={label}
         title={label}
         onClick={() => handleLauncherEntry(entry)}
-        className="group relative flex min-h-[64px] w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-xl border border-slate-200/90 bg-white/95 p-2.5 text-start shadow-xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-[68px] sm:p-2.5"
+        className="group relative flex min-h-[104px] w-full min-w-0 items-center gap-3.5 overflow-hidden rounded-xl border border-slate-200/90 bg-white/95 p-3.5 text-start shadow-xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 sm:min-h-[112px] sm:p-4"
       >
         {bar && (
           <span
@@ -1380,7 +1382,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
         <span
           data-art={isTopLevelArt ? entry.id : undefined}
-          className="win11-launcher-icon relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105"
+          className="win11-launcher-icon relative flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 sm:h-14 sm:w-14"
         >
           {isTopLevelArt ? (
             <LauncherAppArt id={entry.id} />
@@ -1439,9 +1441,18 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <>
-      <header className={`win11-titlebar no-print relative h-14 min-w-0 overflow-hidden bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0 ${
-        showLauncher ? 'z-[70]' : 'z-[45]'
-      }`}>
+      <header
+        style={
+          rposTicketWidth && !showLauncher
+            ? ({ '--rpos-ticket-width': `${rposTicketWidth}px` } as React.CSSProperties)
+            : undefined
+        }
+        className={`win11-titlebar no-print relative h-14 min-w-0 overflow-hidden bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 shrink-0 ${
+          rposTicketWidth && !showLauncher ? 'rpos-topbar' : ''
+        } ${
+          showLauncher ? 'z-[70]' : 'z-[30]'
+        }`}
+      >
         {/* Zone 1: Brand title & Menu Toggle */}
         <div className="flex min-w-0 shrink items-center gap-1.5 sm:gap-3">
           <button
@@ -1840,60 +1851,6 @@ export const TopBar: React.FC<TopBarProps> = ({
               </>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 sm:gap-3">
-                {launcherSummary && (
-                  <div className="relative shrink-0 overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-600 px-4 py-2 text-white shadow-md sm:px-5 sm:py-2.5">
-                    <div aria-hidden="true" className="pointer-events-none absolute -end-10 -top-12 h-40 w-40 rounded-full bg-white/10" />
-                    <div aria-hidden="true" className="pointer-events-none absolute -bottom-16 end-24 h-36 w-36 rounded-full bg-white/5" />
-                    <div className="relative flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                      <div className="min-w-0">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <h2 className="truncate text-base font-bold tracking-tight sm:text-lg">
-                            {launcherSummary.storeName || appName}
-                          </h2>
-                          <span className="shrink-0 rounded-full border border-white/30 bg-white/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
-                            {appName}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-xs text-blue-100">
-                          {currentUser?.displayName
-                            ? `${language === 'ar' ? 'مرحباً' : 'Welcome'}, ${currentUser.displayName} · `
-                            : ''}
-                          {new Date(currentTime).toLocaleDateString(
-                            language === 'ar' ? 'ar-SA' : 'en-GB',
-                            { weekday: 'long', month: 'short', day: 'numeric' }
-                          )}
-                        </p>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                        {[
-                          {
-                            label: language === 'ar' ? 'مبيعات اليوم' : "Today's Sales",
-                            value: formatMoney(launcherSummary.todaySalesTotal),
-                          },
-                          {
-                            label: language === 'ar' ? 'الفواتير' : 'Bills',
-                            value: String(launcherSummary.todaySalesCount),
-                          },
-                          {
-                            label: language === 'ar' ? 'رصيد النقد' : 'Cash Balance',
-                            value: formatMoney(launcherSummary.cashbookBalance),
-                          },
-                        ].map((kpi) => (
-                          <div
-                            key={kpi.label}
-                            className="min-w-0 rounded-xl border border-white/20 bg-white/15 px-3 py-1.5 backdrop-blur-sm"
-                          >
-                            <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-blue-100">
-                              {kpi.label}
-                            </div>
-                            <div className="truncate font-mono text-sm font-bold tabular-nums">{kpi.value}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 <div className="relative shrink-0">
                   <Search
                     aria-hidden="true"

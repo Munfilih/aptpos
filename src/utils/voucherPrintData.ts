@@ -102,6 +102,16 @@ export function buildSalesInvoicePrintData(
       isDraft: sale.status === 'DRAFT',
       cashierName: sale.cashierName,
       ...(sale.employeeName ? { employeeName: sale.employeeName } : {}),
+      ...(sale.orderType
+        ? {
+            orderType:
+              sale.orderType === 'dine_in'
+                ? 'Dine In / محلي'
+                : sale.orderType === 'take_away'
+                  ? 'Take Away / سفري'
+                  : 'Delivery / توصيل',
+          }
+        : {}),
       paymentMethod: sale.paymentMethod,
       customerName: sale.customerName,
       paymentStatus: balanceDue > 0

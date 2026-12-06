@@ -29,10 +29,10 @@ const THERMAL_PALETTE = {
   borderLight: '#000000',
 };
 
-const MODERN_TEXT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-const MODERN_DIGIT_FONT = '"Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-const THERMAL_TEXT_FONT = '"DejaVu Sans", Arial, Tahoma, sans-serif';
-const THERMAL_DIGIT_FONT = '"DejaVu Sans", Arial, Helvetica, sans-serif';
+const MODERN_TEXT_FONT = '"SaudiRiyalSymbol", "Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const MODERN_DIGIT_FONT = '"SaudiRiyalSymbol", "Plus Jakarta Sans", "Inter", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const THERMAL_TEXT_FONT = '"SaudiRiyalSymbol", "Plus Jakarta Sans", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+const THERMAL_DIGIT_FONT = '"SaudiRiyalSymbol", "Plus Jakarta Sans", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
 const RECEIPT_80MM_FONT = THERMAL_TEXT_FONT;
 
 function stripItemCurrencyPrefix(value: string): string {
@@ -40,16 +40,46 @@ function stripItemCurrencyPrefix(value: string): string {
   if (!trimmed) return value;
   // Strip leading or trailing currency code/symbol (e.g. "SAR 40.00", "ر.س 40.00", "$40.00") while preserving minus signs and numbers
   const strippedLeading = trimmed.replace(
-    /^([−-]?)\s*(?:[A-Z]{2,4}|ر\.س\.?|رس|د\.إ\.?|د\.ك\.?|ر\.ع\.?|ر\.ق\.?|د\.ب\.?|[$€£¥₹])\s*(?=\d)/i,
+    /^([−-]?)\s*(?:[A-Z]{2,4}|ر\.س\.?|رس|د\.إ\.?|د\.ك\.?|ر\.ع\.?|ر\.ق\.?|د\.ب\.?|[$€£¥₹\u20C1])\s*(?=\d)/i,
     '$1'
   );
   return strippedLeading.replace(
-    /(?<=\d)\s*(?:[A-Z]{2,4}|ر\.س\.?|رس|د\.إ\.?|د\.ك\.?|ر\.ع\.?|ر\.ق\.?|د\.ب\.?|[$€£¥₹])$/i,
+    /(?<=\d)\s*(?:[A-Z]{2,4}|ر\.س\.?|رس|د\.إ\.?|د\.ك\.?|ر\.ع\.?|ر\.ق\.?|د\.ب\.?|[$€£¥₹\u20C1])$/i,
     ''
   );
 }
 
 const ARABIC_REGEX = /[\u0600-\u06FF]/;
+
+function isWalkInCustomerValue(value: string | undefined): boolean {
+  const normalized = (value || '').trim().toLowerCase();
+  if (!normalized) return true;
+  return (
+    normalized === 'walk-in' ||
+    normalized.includes('walk-in customer') ||
+    normalized.includes('walk in customer') ||
+    normalized.includes('walking customer') ||
+    normalized === 'عميل نقدي' ||
+    normalized === 'زبون نقدي'
+  );
+}
+
+function buildFullCompanyAddress(data: PrintDocumentData): string {
+  const base = (data.companyAddress || '').trim();
+  const baseLower = base.toLowerCase();
+  const structuredParts = [
+    data.companyBuildingNo,
+    data.companyStreetName,
+    data.companyDistrict,
+    data.companyCity,
+    data.companyStateProvince,
+    data.companyPostalCode,
+    data.companyCountry,
+  ]
+    .map((part) => (part || '').trim())
+    .filter((part) => part.length > 0 && !baseLower.includes(part.toLowerCase()));
+  return [base, ...structuredParts].filter(Boolean).join(', ');
+}
 
 function splitBilingual(value: string): { primary: string; secondary?: string } {
   const parts = value.split(' / ').map((part) => part.trim()).filter(Boolean);
@@ -116,8 +146,32 @@ function renderBilingualText(
   value: string,
   isMultiLanguage: boolean,
   isRtlOnly: boolean,
-  style?: React.CSSProperties
+  style?: React.CSSProperties,
+  stackLines = false
 ) {
+  if (stackLines) {
+    const split = splitEnglishArabic(value);
+    if (split) {
+      return (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '2px',
+            width: '100%',
+            ...style,
+          }}
+        >
+          <span dir="ltr" style={{ display: 'block', textAlign: 'left', minWidth: 0, wordBreak: 'break-word', fontWeight: 500 }}>
+            {split.english}
+          </span>
+          <span dir="rtl" style={{ display: 'block', textAlign: 'right', minWidth: 0, wordBreak: 'break-word', fontWeight: 700 }}>
+            {split.arabic}
+          </span>
+        </div>
+      );
+    }
+  }
   if (isMultiLanguage) {
     const split = splitEnglishArabic(value);
     if (split) {
@@ -257,7 +311,8 @@ function renderResponsiveProductCell(
   isThermal: boolean,
   isCompact: boolean,
   isMultiLanguage: boolean,
-  isRtlOnly: boolean
+  isRtlOnly: boolean,
+  stackBilingual = false
 ) {
   const lines = rawValue.split('\n').map((line) => line.trim()).filter(Boolean);
   if (lines.length === 0) return '—';
@@ -268,12 +323,18 @@ function renderResponsiveProductCell(
   const cellAlign = isRtlOnly ? 'right' : 'left';
 
   if (subLines.length === 0) {
-    return renderBilingualText(primaryLine, isMultiLanguage, isRtlOnly, {
-      fontWeight: ARABIC_REGEX.test(primaryLine) ? 700 : 400,
-      fontSize: '1em',
-      lineHeight: 1.3,
-      color: isThermal ? '#000000' : '#0f172a',
-    });
+    return renderBilingualText(
+      primaryLine,
+      isMultiLanguage,
+      isRtlOnly,
+      {
+        fontWeight: ARABIC_REGEX.test(primaryLine) ? 700 : 400,
+        fontSize: '1em',
+        lineHeight: 1.3,
+        color: isThermal ? '#000000' : '#0f172a',
+      },
+      stackBilingual
+    );
   }
 
   const detailItems: Array<{ label: string; value: string }> = [];
@@ -352,12 +413,18 @@ function renderResponsiveProductCell(
 
   return (
     <div dir={cellDir} style={{ display: 'flex', flexDirection: 'column', gap: isCompact ? '1px' : '2px', textAlign: cellAlign }}>
-      {renderBilingualText(primaryLine, isMultiLanguage, isRtlOnly, {
-        fontWeight: ARABIC_REGEX.test(primaryLine) ? 700 : 400,
-        fontSize: '1em',
-        lineHeight: 1.28,
-        color: isThermal ? '#000000' : '#0f172a',
-      })}
+      {renderBilingualText(
+        primaryLine,
+        isMultiLanguage,
+        isRtlOnly,
+        {
+          fontWeight: ARABIC_REGEX.test(primaryLine) ? 700 : 400,
+          fontSize: '1em',
+          lineHeight: 1.28,
+          color: isThermal ? '#000000' : '#0f172a',
+        },
+        stackBilingual
+      )}
       {subLines.map((line, lineIndex) => {
         const parsed = parseDetailLine(line);
         if (parsed) {
@@ -438,7 +505,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
 
   const logoWidthMm = Math.min(60, Math.max(12, data.logoSizeMm ?? 34));
   const logoHeightMm = Math.round(logoWidthMm * 0.6);
-  const qrSizeMm = Math.min(50, Math.max(15, data.qrSizeMm ?? 25));
+  const qrSizeMm = Math.min(50, Math.max(15, data.qrSizeMm ?? 30));
   const titleParts = splitBilingual(data.title);
   const divider = isThermal ? '1px dashed #000000' : `1px solid ${palette.borderLight}`;
   const strongDivider = isThermal ? '1.5px solid #000000' : `2px solid ${palette.accent}`;
@@ -454,6 +521,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
     const customerField = findField(/^(customer|العميل|vendor|المورد)(\s*\/|$)/i);
     const cashierField = findField(/^(cashier|الكاشير)(\s*\/|$)/i);
     const paymentField = findField(/^(payment method|طريقة الدفع|payment|الدفع)(\s*\/|$)/i);
+    const kotOrderTypeField = isKot
+      ? findField(/^(order type|نوع الطلب)(\s*\/|$)/i)
+      : undefined;
     const customerDetailFields = data.fields.filter(
       (f) =>
         f !== customerField &&
@@ -461,7 +531,10 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           f.label.trim()
         )
     );
-    const usedFieldSet = new Set([customerField, cashierField, paymentField, ...customerDetailFields].filter(Boolean));
+    const fullCompanyAddress = buildFullCompanyAddress(data);
+    const showCustomerField = Boolean(customerField && !isWalkInCustomerValue(customerField.value));
+    const visibleCustomerDetails = showCustomerField ? customerDetailFields : [];
+    const usedFieldSet = new Set([customerField, cashierField, paymentField, kotOrderTypeField, ...customerDetailFields].filter(Boolean));
     const extraFields = data.fields.filter((f) => !usedFieldSet.has(f));
 
     // Extract totals cleanly
@@ -519,13 +592,13 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           maxWidth: '100%',
           margin: '0 auto',
           padding: 0,
-          paddingBottom: isKot ? '22mm' : '6mm',
-          minHeight: isKot ? '92mm' : undefined,
+          paddingBottom: isKot ? '22mm' : '8mm',
+          minHeight: isKot ? '100mm' : '110mm',
           background: '#ffffff',
           color: '#000000',
           fontFamily: RECEIPT_80MM_FONT,
           fontSize: '12px',
-          fontWeight: 600,
+          fontWeight: 400,
           lineHeight: 1.38,
           letterSpacing: '0',
           fontFeatureSettings: '"tnum" 1',
@@ -563,9 +636,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 {data.companyNameAr}
               </div>
             )}
-            {data.companyAddress && (
-              <div style={{ fontSize: '0.86em', marginTop: '3px', lineHeight: 1.35, fontWeight: 500 }}>
-                {data.companyAddress}
+            {fullCompanyAddress && (
+              <div style={{ fontSize: '0.86em', marginTop: '3px', lineHeight: 1.35, fontWeight: 400 }}>
+                {fullCompanyAddress}
               </div>
             )}
             {(data.companyPhone || data.companyEmail) && (
@@ -658,22 +731,22 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           ))}
         </section>
 
-        {/* ── 3B. CUSTOMER DETAILS ──────────────────────────────────────────── */}
-        {(customerField || customerDetailFields.length > 0) && (
+        {/* ── 3B. CUSTOMER DETAILS (Hidden for Walk-in Customer) ────────────── */}
+        {(showCustomerField || visibleCustomerDetails.length > 0) && (
           <section style={{ padding: '5px 0', borderBottom: dashedRule, fontSize: '0.9em' }}>
-            {customerField && (
+            {showCustomerField && customerField && (
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
                 <span>{lbl('Customer', 'العميل')}</span>
                 <strong style={{ textAlign: 'end' }}><bdi dir="auto">{customerField.value}</bdi></strong>
               </div>
             )}
-            {customerDetailFields.map((field, idx) => (
+            {visibleCustomerDetails.map((field, idx) => (
               <div
                 key={`${field.label}-${idx}`}
                 style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '1.5px', fontSize: '0.94em' }}
               >
                 <span><bdi dir="auto">{field.label}</bdi></span>
-                <span style={{ fontWeight: 600, textAlign: 'end' }}><bdi dir="auto">{field.value}</bdi></span>
+                <span style={{ fontWeight: 500, textAlign: 'end' }}><bdi dir="auto">{field.value}</bdi></span>
               </div>
             ))}
           </section>
@@ -690,7 +763,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   gap: '4px',
                   padding: '5px 0',
                   borderBottom: strongRule,
-                  fontWeight: 800,
+                  fontWeight: 400,
                   fontSize: '0.88em',
                   textTransform: 'uppercase',
                   letterSpacing: '0.02em',
@@ -772,7 +845,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       style={{
                         padding: '5px 2px',
                         textAlign: index === data.columns.length - 1 ? 'end' : 'start',
-                        fontWeight: 800,
+                        fontWeight: 400,
                       }}
                     >
                       <bdi dir="auto">{column}</bdi>
@@ -803,7 +876,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                         }}
                       >
                         {colIdx === 0
-                          ? renderResponsiveProductCell(row.values[colIdx] ?? '', true, false, isMulti, isRtlOnly)
+                          ? renderResponsiveProductCell(row.values[colIdx] ?? '', true, false, isMulti, isRtlOnly, isKot)
                           : data.numericColumns?.includes(colIdx)
                             ? stripItemCurrencyPrefix(row.values[colIdx] ?? '')
                             : row.values[colIdx] ?? ''}
@@ -964,7 +1037,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         {/* ── 8. ZATCA QR CODE ─────────────────────────────────────────────── */}
         {data.qrDataUrl && (
           <div style={{ padding: '8px 0', textAlign: 'center', borderBottom: dashedRule, breakInside: 'avoid', pageBreakInside: 'avoid' }}>
-            <div style={{ display: 'inline-block', border: '1px solid #000000', borderRadius: '4px', padding: '5px' }}>
+            <div style={{ display: 'inline-block' }}>
               <img
                 src={data.qrDataUrl}
                 alt="ZATCA e-Invoice QR Code"
@@ -976,7 +1049,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   imageRendering: 'pixelated',
                 }}
               />
-              <div style={{ marginTop: '3px', fontSize: '0.75em', fontWeight: 700, letterSpacing: '0.02em' }}>
+              <div style={{ marginTop: '3px', fontSize: '0.75em', fontWeight: 500, letterSpacing: '0.02em' }}>
                 {lbl('ZATCA e-Invoice', 'الفاتورة الإلكترونية')}
               </div>
             </div>
@@ -1000,10 +1073,31 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           </div>
         )}
 
+        {isKot && kotOrderTypeField && (
+          <div
+            style={{
+              marginTop: '10px',
+              padding: '8px 4px',
+              borderTop: '2px solid #000000',
+              borderBottom: '2px solid #000000',
+              textAlign: 'center',
+              fontSize: '1.65em',
+              fontWeight: 900,
+              letterSpacing: '0.06em',
+              textTransform: 'uppercase',
+              lineHeight: 1.25,
+              breakInside: 'avoid',
+              pageBreakInside: 'avoid',
+            }}
+          >
+            <bdi dir="auto">{kotOrderTypeField.value}</bdi>
+          </div>
+        )}
+
         {isKot ? (
           <footer
             style={{
-              marginTop: '12mm',
+              marginTop: kotOrderTypeField ? '8mm' : '12mm',
               paddingTop: '6px',
               borderTop: dashedRule,
               textAlign: 'center',
@@ -1046,13 +1140,13 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         maxWidth: '100%',
         margin: '0 auto',
         padding: 0,
-        paddingBottom: isThermal ? (isKot ? '22mm' : '6mm') : 0,
-        minHeight: isThermal && isKot ? (format === '80mm' ? '92mm' : '70mm') : undefined,
+        paddingBottom: isThermal ? (isKot ? '22mm' : '8mm') : 0,
+        minHeight: isThermal ? (format === '80mm' ? (isKot ? '100mm' : '110mm') : (isKot ? '85mm' : '95mm')) : undefined,
         background: '#ffffff',
         color: isThermal ? '#000000' : '#0f172a',
         fontFamily: isThermal ? THERMAL_TEXT_FONT : MODERN_TEXT_FONT,
         fontSize: isThermal && format === '80mm' ? '12px' : baseFontSize,
-        fontWeight: isThermal ? 600 : undefined,
+        fontWeight: isThermal ? 400 : undefined,
         lineHeight: isCompact ? 1.28 : 1.35,
         overflowWrap: 'break-word',
       }}
@@ -1090,9 +1184,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               {data.companyNameAr}
             </div>
           )}
-          {!isKot && (data.companyAddress || data.companyPhone || data.companyEmail) && (
-            <div style={{ marginTop: '3px', fontSize: '0.86em', lineHeight: 1.35, fontWeight: 500 }}>
-              {[data.companyAddress, data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
+          {!isKot && (buildFullCompanyAddress(data) || data.companyPhone || data.companyEmail) && (
+            <div style={{ marginTop: '3px', fontSize: '0.86em', lineHeight: 1.35, fontWeight: 400 }}>
+              {[buildFullCompanyAddress(data), data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
             </div>
           )}
           {!isKot && (data.companyTaxId || data.companyCrNumber) && (
@@ -1445,7 +1539,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       width: colWidth,
                       padding: isCompact ? '3px 2px' : (isThermal ? '4px 2px' : '7px 6px'),
                       textAlign: isKot && index === 1 ? 'end' : isNumeric ? 'end' : index === 0 && hasSerialColumn ? 'center' : 'start',
-                      fontWeight: 800,
+                      fontWeight: 400,
                       verticalAlign: 'bottom',
                       wordBreak: 'break-word',
                     }}
@@ -1530,7 +1624,8 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                                   isThermal,
                                   isCompact,
                                   isMultiLang,
-                                  isRtlOnly
+                                  isRtlOnly,
+                                  isKot
                                 )
                             : <bdi dir="auto">{isNumeric && format === '80mm' ? stripItemCurrencyPrefix(rawCell) : rawCell}</bdi>}
                         </td>
@@ -1683,13 +1778,13 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           >
             <div>
               {data.qrDataUrl && (
-                <div style={{ border: `1px solid ${palette.borderLight}`, borderRadius: '8px', padding: '8px', display: 'inline-block', textAlign: 'center' }}>
+                <div style={{ display: 'inline-block', textAlign: 'center' }}>
                   <img
                     src={data.qrDataUrl}
                     alt="ZATCA e-Invoice QR Code"
                     style={{ display: 'block', width: `${qrSizeMm}mm`, height: `${qrSizeMm}mm`, margin: '0 auto' }}
                   />
-                  <div style={{ marginTop: '4px', fontSize: '0.78em', color: palette.muted, fontWeight: 600 }}>
+                  <div style={{ marginTop: '4px', fontSize: '0.78em', color: palette.muted, fontWeight: 500 }}>
                     {data.multiLanguage ? 'ZATCA e-Invoice · الفاتورة الإلكترونية' : 'ZATCA e-Invoice'}
                   </div>
                 </div>
@@ -1738,6 +1833,31 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
       )}
 
       {/* ── FOOTER ──────────────────────────────────────────────────────────── */}
+      {isKot && isThermal && (() => {
+        const orderTypeField = data.fields.find((f) => /^(order type|نوع الطلب)(\s*\/|$)/i.test(f.label.trim()));
+        if (!orderTypeField) return null;
+        return (
+          <div
+            style={{
+              marginTop: '10px',
+              padding: '7px 4px',
+              borderTop: '2px solid #000000',
+              borderBottom: '2px solid #000000',
+              textAlign: 'center',
+              color: '#000000',
+              fontSize: '1.55em',
+              fontWeight: 900,
+              letterSpacing: '0.06em',
+              textTransform: 'uppercase',
+              lineHeight: 1.25,
+              breakInside: 'avoid',
+              pageBreakInside: 'avoid',
+            }}
+          >
+            <bdi dir="auto">{orderTypeField.value}</bdi>
+          </div>
+        );
+      })()}
       {isKot && isThermal ? (
         <footer
           style={{

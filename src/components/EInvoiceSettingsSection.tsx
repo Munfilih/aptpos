@@ -281,7 +281,7 @@ export const EInvoiceSettingsSection: React.FC<EInvoiceSettingsSectionProps> = (
               {isRtl ? 'حجم رمز QR (مم)' : 'QR Code Size (mm)'}
             </span>
             <span className="font-mono text-xs font-bold text-emerald-700">
-              {form.invoiceQrCodeSizeMm ?? 25} mm
+              {form.invoiceQrCodeSizeMm ?? 30} mm
             </span>
           </div>
           <div className="flex items-center gap-3">
@@ -290,7 +290,7 @@ export const EInvoiceSettingsSection: React.FC<EInvoiceSettingsSectionProps> = (
               min={15}
               max={50}
               step={1}
-              value={form.invoiceQrCodeSizeMm ?? 25}
+              value={form.invoiceQrCodeSizeMm ?? 30}
               onChange={(e) =>
                 setForm((cur) => ({ ...cur, invoiceQrCodeSizeMm: Number(e.target.value) }))
               }
@@ -299,7 +299,7 @@ export const EInvoiceSettingsSection: React.FC<EInvoiceSettingsSectionProps> = (
             <input
               type="text"
               inputMode="numeric"
-              value={String(form.invoiceQrCodeSizeMm ?? 25)}
+              value={String(form.invoiceQrCodeSizeMm ?? 30)}
               onChange={(e) => {
                 const raw = e.target.value;
                 if (!/^\d*$/.test(raw)) return;

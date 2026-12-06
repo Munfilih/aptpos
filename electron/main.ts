@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, screen, session, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, screen, session, shell, type IpcMainInvokeEvent } from 'electron';
 import electronUpdater from 'electron-updater';
 import { createHash, randomBytes } from 'node:crypto';
 import type dgram from 'node:dgram';
@@ -1028,8 +1028,11 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      devTools: isDev,
     },
   });
+  mainWindow.removeMenu();
+  mainWindow.setMenuBarVisibility(false);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     openExternalUrl(url);
@@ -1063,8 +1066,18 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
     }
   });
 
-  mainWindow.webContents.on('before-input-event', (_event, input) => {
+  mainWindow.webContents.on('before-input-event', (event, input) => {
     if (!mainWindow) return;
+    if (!isDev && input.type === 'keyDown') {
+      const key = input.key.toLowerCase();
+      const isDevToolsShortcut =
+        input.key === 'F12' ||
+        ((input.control || input.meta) && input.shift && (key === 'i' || key === 'j' || key === 'c'));
+      if (isDevToolsShortcut) {
+        event.preventDefault();
+        return;
+      }
+    }
     if (input.type === 'keyDown' && input.key === 'F11') {
       mainWindow.setFullScreen(!mainWindow.isFullScreen());
     }
@@ -1190,8 +1203,11 @@ async function openCustomerDisplayWindow(options?: { focus?: boolean }): Promise
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      devTools: isDev,
     },
   });
+  displayWindow.removeMenu();
+  displayWindow.setMenuBarVisibility(false);
   customerDisplayWindow = displayWindow;
   customerDisplayDisplayId = secondaryDisplay ? secondaryDisplay.id : null;
 
@@ -1959,6 +1975,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null);
     screen.on('display-added', () => {
       notifyCustomerDisplayStatus();
       if (
@@ -2027,8 +2044,11 @@ if (!app.requestSingleInstanceLock()) {
               nodeIntegration: false,
               sandbox: true,
               webSecurity: true,
+              devTools: isDev,
             },
           });
+          mainWindow.removeMenu();
+          mainWindow.setMenuBarVisibility(false);
           await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(recoveryHtml)}`);
           return;
         }

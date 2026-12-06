@@ -65,6 +65,7 @@ const FIELD_LABELS_AR: Record<string, string> = {
   vendorName: 'المورد',
   cashierName: 'الكاشير',
   employeeName: 'الموظف',
+  orderType: 'نوع الطلب',
   validUntilDate: 'صالح حتى',
   paymentMethod: 'طريقة الدفع',
   paymentStatus: 'حالة الدفع',

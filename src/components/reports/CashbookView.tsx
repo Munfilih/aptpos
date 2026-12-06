@@ -46,11 +46,13 @@ const SearchableAccountInput: React.FC<SearchableAccountInputProps> = ({
   const listId = useId();
   const listboxRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(-1);
   const filteredOptions = useMemo(() => {
-    const query = value.trim().toLocaleLowerCase();
+    const query = searchQuery.trim().toLocaleLowerCase();
+    if (!query) return options;
     return options.filter((option) => option.toLocaleLowerCase().includes(query));
-  }, [options, value]);
+  }, [options, searchQuery]);
 
   useEffect(() => {
     if (!isOpen || activeIndex < 0 || !listboxRef.current) return;
@@ -58,8 +60,18 @@ const SearchableAccountInput: React.FC<SearchableAccountInputProps> = ({
     activeEl?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex, isOpen]);
 
+  const openSearch = () => {
+    setSearchQuery('');
+    setIsOpen(true);
+    const exactIdx = options.findIndex(
+      (opt) => opt.trim().toLocaleLowerCase() === value.trim().toLocaleLowerCase()
+    );
+    setActiveIndex(exactIdx >= 0 ? exactIdx : options.length > 0 ? 0 : -1);
+  };
+
   const selectOption = (option: string) => {
     onChange(option);
+    setSearchQuery('');
     setIsOpen(false);
     setActiveIndex(-1);
   };
@@ -77,35 +89,40 @@ const SearchableAccountInput: React.FC<SearchableAccountInputProps> = ({
           isOpen && activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined
         }
         autoComplete="off"
-        value={value}
-        onFocus={() => {
-          setIsOpen(true);
-          const exactIdx = filteredOptions.findIndex(
-            (opt) => opt.trim().toLocaleLowerCase() === value.trim().toLocaleLowerCase()
-          );
-          setActiveIndex(exactIdx >= 0 ? exactIdx : filteredOptions.length > 0 ? 0 : -1);
+        value={isOpen ? searchQuery : value}
+        placeholder={isOpen && value ? value : inputProps.placeholder}
+        onFocus={openSearch}
+        onClick={() => {
+          if (!isOpen) openSearch();
         }}
-        onBlur={() => setIsOpen(false)}
+        onBlur={() => {
+          setIsOpen(false);
+          setSearchQuery('');
+        }}
         onChange={(event) => {
-          const nextValue = event.target.value;
-          onChange(nextValue);
+          const nextQuery = event.target.value;
+          setSearchQuery(nextQuery);
           setIsOpen(true);
-          const query = nextValue.trim().toLocaleLowerCase();
-          const nextMatches = options.filter((option) =>
-            option.toLocaleLowerCase().includes(query)
-          );
+          const query = nextQuery.trim().toLocaleLowerCase();
+          const nextMatches = query
+            ? options.filter((option) => option.toLocaleLowerCase().includes(query))
+            : options;
           setActiveIndex(nextMatches.length > 0 ? 0 : -1);
         }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown') {
             event.preventDefault();
-            setIsOpen(true);
+            if (!isOpen) {
+              openSearch();
+              return;
+            }
             setActiveIndex((current) => Math.min(current + 1, filteredOptions.length - 1));
           } else if (event.key === 'ArrowUp') {
             event.preventDefault();
             setActiveIndex((current) => Math.max(current - 1, 0));
           } else if (event.key === 'Escape') {
             setIsOpen(false);
+            setSearchQuery('');
             setActiveIndex(-1);
           } else if (
             event.key === 'Enter' &&

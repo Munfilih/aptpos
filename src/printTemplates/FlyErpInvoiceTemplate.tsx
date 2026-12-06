@@ -7,9 +7,9 @@ interface FlyErpInvoiceTemplateProps {
 }
 
 const screenTextFont =
-  '"Cairo", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif';
+  '"SaudiRiyalSymbol", "Cairo", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif';
 const screenDigitFont =
-  '"JetBrains Mono", "Consolas", ui-monospace, SFMono-Regular, monospace';
+  '"SaudiRiyalSymbol", "Plus Jakarta Sans", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif';
 
 const ARABIC_REGEX = /[\u0600-\u06FF]/;
 const MONO_LABEL_REGEX = /pnr|flight|passport|vat|cr|tax|date|rate|amount|total|balance|مرجع|رحلة|جواز|ضريب|تاريخ|السعر|المبلغ|الإجمالي|الرصيد/i;
@@ -156,7 +156,7 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
   });
 
   const logoWidthMm = Math.min(60, Math.max(12, data.logoSizeMm ?? 34));
-  const qrSizeMm = Math.min(50, Math.max(15, data.qrSizeMm ?? 25));
+  const qrSizeMm = Math.min(50, Math.max(15, data.qrSizeMm ?? 30));
   const intermediateTotals = data.totals.length > 1 ? data.totals.slice(0, -1) : [];
   const primaryTotal = data.totals.length > 0 ? data.totals[data.totals.length - 1] : null;
 

@@ -874,6 +874,7 @@ function initSchema(database: Database): void {
     'ALTER TABLE sales ADD COLUMN customer_id INTEGER',
     'ALTER TABLE sales ADD COLUMN invoice_date TEXT',
     'ALTER TABLE sales ADD COLUMN app_screen_mode TEXT NOT NULL DEFAULT "pos"',
+    'ALTER TABLE sales ADD COLUMN order_type TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE inventory_options ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE sale_returns ADD COLUMN voucher_id INTEGER',
     'ALTER TABLE sale_returns ADD COLUMN tax_refund_amount REAL NOT NULL DEFAULT 0',
@@ -891,6 +892,8 @@ function initSchema(database: Database): void {
     'ALTER TABLE products ADD COLUMN default_sales_unit_id TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE products ADD COLUMN default_purchase_unit_id TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE products ADD COLUMN default_report_unit_id TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE products ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE products ADD COLUMN merged_into_product_id INTEGER',
     'ALTER TABLE sale_items ADD COLUMN warranty_duration INTEGER',
     'ALTER TABLE sale_items ADD COLUMN warranty_unit TEXT DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN warranty_expires_at TEXT DEFAULT ""',
@@ -1347,43 +1350,96 @@ function seedInitialData(database: Database): void {
 }
 
 
-function normalizeProductMultiUnits(value: unknown): ProductMultiUnit[] {
+function ensureUniqueMultiUnitName(
+  rawName: string,
+  unitsPerBase: number,
+  usedNamesLower: Set<string>
+): string {
+  const base = rawName.trim().slice(0, 85) || 'Unit';
+  if (!usedNamesLower.has(base.toLocaleLowerCase())) {
+    usedNamesLower.add(base.toLocaleLowerCase());
+    return base;
+  }
+  const withFactor = `${base} (${unitsPerBase})`.slice(0, 100);
+  if (!usedNamesLower.has(withFactor.toLocaleLowerCase())) {
+    usedNamesLower.add(withFactor.toLocaleLowerCase());
+    return withFactor;
+  }
+  let suffix = 2;
+  while (suffix < 1000) {
+    const candidate = `${base} (${unitsPerBase}) #${suffix}`.slice(0, 100);
+    if (!usedNamesLower.has(candidate.toLocaleLowerCase())) {
+      usedNamesLower.add(candidate.toLocaleLowerCase());
+      return candidate;
+    }
+    suffix++;
+  }
+  const fallback = `${base}-${Date.now()}`.slice(0, 100);
+  usedNamesLower.add(fallback.toLocaleLowerCase());
+  return fallback;
+}
+
+function normalizeProductMultiUnits(
+  value: unknown,
+  options?: { lenient?: boolean }
+): ProductMultiUnit[] {
+  const lenient = options?.lenient === true;
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) throw new Error('Multi-unit details must be a list.');
+  if (!Array.isArray(value)) {
+    if (lenient) return [];
+    throw new Error('Multi-unit details must be a list.');
+  }
 
   const ids = new Set<string>();
   const names = new Set<string>();
-  return value.map((entry, index) => {
+  const result: ProductMultiUnit[] = [];
+  for (let index = 0; index < value.length; index++) {
+    const entry = value[index];
     if (typeof entry !== 'object' || entry === null) {
+      if (lenient) continue;
       throw new Error(`Multi-unit row ${index + 1} is invalid.`);
     }
     const record = entry as Record<string, unknown>;
-    const id = typeof record.id === 'string' ? record.id.trim() : '';
-    const name = typeof record.name === 'string' ? record.name.trim() : '';
+    let id = typeof record.id === 'string' ? record.id.trim() : '';
+    let name = typeof record.name === 'string' ? record.name.trim() : '';
     const barcode = typeof record.barcode === 'string' ? record.barcode.trim() : '';
     const unitsPerBase = Number(record.unitsPerBase);
     const price = record.price === null || record.price === undefined || record.price === ''
       ? null
       : Number(record.price);
-    if (!id || id.length > 100 || ids.has(id)) {
-      throw new Error(`Multi-unit row ${index + 1} needs a unique ID.`);
-    }
-    if (!name || name.length > 100 || names.has(name.toLocaleLowerCase())) {
-      throw new Error(`Multi-unit row ${index + 1} needs a unique name.`);
-    }
+
     if (!Number.isFinite(unitsPerBase) || unitsPerBase <= 0) {
+      if (lenient) continue;
       throw new Error(`Multi-unit row ${index + 1} must have a conversion factor greater than zero.`);
     }
+    if (!id || id.length > 100 || ids.has(id)) {
+      if (lenient) {
+        id = `unit-${index + 1}-${Math.random().toString(36).slice(2, 6)}`;
+      } else {
+        throw new Error(`Multi-unit row ${index + 1} needs a unique ID.`);
+      }
+    }
+    if (!name || name.length > 100 || names.has(name.toLocaleLowerCase())) {
+      if (lenient) {
+        name = ensureUniqueMultiUnitName(name || `Unit ${index + 1}`, unitsPerBase, names);
+      } else {
+        throw new Error(`Multi-unit row ${index + 1} needs a unique name.`);
+      }
+    } else {
+      names.add(name.toLocaleLowerCase());
+    }
     if (barcode.length > 255) {
+      if (lenient) continue;
       throw new Error(`Multi-unit barcode in row ${index + 1} is too long.`);
     }
     if (price !== null && (!Number.isFinite(price) || price < 0)) {
+      if (lenient) continue;
       throw new Error(`Multi-unit price in row ${index + 1} must be zero or greater.`);
     }
     ids.add(id);
-    names.add(name.toLocaleLowerCase());
-    return { id, name, barcode, unitsPerBase: Number(unitsPerBase.toFixed(6)), price };
-  });
+    result.push({ id, name, barcode, unitsPerBase: Number(unitsPerBase.toFixed(6)), price });
+  }
+  return result;
 }
 
 function normalizeProductAdditionalBarcodes(
@@ -1614,9 +1670,15 @@ function computeWarrantyExpiry(
 }
 
 function mapProductRow(row: unknown[]): Product {
-  const multiUnits = normalizeProductMultiUnits(
-    JSON.parse(String(row[16] || '[]')) as unknown
-  );
+  let multiUnits: ProductMultiUnit[] = [];
+  try {
+    multiUnits = normalizeProductMultiUnits(
+      JSON.parse(String(row[16] || '[]')) as unknown,
+      { lenient: true }
+    );
+  } catch {
+    multiUnits = [];
+  }
   let flavors: ProductFlavor[] = [];
   try {
     flavors = normalizeProductFlavors(JSON.parse(String(row[19] || '[]')) as unknown);
@@ -1652,6 +1714,8 @@ function mapProductRow(row: unknown[]): Product {
     defaultSalesUnitId: row[25] ? String(row[25]) : '',
     defaultPurchaseUnitId: row[26] ? String(row[26]) : '',
     defaultReportUnitId: row[27] ? String(row[27]) : '',
+    isActive: row[28] === undefined || row[28] === null ? true : Number(row[28]) !== 0,
+    mergedIntoProductId: row[29] !== undefined && row[29] !== null ? Number(row[29]) : null,
     additionalBarcodes: [],
   };
 }
@@ -1692,7 +1756,7 @@ export async function listProducts(filters?: {
 }): Promise<Product[]> {
   const database = await getDb();
   const res = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, is_active, merged_into_product_id
      FROM products ORDER BY name ASC`
   );
   if (!res[0]) return [];
@@ -2190,6 +2254,254 @@ export async function deleteProduct(id: number): Promise<boolean> {
   return true;
 }
 
+export interface MergeProductInput {
+  targetProductId: number;
+  mode: 'base_unit' | 'multi_unit';
+  unitName?: string;
+  unitsPerBase?: number;
+  price?: number | null;
+  transferStock?: boolean;
+}
+
+export async function mergeProduct(
+  sourceId: number,
+  input: MergeProductInput
+): Promise<{ source: Product; target: Product }> {
+  const database = await getDb();
+  const targetId = Number(input.targetProductId);
+  if (!Number.isInteger(sourceId) || sourceId <= 0 || !Number.isInteger(targetId) || targetId <= 0) {
+    throw new Error('Invalid source or target product ID.');
+  }
+  if (sourceId === targetId) {
+    throw new Error('A product cannot be merged into itself.');
+  }
+
+  const selectCols = `id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, is_active, merged_into_product_id`;
+  const loadById = (id: number): Product | null => {
+    const res = database.exec(`SELECT ${selectCols} FROM products WHERE id = ?`, [id]);
+    if (!res[0]?.values.length) return null;
+    return {
+      ...mapProductRow(res[0].values[0]),
+      additionalBarcodes: loadProductAdditionalBarcodes(database, id),
+    };
+  };
+
+  const source = loadById(sourceId);
+  if (!source) throw new Error('Source product not found.');
+  if (source.isActive === false) {
+    throw new Error('Source product is already inactive / merged.');
+  }
+
+  const target = loadById(targetId);
+  if (!target) throw new Error('Target product not found.');
+  if (target.isActive === false) {
+    throw new Error('Cannot merge into an inactive product.');
+  }
+
+  const mode = input.mode === 'base_unit' ? 'base_unit' : 'multi_unit';
+  const transferStock = input.transferStock !== false;
+  const now = new Date().toISOString();
+
+  const existingTargetMultiUnits: ProductMultiUnit[] = [...(target.multiUnits || [])];
+  const existingTargetAliases: ProductAdditionalBarcode[] = [...(target.additionalBarcodes || [])];
+  const usedBarcodesLower = new Set<string>();
+  const addUsed = (bc: string | undefined | null) => {
+    const trimmed = String(bc || '').trim().toLowerCase();
+    if (trimmed) usedBarcodesLower.add(trimmed);
+  };
+  addUsed(target.barcode);
+  existingTargetMultiUnits.forEach((u) => addUsed(u.barcode));
+  existingTargetAliases.forEach((a) => addUsed(a.barcode));
+
+  const sourcePrimaryBarcode = String(source.barcode || '').trim();
+  const sourceAdditionalBarcodes = (source.additionalBarcodes || [])
+    .map((a) => ({
+      barcode: String(a.barcode || '').trim(),
+      unitId: a.unitId ? String(a.unitId).trim() : null,
+    }))
+    .filter((a) => a.barcode.length > 0);
+  const sourceMultiUnits: ProductMultiUnit[] = [...(source.multiUnits || [])];
+
+  let nextTargetMultiUnits = [...existingTargetMultiUnits];
+  const nextTargetAliases = [...existingTargetAliases];
+  const usedUnitNamesLower = new Set(
+    existingTargetMultiUnits.map((u) => u.name.trim().toLocaleLowerCase())
+  );
+  let stockDelta = 0;
+
+  const carryOverSourceMultiUnits = (scaleFactor: number): Map<string, string> => {
+    const idMap = new Map<string, string>();
+    sourceMultiUnits.forEach((subUnit, index) => {
+      const carriedId = `unit-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+      idMap.set(subUnit.id, carriedId);
+      const rawSubBarcode = String(subUnit.barcode || '').trim();
+      const carriedBarcode =
+        rawSubBarcode && !usedBarcodesLower.has(rawSubBarcode.toLowerCase())
+          ? rawSubBarcode
+          : '';
+      if (carriedBarcode) addUsed(carriedBarcode);
+      const scaledUnits = Math.max(2, Math.round((subUnit.unitsPerBase || 2) * scaleFactor));
+      const uniqueSubName = ensureUniqueMultiUnitName(subUnit.name, scaledUnits, usedUnitNamesLower);
+      nextTargetMultiUnits.push({
+        id: carriedId,
+        name: uniqueSubName,
+        barcode: carriedBarcode,
+        unitsPerBase: scaledUnits,
+        price: subUnit.price ?? null,
+      });
+    });
+    return idMap;
+  };
+
+  if (mode === 'multi_unit') {
+    const unitName = String(input.unitName || source.unit || '').trim();
+    if (!unitName) {
+      throw new Error('Unit name is required when merging as a multi-unit.');
+    }
+    const unitsPerBase = Math.round(Number(input.unitsPerBase));
+    if (!Number.isFinite(unitsPerBase) || unitsPerBase < 2) {
+      throw new Error('Units per base must be a whole number of at least 2.');
+    }
+    const rawPrice = input.price === undefined ? source.retailPrice : input.price;
+    const unitPrice =
+      rawPrice === null || rawPrice === undefined || rawPrice === ('' as unknown)
+        ? null
+        : Number(rawPrice);
+    if (unitPrice !== null && (!Number.isFinite(unitPrice) || unitPrice < 0)) {
+      throw new Error('Unit price must be a valid non-negative number.');
+    }
+
+    const newUnitId = `unit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const primaryForUnit =
+      sourcePrimaryBarcode && !usedBarcodesLower.has(sourcePrimaryBarcode.toLowerCase())
+        ? sourcePrimaryBarcode
+        : '';
+    if (primaryForUnit) addUsed(primaryForUnit);
+
+    const uniqueUnitName = ensureUniqueMultiUnitName(unitName, unitsPerBase, usedUnitNamesLower);
+    const newUnit: ProductMultiUnit = {
+      id: newUnitId,
+      name: uniqueUnitName,
+      barcode: primaryForUnit,
+      unitsPerBase,
+      price: unitPrice,
+    };
+    nextTargetMultiUnits = [...nextTargetMultiUnits, newUnit];
+
+    // Auto-carry and scale any existing sub-units from source product
+    const carriedUnitIdMap = carryOverSourceMultiUnits(unitsPerBase);
+
+    for (const extra of sourceAdditionalBarcodes) {
+      const lower = extra.barcode.toLowerCase();
+      if (!usedBarcodesLower.has(lower)) {
+        usedBarcodesLower.add(lower);
+        const mappedUnitId = extra.unitId
+          ? carriedUnitIdMap.get(extra.unitId) || newUnitId
+          : newUnitId;
+        nextTargetAliases.push({ barcode: extra.barcode, unitId: mappedUnitId });
+      }
+    }
+
+    stockDelta = transferStock ? Math.round((source.stock || 0) * unitsPerBase) : 0;
+  } else {
+    // Auto-carry any existing sub-units from source product at 1:1 scale
+    const carriedUnitIdMap = carryOverSourceMultiUnits(1);
+
+    if (sourcePrimaryBarcode) {
+      const lower = sourcePrimaryBarcode.toLowerCase();
+      if (!usedBarcodesLower.has(lower)) {
+        usedBarcodesLower.add(lower);
+        nextTargetAliases.push({ barcode: sourcePrimaryBarcode, unitId: null });
+      }
+    }
+    for (const extra of sourceAdditionalBarcodes) {
+      const lower = extra.barcode.toLowerCase();
+      if (!usedBarcodesLower.has(lower)) {
+        usedBarcodesLower.add(lower);
+        const mappedUnitId = extra.unitId
+          ? carriedUnitIdMap.get(extra.unitId) || null
+          : null;
+        nextTargetAliases.push({ barcode: extra.barcode, unitId: mappedUnitId });
+      }
+    }
+    stockDelta = transferStock ? Math.round(source.stock || 0) : 0;
+  }
+
+  const nextTargetStock = Math.round((target.stock || 0) + stockDelta);
+  const nextSourceStock = transferStock ? 0 : source.stock;
+
+  database.run('BEGIN IMMEDIATE');
+  try {
+    // 1. Clear source barcodes first so moving them to target never collides on PRIMARY KEY
+    database.run('DELETE FROM product_barcodes WHERE product_id = ?', [sourceId]);
+    database.run(
+      `UPDATE products
+       SET barcode = '',
+           is_active = 0,
+           merged_into_product_id = ?,
+           stock = ?,
+           multi_units = '[]',
+           updated_at = ?
+       WHERE id = ?`,
+      [targetId, nextSourceStock, now, sourceId]
+    );
+
+    // 2. Update target product with new multi-unit / aliases / stock
+    database.run(
+      `UPDATE products
+       SET multi_units = ?,
+           stock = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(nextTargetMultiUnits), nextTargetStock, now, targetId]
+    );
+    syncProductBarcodes(database, targetId, nextTargetMultiUnits, nextTargetAliases);
+
+    // 3. Clean up any Fast Moving tab slots referencing the deactivated source product
+    const fmRes = database.exec("SELECT value FROM settings WHERE key = 'fastMovingTabs'");
+    const fmRaw = fmRes[0]?.values[0]?.[0];
+    if (typeof fmRaw === 'string' && fmRaw.trim()) {
+      try {
+        const tabs = JSON.parse(fmRaw) as Array<{ name?: string; productIds?: Array<number | null> }>;
+        if (Array.isArray(tabs)) {
+          let changed = false;
+          const updatedTabs = tabs.map((tab) => {
+            if (!Array.isArray(tab.productIds)) return tab;
+            const hasTarget = tab.productIds.includes(targetId);
+            const nextIds = tab.productIds.map((pid) => {
+              if (pid !== sourceId) return pid;
+              changed = true;
+              return hasTarget ? null : targetId;
+            });
+            return { ...tab, productIds: nextIds };
+          });
+          if (changed) {
+            database.run(
+              "INSERT OR REPLACE INTO settings (key, value) VALUES ('fastMovingTabs', ?)",
+              [JSON.stringify(updatedTabs)]
+            );
+          }
+        }
+      } catch {
+        // Ignore malformed fastMovingTabs JSON
+      }
+    }
+
+    database.run('COMMIT');
+  } catch (error) {
+    database.run('ROLLBACK');
+    throw error;
+  }
+
+  saveDatabase();
+  const updatedSource = loadById(sourceId);
+  const updatedTarget = loadById(targetId);
+  if (!updatedSource || !updatedTarget) {
+    throw new Error('Failed to load updated products after merge.');
+  }
+  return { source: updatedSource, target: updatedTarget };
+}
+
 function parseRegistrationDetails(value: unknown): RegistrationDetails | undefined {
   if (value === undefined || value === null) return undefined;
   if (
@@ -2470,6 +2782,9 @@ export async function getSettings(): Promise<StoreSettings> {
       if (!map.printDocumentProfiles) return undefined;
       try { return JSON.parse(map.printDocumentProfiles); } catch { return undefined; }
     })(),
+    fastMovingMode: map.fastMovingMode === 'manual' ? 'manual' : 'frequent',
+    rposDefaultCatalogView: map.rposDefaultCatalogView === 'items' ? 'items' : 'categories',
+    enableRposOrderTypePrompt: map.enableRposOrderTypePrompt === 'true',
     fastMovingTabs: (() => {
       if (!map.fastMovingTabs) return undefined;
       try { return JSON.parse(map.fastMovingTabs); } catch { return undefined; }
@@ -2753,7 +3068,7 @@ export async function listSales(): Promise<Sale[]> {
             subtotal, discount_type, discount_value, discount_amount,
             tax_rate, tax_amount, total, payment_method,
             amount_tendered, change_due, status, tax_type, customer_id, invoice_date,
-            app_screen_mode, employee_name
+            app_screen_mode, employee_name, order_type
      FROM sales ORDER BY id DESC`
   );
 
@@ -2857,6 +3172,10 @@ export async function listSales(): Promise<Sale[]> {
       createdAt: String(row[2]),
       cashierName: String(row[3]),
       employeeName: row[20] ? String(row[20]) : undefined,
+      orderType:
+        row[21] === 'dine_in' || row[21] === 'take_away' || row[21] === 'delivery'
+          ? row[21]
+          : undefined,
       customerName: String(row[4]),
       customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
       invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
@@ -2899,7 +3218,7 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
             subtotal, discount_type, discount_value, discount_amount,
             tax_rate, tax_amount, total, payment_method,
             amount_tendered, change_due, status, tax_type, customer_id, invoice_date,
-            app_screen_mode, employee_name
+            app_screen_mode, employee_name, order_type
      FROM sales WHERE id = ? LIMIT 1`,
     [saleId]
   );
@@ -2991,6 +3310,11 @@ export async function getSaleById(saleId: number): Promise<Sale | undefined> {
     receiptNumber: String(row[1]),
     createdAt: String(row[2]),
     cashierName: String(row[3]),
+    employeeName: row[20] ? String(row[20]) : undefined,
+    orderType:
+      row[21] === 'dine_in' || row[21] === 'take_away' || row[21] === 'delivery'
+        ? row[21]
+        : undefined,
     customerName: String(row[4]),
     customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
     invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
@@ -3038,6 +3362,7 @@ export interface CreateSaleInput {
   invoiceDate?: string;
   invoiceNumber?: string;
   employeeName?: string;
+  orderType?: 'dine_in' | 'take_away' | 'delivery' | '';
   discountType: 'percent' | 'fixed';
   discountValue: number;
   paymentMethod: PaymentMethod;
@@ -3680,13 +4005,20 @@ export async function createSale(input: CreateSaleInput): Promise<{
   }
   const kotNumber = getKotNumberFromInvoice(receiptNumber);
 
+  const normalizedOrderType: 'dine_in' | 'take_away' | 'delivery' | '' =
+    input.orderType === 'dine_in' ||
+    input.orderType === 'take_away' ||
+    input.orderType === 'delivery'
+      ? input.orderType
+      : '';
+
   database.run(
     `INSERT INTO sales (
       receipt_number, created_at, cashier_name, customer_name, customer_id, invoice_date,
       subtotal, discount_type, discount_value, discount_amount,
       tax_rate, tax_type, tax_amount, total, payment_method,
-      amount_tendered, change_due, status, app_screen_mode, employee_name
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      amount_tendered, change_due, status, app_screen_mode, employee_name, order_type
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       receiptNumber,
       now,
@@ -3708,6 +4040,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
       saleStatus,
       appScreenMode,
       (input.employeeName || '').trim(),
+      normalizedOrderType,
     ]
   );
 
@@ -3806,6 +4139,7 @@ export async function createSale(input: CreateSaleInput): Promise<{
     kotNumber,
     createdAt: now,
     cashierName: settings.cashierName,
+    orderType: normalizedOrderType || undefined,
     customerName,
     customerId,
     invoiceDate,
@@ -8688,6 +9022,83 @@ export async function updatePurchase(
   return updatedPurchases.find((p) => p.id === purchaseId) || null;
 }
 
+export async function resetProductsAndVouchers(): Promise<boolean> {
+  const database = await getDb();
+  const tablesToClear = [
+    // Products
+    'product_barcodes',
+    'products',
+    // Sales & related vouchers
+    'sale_return_items',
+    'sale_returns',
+    'sales_return_vouchers',
+    'warranty_claims',
+    'print_queue',
+    'zatca_invoices',
+    'sale_items',
+    'sales',
+    'issued_invoice_numbers',
+    'sales_draft_items',
+    'sales_drafts',
+    'sales_order_items',
+    'sales_orders',
+    'sales_quotation_items',
+    'sales_quotations',
+    // Purchases & purchase return vouchers
+    'purchase_return_items',
+    'purchase_return_vouchers',
+    'purchase_items',
+    'purchases',
+    // Cashbook, settlement & shift vouchers
+    'pos_terminal_settlements',
+    'bank_statement_entries',
+    'cashbook_entries',
+    'cashier_shifts',
+  ];
+
+  const existingTables = new Set(
+    (
+      database.exec(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`
+      )[0]?.values ?? []
+    ).map((row) => String(row[0]))
+  );
+
+  database.run('PRAGMA foreign_keys = OFF');
+  let transactionStarted = false;
+  try {
+    database.run('BEGIN IMMEDIATE');
+    transactionStarted = true;
+
+    const clearedTables: string[] = [];
+    for (const table of tablesToClear) {
+      if (!existingTables.has(table)) continue;
+      const quoted = `"${table.replace(/"/g, '""')}"`;
+      database.run(`DELETE FROM ${quoted}`);
+      clearedTables.push(table);
+    }
+
+    if (clearedTables.length > 0) {
+      const placeholders = clearedTables.map(() => '?').join(', ');
+      database.run(
+        `DELETE FROM sqlite_sequence WHERE name IN (${placeholders})`,
+        clearedTables
+      );
+    }
+
+    database.run('COMMIT');
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) database.run('ROLLBACK');
+    throw error;
+  } finally {
+    database.run('PRAGMA foreign_keys = ON');
+  }
+
+  saveDatabase();
+  return true;
+}
+
 export async function resetDatabase(): Promise<boolean> {
   const database = await getDb();
   const demoAccess = storedDemoAccess(database);
@@ -9617,7 +10028,7 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
             subtotal, discount_type, discount_value, discount_amount,
             tax_rate, tax_amount, total, payment_method,
             amount_tendered, change_due, status, tax_type, customer_id, invoice_date,
-            app_screen_mode
+            app_screen_mode, employee_name, order_type
      FROM sales
      ${whereSql}
      ORDER BY id DESC
@@ -9746,6 +10157,10 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
       createdAt: String(row[2]),
       cashierName: String(row[3]),
       employeeName: row[20] ? String(row[20]) : undefined,
+      orderType:
+        row[21] === 'dine_in' || row[21] === 'take_away' || row[21] === 'delivery'
+          ? row[21]
+          : undefined,
       customerName: String(row[4]),
       customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
       invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
@@ -9836,7 +10251,7 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
   )[0]?.values[0];
 
   const productsRow = database.exec(
-    `SELECT COUNT(*), COALESCE(SUM(CASE WHEN stock <= reorder_level THEN 1 ELSE 0 END), 0) FROM products`
+    `SELECT COUNT(*), COALESCE(SUM(CASE WHEN stock <= reorder_level THEN 1 ELSE 0 END), 0) FROM products WHERE COALESCE(is_active, 1) = 1`
   )[0]?.values[0];
 
   const customersCount = Number(database.exec('SELECT COUNT(*) FROM customers')[0]?.values[0]?.[0] || 0);

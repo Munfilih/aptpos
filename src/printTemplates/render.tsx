@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import type { Customer, InvoiceMarginsMm, PaperWidth, Sale, StoreSettings } from '../types/pos';
 import { buildSalesInvoicePrintData, type PrintDataContext } from '../utils/voucherPrintData';
 import { resolveInvoiceMarginsMm } from '../utils/thermalPrinting';
+import { SAUDI_RIYAL_FONT_FACE_CSS } from '../utils/saudiRiyalFont';
 import {
   PRINT_TEMPLATE_CATALOG,
   getDefaultPrintTemplate,
@@ -200,6 +201,7 @@ function documentHtml(
     <title>${escapeHtml(documentTitle)}</title>
     ${sheetFontStyleTag}
     <style>
+      ${SAUDI_RIYAL_FONT_FACE_CSS}
       @page { size: ${pageSize}; margin: ${pageTopMarginMm}mm ${margins.right}mm ${pageBottomMarginMm}mm ${margins.left}mm; ${pageFooterRules} }
       *, *::before, *::after { box-sizing: border-box; }
       html { margin: 0; padding: 0; width: ${widthMm}mm; min-height: ${sheet ? `${pageHeightMm}mm` : '0'}; background: #fff; overflow-x: hidden; }
@@ -210,7 +212,7 @@ function documentHtml(
         min-height: ${sheet ? `${pageHeightMm}mm` : '0'};
         background: #fff;
         color: ${sheet ? '#111827' : '#000000'};
-        ${sheet ? '' : 'font-family: "DejaVu Sans", Arial, Tahoma, sans-serif; -webkit-font-smoothing: none; text-rendering: geometricPrecision;'}
+        ${sheet ? 'font-family: "SaudiRiyalSymbol", "Cairo", "Plus Jakarta Sans", "Segoe UI", Arial, sans-serif;' : 'font-family: "SaudiRiyalSymbol", "Plus Jakarta Sans", "Cairo", -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; font-weight: 400; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision;'}
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
       }
@@ -448,7 +450,7 @@ export async function createPrintTemplateJob(
 export function resolveInvoiceQrCodeSizeMm(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.min(50, Math.max(15, value))
-    : 25;
+    : 30;
 }
 
 export async function createVoucherTemplateJob(
@@ -539,7 +541,13 @@ export async function createVoucherTemplateJob(
     lang.multiLanguage,
     {
       includeArabicCompanyName: lang.enableArabic,
-      includePartyDetails: template.variant === 'flyerp' || printFormat === '80mm' || printFormat === 'A4' || printFormat === 'A5' || printFormat === 'Custom',
+      includePartyDetails:
+        template.variant === 'flyerp' ||
+        printFormat === '80mm' ||
+        printFormat === '58mm' ||
+        printFormat === 'A4' ||
+        printFormat === 'A5' ||
+        printFormat === 'Custom',
       isFlyErp: template.variant === 'flyerp',
       pendingBalance: template.variant === 'flyerp' ? customerAccount?.balance : undefined,
     }
@@ -607,6 +615,7 @@ export async function createSalesInvoiceTemplateJobFast(
       includePartyDetails:
         template.variant === 'flyerp' ||
         printFormat === '80mm' ||
+        printFormat === '58mm' ||
         printFormat === 'A4' ||
         printFormat === 'A5' ||
         printFormat === 'Custom',

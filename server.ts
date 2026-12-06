@@ -86,6 +86,7 @@ import {
   convertSalesQuotationToSalesOrder,
   markSalesQuotationsInvoiced,
   deleteProduct,
+  mergeProduct,
   deleteInventoryOption,
   getZatcaInvoiceByDocument,
   getZatcaInvoiceById,
@@ -128,6 +129,7 @@ import {
   recordTerminalHeartbeat,
   removeLinkedTerminal,
   resetDatabase,
+  resetProductsAndVouchers,
   restoreDatabase,
   removeBlockedSystemCredentials,
   replaceUsersWithRegisteredAdmin,
@@ -711,9 +713,6 @@ async function getCurrentDemoAccess(eventType: 'login' | 'check' = 'check'): Pro
           typeof module === 'string' &&
           APP_COMPONENTS.some((component) => component.id === module)
       );
-      if (knownModules.length !== allowedModules.length) {
-        throw new Error('The registered-system entitlement contains an unknown module.');
-      }
       const disabledAppComponents = APP_COMPONENTS
         .map((component) => component.id)
         .filter((component) => !knownModules.includes(component));
@@ -2516,6 +2515,27 @@ async function startServer(): Promise<Server> {
     }
   });
 
+  app.post('/api/products/:id/merge', async (req, res) => {
+    try {
+      const result = await mergeProduct(Number(req.params.id), {
+        targetProductId: Number(req.body?.targetProductId),
+        mode: req.body?.mode === 'base_unit' ? 'base_unit' : 'multi_unit',
+        unitName: typeof req.body?.unitName === 'string' ? req.body.unitName : undefined,
+        unitsPerBase: req.body?.unitsPerBase !== undefined ? Number(req.body.unitsPerBase) : undefined,
+        price:
+          req.body?.price === null || req.body?.price === ''
+            ? null
+            : req.body?.price !== undefined
+              ? Number(req.body.price)
+              : undefined,
+        transferStock: req.body?.transferStock !== false,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   app.get('/api/sales', async (req, res) => {
     try {
       const hasPaginationParams =
@@ -3836,8 +3856,18 @@ async function startServer(): Promise<Server> {
         res.status(401).json({ error: 'Invalid app admin password.' });
         return;
       }
+      const mode = req.body?.mode === 'products_and_vouchers' ? 'products_and_vouchers' : 'factory';
+      if (mode === 'products_and_vouchers') {
+        await resetProductsAndVouchers();
+        res.json({
+          ok: true,
+          mode,
+          message: 'Products and vouchers cleared while keeping business details and settings.',
+        });
+        return;
+      }
       await resetDatabase();
-      res.json({ ok: true, message: 'Database reset and re-seeded successfully.' });
+      res.json({ ok: true, mode, message: 'Database reset and re-seeded successfully.' });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }

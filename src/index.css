@@ -1,6 +1,20 @@
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+@font-face {
+  font-family: 'SaudiRiyalSymbol';
+  src: url('/fonts/SaudiRiyalSymbol.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+20C1;
+}
+
+@theme {
+  --font-sans: 'SaudiRiyalSymbol', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'SaudiRiyalSymbol', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
 .rpos-register-main {
   width: 100%;
 }
@@ -21,7 +35,8 @@
 }
 
 @media (min-width: 900px) {
-  .rpos-register-main {
+  .rpos-register-main,
+  .rpos-topbar {
     width: calc(100% - max(150px, min(var(--rpos-ticket-width), calc(100vw - 120px))));
     margin-right: auto;
   }
@@ -31,7 +46,7 @@
     top: 0;
     bottom: 0;
     right: 0;
-    z-index: 30;
+    z-index: 35;
     width: min(var(--rpos-ticket-width), calc(100vw - 120px));
     min-width: 150px;
     max-width: 800px;
@@ -1086,9 +1101,9 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'SaudiRiyalSymbol', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-sans: var(--font-display);
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-mono: var(--font-sans);
   }
 
   body {

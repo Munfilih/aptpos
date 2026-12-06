@@ -823,9 +823,14 @@ export const SalesOrderView: React.FC<SalesOrderViewProps> = ({
                   setCustomerHighlightIndex(0);
                   setCustomerSearchOpen(true);
                 }}
+                onClick={() => {
+                  if (isReadOnly || customerSearchOpen) return;
+                  setCustomerSearch('');
+                  setCustomerHighlightIndex(0);
+                  setCustomerSearchOpen(true);
+                }}
                 onBlur={() => setTimeout(() => setCustomerSearchOpen(false), 140)}
                 onChange={(e) => {
-                  setCustomerId(null);
                   setCustomerSearch(e.target.value);
                   setCustomerHighlightIndex(0);
                   setCustomerSearchOpen(true);

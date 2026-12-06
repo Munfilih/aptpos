@@ -279,6 +279,8 @@ export interface Product {
   defaultPurchaseUnitId?: string;
   defaultReportUnitId?: string;
   additionalBarcodes?: ProductAdditionalBarcode[];
+  isActive?: boolean;
+  mergedIntoProductId?: number | null;
   updatedAt: string;
 }
 
@@ -362,6 +364,7 @@ export interface Sale {
   invoiceDate?: string;
   cashierName: string;
   employeeName?: string;
+  orderType?: 'dine_in' | 'take_away' | 'delivery' | '';
   customerName: string;
   customerId?: number | null;
   subtotal: number;
@@ -1066,6 +1069,9 @@ export interface StoreSettings {
   enableCashReceipt?: boolean;
   posDefaultSearchField?: 'barcode' | 'name' | 'sku' | 'all';
   rposDefaultSearchField?: 'barcode' | 'all';
+  rposDefaultCatalogView?: 'categories' | 'items';
+  enableRposOrderTypePrompt?: boolean;
+  fastMovingMode?: 'frequent' | 'manual';
   fastMovingTabs?: FastMovingTabConfig[];
   fastMovingShowImages?: boolean;
   enableProductImage?: boolean;

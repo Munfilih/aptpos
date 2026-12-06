@@ -187,6 +187,17 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
         companyName: '',
         companyLogo: effectiveSettings.storeLogoDataUrl,
         fields: [
+          ...(sale.orderType
+            ? [{
+                label: 'Order Type / نوع الطلب',
+                value:
+                  sale.orderType === 'dine_in'
+                    ? 'Dine In / محلي'
+                    : sale.orderType === 'take_away'
+                      ? 'Take Away / سفري'
+                      : 'Delivery / توصيل',
+              }]
+            : []),
           {
             label: 'Customer / العميل',
             value: sale.customerName || effectiveSettings.defaultCustomer || 'Walk-in Customer',

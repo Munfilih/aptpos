@@ -45,7 +45,7 @@ export const ZatcaView: React.FC<ZatcaViewProps> = ({
     (form.zatcaPhase || '1') !== (settings.zatcaPhase || '1') ||
     Boolean(form.enableZatcaEinvoice) !== Boolean(settings.enableZatcaEinvoice) ||
     (form.invoiceShowQrCode !== false) !== (settings.invoiceShowQrCode !== false) ||
-    (form.invoiceQrCodeSizeMm ?? 25) !== (settings.invoiceQrCodeSizeMm ?? 25);
+    (form.invoiceQrCodeSizeMm ?? 30) !== (settings.invoiceQrCodeSizeMm ?? 30);
 
   const handleSave = async () => {
     if (!canEdit || saving) return;
@@ -371,7 +371,7 @@ export const ZatcaView: React.FC<ZatcaViewProps> = ({
                   {isRtl ? 'حجم رمز QR (مم)' : 'QR Code Size (mm)'}
                 </span>
                 <span className="font-mono text-xs font-bold text-emerald-700">
-                  {form.invoiceQrCodeSizeMm ?? 25} mm
+                  {form.invoiceQrCodeSizeMm ?? 30} mm
                 </span>
               </div>
               <div className="flex items-center gap-3">
@@ -381,7 +381,7 @@ export const ZatcaView: React.FC<ZatcaViewProps> = ({
                   max={50}
                   step={1}
                   disabled={!canEdit}
-                  value={form.invoiceQrCodeSizeMm ?? 25}
+                  value={form.invoiceQrCodeSizeMm ?? 30}
                   onChange={(e) =>
                     setForm((cur) => ({ ...cur, invoiceQrCodeSizeMm: Number(e.target.value) }))
                   }
@@ -392,7 +392,7 @@ export const ZatcaView: React.FC<ZatcaViewProps> = ({
                   min={15}
                   max={50}
                   disabled={!canEdit}
-                  value={form.invoiceQrCodeSizeMm ?? 25}
+                  value={form.invoiceQrCodeSizeMm ?? 30}
                   onChange={(e) => {
                     const num = Math.max(15, Math.min(50, Number(e.target.value) || 25));
                     setForm((cur) => ({ ...cur, invoiceQrCodeSizeMm: num }));

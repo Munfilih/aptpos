@@ -3059,9 +3059,14 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                       setCustomerSearch('');
                       setCustomerSearchOpen(true);
                     }}
+                    onClick={() => {
+                      if (!customerSearchOpen) {
+                        setCustomerSearch('');
+                        setCustomerSearchOpen(true);
+                      }
+                    }}
                     onBlur={() => window.setTimeout(() => setCustomerSearchOpen(false), 120)}
                     onChange={(event) => {
-                      setCustomerId(null);
                       setCustomerSearch(event.target.value);
                       setCustomerSearchOpen(true);
                     }}
