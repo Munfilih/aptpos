@@ -20,6 +20,12 @@ import {
   BookOpen,
   Plus,
   X,
+  Grid2x2,
+  LayoutGrid,
+  LayoutList,
+  SlidersHorizontal,
+  Star,
+  Scale,
 } from 'lucide-react';
 import { APP_COMPONENTS } from '../types/pos';
 import type { AppComponentId, AppMenuType, AppScreenMode, SettingsSectionId, UserSession } from '../types/pos';
@@ -27,6 +33,12 @@ import type { ErpTicketTabSummary } from '../utils/erpTickets';
 import { useLanguage } from '../i18n/LanguageContext';
 import { SettingsSectionTabs } from './SettingsView';
 import { LauncherAppArt } from './LauncherAppArt';
+import { LauncherCustomizeModal } from './LauncherCustomizeModal';
+import {
+  loadLauncherConfig,
+  saveLauncherConfig,
+  type LauncherUserConfig,
+} from '../utils/launcherConfig';
 import type { ReportTab } from './ReportsView';
 import { hasAnyModuleAccess, hasModuleAction } from '../utils/permissions';
 
@@ -39,6 +51,9 @@ export type NavTab =
   | 'purchase-history'
   | 'purchase-return-register'
   | 'purchase-return-history'
+  | 'goods-receipt'
+  | 'repacking'
+  | 'scrap-buying'
   | 'customers'
   | 'vendors'
   | 'sales'
@@ -79,6 +94,14 @@ export interface LauncherSummaryData {
   lowStockCount: number;
   outOfStockCount: number;
   stockValue: number;
+  goodsReceiptCount?: number;
+  goodsReceiptPendingCount?: number;
+  repackingCount?: number;
+  todayRepackingCount?: number;
+  repackingTotalPacks?: number;
+  scrapBuyingPendingCount?: number;
+  scrapBuyingTotal?: number;
+  scrapBuyingNetKg?: number;
   totalCustomers: number;
   totalVendors: number;
   salesReturnCount: number;
@@ -262,6 +285,19 @@ export const TopBar: React.FC<TopBarProps> = ({
   );
   const [openNavigationGroup, setOpenNavigationGroup] = useState<HubModuleId | null>(null);
   const [launcherSearch, setLauncherSearch] = useState('');
+  const [launcherConfig, setLauncherConfig] = useState<LauncherUserConfig>(() =>
+    loadLauncherConfig(currentUser?.username)
+  );
+  const [customizeLauncherOpen, setCustomizeLauncherOpen] = useState(false);
+
+  useEffect(() => {
+    setLauncherConfig(loadLauncherConfig(currentUser?.username));
+  }, [currentUser?.username]);
+
+  const updateLauncherConfig = (next: LauncherUserConfig) => {
+    setLauncherConfig(next);
+    saveLauncherConfig(next, currentUser?.username);
+  };
   const [demoSecondsRemaining, setDemoSecondsRemaining] = useState<number | null>(null);
   const [currentTime, setCurrentTime] = useState(Date.now());
 
@@ -425,9 +461,11 @@ export const TopBar: React.FC<TopBarProps> = ({
     const componentId =
       tabId === 'banking' || tabId === 'ledger'
         ? 'accounts'
-        : tabId === 'barcode-print'
+        : tabId === 'barcode-print' || tabId === 'repacking'
           ? 'inventory'
-          : tabId;
+          : tabId === 'scrap-buying'
+            ? 'purchases'
+            : tabId;
     if (
       (!isAppAdmin || currentUser.registeredSystem === true) &&
       disabledAppComponents.some((component) => component === componentId)
@@ -450,12 +488,16 @@ export const TopBar: React.FC<TopBarProps> = ({
       case 'purchases':
         return hasModuleAction(currentUser, 'purchases', 'add') || hasAnyModuleAccess(currentUser, 'purchases');
       case 'purchase-history':
+      case 'scrap-buying':
         return hasAnyModuleAccess(currentUser, 'purchases');
       case 'purchase-return-register':
         return hasModuleAction(currentUser, 'purchase-return', 'add');
       case 'purchase-return-history':
         return hasAnyModuleAccess(currentUser, 'purchase-return');
+      case 'goods-receipt':
+        return hasAnyModuleAccess(currentUser, 'goods-receipt');
       case 'inventory':
+      case 'repacking':
         return hasAnyModuleAccess(currentUser, 'inventory');
       case 'barcode-print':
         return hasAnyModuleAccess(currentUser, 'barcode-print');
@@ -604,7 +646,9 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'purchase-order', label: 'Purchase Order', labelAr: 'أمر شراء', icon: Package, componentId: 'purchase-order', comingSoon: true },
     { id: 'purchase-quotation', label: 'Purchase Quotation', labelAr: 'عرض سعر شراء', icon: FileText, componentId: 'purchase-quotation', comingSoon: true },
     { id: 'goods-delivery', label: 'Goods Delivery', labelAr: 'تسليم البضائع', icon: Package, componentId: 'goods-delivery', comingSoon: true },
-    { id: 'goods-receipt', label: 'Goods Receipt', labelAr: 'استلام البضائع', icon: Package, componentId: 'goods-receipt', comingSoon: true },
+    { id: 'goods-receipt', label: 'Goods Receipt', labelAr: 'استلام البضائع', icon: Package, tab: 'goods-receipt' },
+    { id: 'repacking', label: 'Repacking', labelAr: 'إعادة التعبئة', icon: Package, tab: 'repacking' },
+    { id: 'scrap-buying', label: 'Temporary Buying', labelAr: 'الشراء المؤقت', icon: Scale, tab: 'scrap-buying' },
     { id: 'organization-hr', label: 'HR', labelAr: 'الموارد البشرية', icon: Users, componentId: 'organization-hr', comingSoon: true },
     { id: 'salary-process', label: 'Salary Process', labelAr: 'معالجة الرواتب', icon: Wallet, componentId: 'salary-process', comingSoon: true },
     { id: 'organization-shift', label: 'Shift', labelAr: 'الورديات', icon: Wallet, tab: 'shift' },
@@ -920,6 +964,94 @@ export const TopBar: React.FC<TopBarProps> = ({
             { label: isAr ? 'الإجمالي' : 'Total Count', value: String(s.purchaseReturnCount) },
           ],
         };
+      case 'goods-receipt': {
+        const grnCount = s.goodsReceiptCount ?? 0;
+        const grnPending = s.goodsReceiptPendingCount ?? 0;
+        return {
+          subtitle: isAr ? 'سندات استلام البضائع بالمستودع' : 'Warehouse Receiving Notes (GRN)',
+          headline: isAr ? `${grnCount} سند` : `${grnCount} GRNs`,
+          headlineCaption: isAr ? 'إجمالي سندات الاستلام' : 'Total Receipts',
+          badge: {
+            label:
+              grnPending > 0
+                ? isAr
+                  ? `${grnPending} بانتظار الفوترة`
+                  : `${grnPending} Pending`
+                : isAr
+                  ? 'مكتمل'
+                  : 'Up to Date',
+            tone: grnPending > 0 ? 'amber' : 'emerald',
+          },
+          metrics: [
+            { label: isAr ? 'بانتظار الفوترة' : 'Pending Invoice', value: String(grnPending) },
+            { label: isAr ? 'الإجمالي' : 'Total GRNs', value: String(grnCount) },
+          ],
+        };
+      }
+      case 'goods-delivery':
+        return {
+          subtitle: isAr ? 'إشعارات تسليم البضائع للعملاء' : 'Customer Dispatch & Delivery Notes',
+          headline: isAr ? `${s.salesOrderOpenCount} طلب` : `${s.salesOrderOpenCount} Open`,
+          headlineCaption: isAr ? 'طلبات جاهزة للتسليم' : 'Orders for Dispatch',
+          badge: {
+            label: isAr ? 'التسليم' : 'Dispatch',
+            tone: 'blue',
+          },
+          metrics: [
+            { label: isAr ? 'طلبات مفتوحة' : 'Open Orders', value: String(s.salesOrderOpenCount) },
+            { label: isAr ? 'مبيعات اليوم' : 'Today Bills', value: String(s.todaySalesCount) },
+          ],
+        };
+      case 'repacking': {
+        const rpkCount = s.repackingCount ?? 0;
+        const rpkToday = s.todayRepackingCount ?? 0;
+        const rpkPacks = s.repackingTotalPacks ?? 0;
+        return {
+          subtitle: isAr ? 'تحويل الجملة إلى عبوات وملصقات' : 'Bulk-to-Retail Packs & Labeling',
+          headline: isAr ? `${rpkPacks} عبوة` : `${rpkPacks} Packs`,
+          headlineCaption: isAr ? 'إجمالي العبوات المعبأة' : 'Total Packs Created',
+          badge: {
+            label:
+              rpkToday > 0
+                ? isAr
+                  ? `${rpkToday} اليوم`
+                  : `${rpkToday} Today`
+                : isAr
+                  ? `${rpkCount} سند`
+                  : `${rpkCount} Vouchers`,
+            tone: rpkToday > 0 ? 'emerald' : 'blue',
+          },
+          metrics: [
+            { label: isAr ? 'اليوم' : 'Today', value: String(rpkToday) },
+            { label: isAr ? 'السندات' : 'Vouchers', value: String(rpkCount) },
+          ],
+        };
+      }
+      case 'scrap-buying': {
+        const pending = s.scrapBuyingPendingCount ?? 0;
+        const totalAmt = s.scrapBuyingTotal ?? 0;
+        const netKg = s.scrapBuyingNetKg ?? 0;
+        return {
+          subtitle: isAr ? 'وزن وخصم وفاتورة شراء مؤقتة' : 'Weigh, Deduct & Temporary Buying',
+          headline: formatMoney(totalAmt),
+          headlineCaption: isAr ? 'إجمالي المشتريات المؤقتة' : 'Temporary Buying Value',
+          badge: {
+            label:
+              pending > 0
+                ? isAr
+                  ? `${pending} بانتظار الفاتورة`
+                  : `${pending} Pending`
+                : isAr
+                  ? 'مكتمل'
+                  : 'All Finalized',
+            tone: pending > 0 ? 'amber' : 'emerald',
+          },
+          metrics: [
+            { label: isAr ? 'بانتظار الفاتورة' : 'Pending Slips', value: String(pending) },
+            { label: isAr ? 'الصافي (كجم)' : 'Net Kg', value: String(Number(netKg.toFixed(1))) },
+          ],
+        };
+      }
       case 'sales-order':
         return {
           subtitle: isAr ? 'طلبات المبيعات المعلقة' : 'Pending Sales Orders',
@@ -1297,67 +1429,62 @@ export const TopBar: React.FC<TopBarProps> = ({
     ? allAdvancedSearchItems.filter((entry) => matchesLauncherSearch(entry, launcherQuery))
     : activeLauncherItems;
 
-  const launcherGroups: Array<{
-    id: string;
-    label: string;
-    labelAr: string;
-    bar: string;
-    dot: string;
-    ids: string[];
-  }> = [
-    {
-      id: 'trade',
-      label: 'Sales',
-      labelAr: 'المبيعات',
-      bar: 'bg-blue-500',
-      dot: 'bg-blue-500',
-      ids: ['sales', 'sales-return', 'sales-order', 'sales-quotation'],
-    },
-    {
-      id: 'stock',
-      label: 'Purchasing & Inventory',
-      labelAr: 'المشتريات والمخزون',
-      bar: 'bg-emerald-500',
-      dot: 'bg-emerald-500',
-      ids: ['purchase', 'purchase-return', 'inventory', 'barcode-print'],
-    },
-    {
-      id: 'finance',
-      label: 'Accounts & Banking',
-      labelAr: 'الحسابات والبنوك',
-      bar: 'bg-amber-500',
-      dot: 'bg-amber-500',
-      ids: ['accounts', 'cashbook', 'banking', 'ledger'],
-    },
-    {
-      id: 'operations',
-      label: 'Reports & System',
-      labelAr: 'التقارير والنظام',
-      bar: 'bg-violet-500',
-      dot: 'bg-violet-500',
-      ids: ['reports', 'organization-shift', 'files', 'settings'],
-    },
-  ];
-  const groupedIds = new Set(launcherGroups.flatMap((group) => group.ids));
+  const hiddenLauncherSet = new Set(launcherConfig.hiddenIds);
+  const visibleConfiguredItems = activeLauncherItems.filter(
+    (entry) => !hiddenLauncherSet.has(entry.id)
+  );
+  const tileOrderMap = new Map(launcherConfig.tileOrder.map((id, idx) => [id, idx]));
+  const sortEntriesByOrder = (entries: LauncherEntry[]) => {
+    if (tileOrderMap.size === 0) return entries;
+    return [...entries].sort(
+      (a, b) => (tileOrderMap.get(a.id) ?? 9999) - (tileOrderMap.get(b.id) ?? 9999)
+    );
+  };
+
+  const pinnedLauncherItems = launcherConfig.pinnedIds
+    .map((id) => visibleConfiguredItems.find((entry) => entry.id === id))
+    .filter((entry): entry is LauncherEntry => Boolean(entry));
+
+  const flatVisibleLauncherItems = sortEntriesByOrder(visibleConfiguredItems);
+
+  const launcherGroups = launcherConfig.customGroups;
+  const groupedIds = new Set(launcherGroups.flatMap((group) => group.itemIds));
   const groupedLauncherSections = launcherGroups
     .map((group) => ({
       ...group,
-      items: group.ids
-        .map((id) => filteredLauncherItems.find((entry) => entry.id === id))
-        .filter((entry): entry is LauncherEntry => Boolean(entry)),
+      items: sortEntriesByOrder(
+        group.itemIds
+          .map((id) => visibleConfiguredItems.find((entry) => entry.id === id))
+          .filter((entry): entry is LauncherEntry => Boolean(entry))
+      ),
     }))
-    .map((group) =>
-      group.id === 'operations'
+    .map((group, idx, arr) =>
+      idx === arr.length - 1
         ? {
             ...group,
             items: [
               ...group.items,
-              ...filteredLauncherItems.filter((entry) => !groupedIds.has(entry.id)),
+              ...sortEntriesByOrder(
+                visibleConfiguredItems.filter((entry) => !groupedIds.has(entry.id))
+              ),
             ],
           }
         : group
     )
     .filter((group) => group.items.length > 0);
+
+  const launcherGridColsClass = (() => {
+    if (launcherConfig.layoutMode === 'clean') {
+      if (launcherConfig.columns === 4) return 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4';
+      if (launcherConfig.columns === 5) return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5';
+      if (launcherConfig.columns === 6) return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6';
+      return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
+    }
+    if (launcherConfig.columns === 4) return 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4';
+    if (launcherConfig.columns === 5) return 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5';
+    if (launcherConfig.columns === 6) return 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6';
+    return 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4';
+  })();
 
   const renderLauncherTile = (entry: LauncherEntry, bar?: string) => {
     const Icon = entry.icon;
@@ -1370,6 +1497,78 @@ export const TopBar: React.FC<TopBarProps> = ({
     const summary = getTileSummary(entry.id);
     const categoryText =
       language === 'ar' ? entry.categoryLabelAr || entry.categoryLabel : entry.categoryLabel;
+
+    if (launcherConfig.layoutMode === 'clean' && !launcherQuery) {
+      return (
+        <button
+          key={entry.id}
+          type="button"
+          aria-label={label}
+          title={label}
+          onClick={() => handleLauncherEntry(entry)}
+          className="group relative flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-slate-200/75 bg-white/90 px-3 py-4 text-center shadow-2xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:bg-white hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+        >
+          <span
+            data-art={isTopLevelArt ? entry.id : undefined}
+            className="win11-launcher-icon relative flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl transition-transform duration-200 group-hover:scale-105"
+          >
+            {isTopLevelArt ? (
+              <LauncherAppArt id={entry.id} />
+            ) : (
+              <Icon strokeWidth={1.75} className="relative z-10 h-6 w-6 text-blue-700" />
+            )}
+          </span>
+          <span className="line-clamp-2 w-full text-xs font-bold leading-snug text-slate-800 group-hover:text-blue-700">
+            {label}
+          </span>
+        </button>
+      );
+    }
+
+    if (launcherConfig.layoutMode === 'compact') {
+      return (
+        <button
+          key={entry.id}
+          type="button"
+          aria-label={label}
+          title={label}
+          onClick={() => handleLauncherEntry(entry)}
+          className="group relative flex w-full min-w-0 items-center gap-3 overflow-hidden rounded-xl border border-slate-200/85 bg-white/95 px-3 py-2.5 text-start shadow-2xs transition-all hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+        >
+          {bar && (
+            <span
+              aria-hidden="true"
+              className={`absolute inset-y-0 start-0 w-1 opacity-75 transition-opacity group-hover:opacity-100 ${bar}`}
+            />
+          )}
+          <span
+            data-art={isTopLevelArt ? entry.id : undefined}
+            className="win11-launcher-icon relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-transform group-hover:scale-105"
+          >
+            {isTopLevelArt ? (
+              <LauncherAppArt id={entry.id} />
+            ) : (
+              <Icon strokeWidth={1.75} className="relative z-10 h-4.5 w-4.5 text-blue-700" />
+            )}
+          </span>
+          <div className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-bold text-slate-900 group-hover:text-blue-700">
+              {label}
+            </span>
+            {categoryText && (
+              <span className="block truncate text-[10px] text-slate-400">{categoryText}</span>
+            )}
+          </div>
+          <ChevronRight
+            className={`h-3.5 w-3.5 shrink-0 text-slate-300 transition-transform group-hover:text-blue-600 ${
+              language === 'ar' ? 'rotate-180 group-hover:-translate-x-0.5' : 'group-hover:translate-x-0.5'
+            }`}
+          />
+        </button>
+      );
+    }
+
+    const showCardSummary = !iconOnlyLauncher && launcherConfig.showLiveMetrics && summary;
     return (
       <button
         key={entry.id}
@@ -1398,7 +1597,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-sm font-bold text-slate-900 group-hover:text-blue-700">{label}</span>
-            {summary?.badge ? (
+            {showCardSummary && summary?.badge ? (
               <span
                 className={`shrink-0 truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${badgeToneClass(summary.badge.tone)}`}
               >
@@ -1410,7 +1609,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               </span>
             ) : null}
           </div>
-          {!iconOnlyLauncher && summary && (
+          {showCardSummary && (
             <div className="mt-0.5 flex min-w-0 flex-col">
               <span className="truncate font-mono text-xs font-bold tabular-nums text-slate-700">
                 {summary.headline}
@@ -1855,25 +2054,66 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </nav>
               </>
             ) : (
-              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 sm:gap-3">
-                <div className="relative shrink-0">
-                  <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                  />
-                  <input
-                    type="search"
-                    value={launcherSearch}
-                    onChange={(event) => setLauncherSearch(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && filteredLauncherItems[0]) {
-                        handleLauncherEntry(filteredLauncherItems[0]);
-                      }
-                    }}
-                    placeholder={language === 'ar' ? 'ابحث عن وحدة...' : 'Search modules...'}
-                    aria-label={language === 'ar' ? 'بحث في الوحدات' : 'Search modules'}
-                    className="w-full rounded-xl border border-slate-200 bg-white/95 py-2 pe-3 ps-9 text-sm text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                  />
+              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:gap-4">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1">
+                    <Search
+                      aria-hidden="true"
+                      className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    />
+                    <input
+                      type="search"
+                      value={launcherSearch}
+                      onChange={(event) => setLauncherSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && filteredLauncherItems[0]) {
+                          handleLauncherEntry(filteredLauncherItems[0]);
+                        }
+                      }}
+                      placeholder={language === 'ar' ? 'ابحث عن شاشة أو تقرير أو إعداد...' : 'Search screens, reports, or settings...'}
+                      aria-label={language === 'ar' ? 'بحث في الوحدات' : 'Search modules'}
+                      className="w-full rounded-xl border border-slate-200 bg-white/95 py-2 pe-3 ps-9 text-sm text-slate-900 shadow-2xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                    />
+                  </div>
+
+                  {/* Quick Layout Mode Switcher */}
+                  <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white/90 p-0.5 shadow-2xs">
+                    {(
+                      [
+                        { id: 'clean' as const, icon: Grid2x2, title: language === 'ar' ? 'أيقونات نظيفة' : 'Clean Icons' },
+                        { id: 'compact' as const, icon: LayoutList, title: language === 'ar' ? 'بطاقات مدمجة' : 'Compact Tiles' },
+                        { id: 'dashboard' as const, icon: LayoutGrid, title: language === 'ar' ? 'بطاقات لوحة التحكم' : 'Dashboard Cards' },
+                      ] as const
+                    ).map((m) => {
+                      const MIcon = m.icon;
+                      const active = launcherConfig.layoutMode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          title={m.title}
+                          aria-label={m.title}
+                          onClick={() => updateLauncherConfig({ ...launcherConfig, layoutMode: m.id })}
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                            active
+                              ? 'bg-blue-700 text-white shadow-xs'
+                              : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                          }`}
+                        >
+                          <MIcon className="h-3.5 w-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setCustomizeLauncherOpen(true)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-3 text-xs font-bold text-slate-700 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>{language === 'ar' ? 'تخصيص' : 'Customize'}</span>
+                  </button>
                 </div>
 
                 {filteredLauncherItems.length === 0 && (
@@ -1882,11 +2122,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </div>
                 )}
 
-                <div className="shrink-0 space-y-2.5">
+                <div className="shrink-0 space-y-4">
                   {launcherQuery ? (
                     filteredLauncherItems.length > 0 && (
                       <section aria-label={language === 'ar' ? 'نتائج البحث' : 'Matching Modules'}>
-                        <div className="mb-1.5 flex items-center gap-2 px-0.5">
+                        <div className="mb-2 flex items-center gap-2 px-0.5">
                           <span aria-hidden="true" className="h-2 w-2 rounded-full bg-blue-500" />
                           <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                             {language === 'ar'
@@ -1901,24 +2141,56 @@ export const TopBar: React.FC<TopBarProps> = ({
                       </section>
                     )
                   ) : (
-                    groupedLauncherSections.map((group) => (
-                      <section key={group.id} aria-label={language === 'ar' ? group.labelAr : group.label}>
-                        <div className="mb-1.5 flex items-center gap-2 px-0.5">
-                          <span aria-hidden="true" className={`h-2 w-2 rounded-full ${group.dot}`} />
-                          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                            {language === 'ar' ? group.labelAr : group.label}
-                          </h3>
-                          <span aria-hidden="true" className="h-px flex-1 bg-slate-200/80" />
-                        </div>
-                        <div className="launcher-grid grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
-                          {group.items.map((entry) => renderLauncherTile(entry, group.bar))}
-                        </div>
-                      </section>
-                    ))
+                    <>
+                      {pinnedLauncherItems.length > 0 && (
+                        <section aria-label={language === 'ar' ? 'المفضلة المثبتة' : 'Pinned Favorites'}>
+                          <div className="mb-2 flex items-center gap-2 px-0.5">
+                            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+                            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                              {language === 'ar' ? 'المفضلة السريعة' : 'Quick Favorites'}
+                            </h3>
+                            <span aria-hidden="true" className="h-px flex-1 bg-slate-200/80" />
+                          </div>
+                          <div className={`launcher-grid grid w-full gap-2.5 sm:gap-3 ${launcherGridColsClass}`}>
+                            {pinnedLauncherItems.map((entry) => renderLauncherTile(entry, 'bg-amber-400'))}
+                          </div>
+                        </section>
+                      )}
+
+                      {launcherConfig.groupStyle === 'flat' ? (
+                        <section aria-label={language === 'ar' ? 'جميع الشاشات' : 'All Modules'}>
+                          <div className="mb-2 flex items-center gap-2 px-0.5">
+                            <span aria-hidden="true" className="h-2 w-2 rounded-full bg-blue-500" />
+                            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                              {language === 'ar' ? 'الشاشات' : 'All Modules'}
+                            </h3>
+                            <span aria-hidden="true" className="h-px flex-1 bg-slate-200/80" />
+                          </div>
+                          <div className={`launcher-grid grid w-full gap-2.5 sm:gap-3 ${launcherGridColsClass}`}>
+                            {flatVisibleLauncherItems.map((entry) => renderLauncherTile(entry, 'bg-blue-500'))}
+                          </div>
+                        </section>
+                      ) : (
+                        groupedLauncherSections.map((group) => (
+                          <section key={group.id} aria-label={language === 'ar' ? group.labelAr : group.label}>
+                            <div className="mb-2 flex items-center gap-2 px-0.5">
+                              <span aria-hidden="true" className={`h-2 w-2 rounded-full ${group.dot}`} />
+                              <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                {language === 'ar' ? group.labelAr : group.label}
+                              </h3>
+                              <span aria-hidden="true" className="h-px flex-1 bg-slate-200/80" />
+                            </div>
+                            <div className={`launcher-grid grid w-full gap-2.5 sm:gap-3 ${launcherGridColsClass}`}>
+                              {group.items.map((entry) => renderLauncherTile(entry, group.bar))}
+                            </div>
+                          </section>
+                        ))
+                      )}
+                    </>
                   )}
                 </div>
 
-                {upgradeLauncherItems.length > 0 && (
+                {launcherConfig.showComingSoon && upgradeLauncherItems.length > 0 && (
                   <div className="space-y-2 border-t border-slate-200/80 pt-3">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
@@ -1960,6 +2232,21 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {customizeLauncherOpen && (
+        <LauncherCustomizeModal
+          config={launcherConfig}
+          items={activeLauncherItems.map((item) => ({
+            id: item.id,
+            label: item.label,
+            labelAr: item.labelAr,
+            comingSoon: item.comingSoon,
+          }))}
+          isRtl={language === 'ar'}
+          onChange={updateLauncherConfig}
+          onClose={() => setCustomizeLauncherOpen(false)}
+        />
       )}
     </>
   );

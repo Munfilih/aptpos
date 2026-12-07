@@ -416,6 +416,45 @@ export const LauncherAppArt: FC<LauncherAppArtProps> = ({ id }) => {
         </>
       )}
 
+      {id === 'repacking' && (
+        <>
+          {/* Bulk carton on left */}
+          <path d="m10 20 13-7 13 7-13 7z" fill="#e0e7ff" />
+          <path d="M10 20v18l13 7V27z" fill="#6366f1" />
+          <path d="M36 20v18l-13 7V27z" fill="#3730a3" />
+          <path d="m16.5 16.5 13 7" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity=".85" />
+          {/* Curved split arrow */}
+          <path d="M35 19c5 0 8 2.5 9 6" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
+          <path d="m41 24 4.2 3.2 1.2-5z" fill="#fff" />
+          {/* Retail packs on right */}
+          <rect x="33" y="30" width="21" height="24" rx="4" fill={`url(#${gPaper})`} />
+          <rect x="36.5" y="34" width="14" height="4" rx="1.5" fill="#c7d2fe" />
+          <rect x="37" y="41" width="2.2" height="9" rx="0.8" fill="#1e1b4b" />
+          <rect x="40.5" y="41" width="1.4" height="9" rx="0.6" fill="#1e1b4b" />
+          <rect x="43.2" y="41" width="2.6" height="9" rx="0.8" fill="#1e1b4b" />
+          <rect x="47.2" y="41" width="1.6" height="9" rx="0.6" fill="#1e1b4b" />
+          <rect x="50" y="41" width="1.6" height="9" rx="0.6" fill="#1e1b4b" />
+        </>
+      )}
+
+      {id === 'scrap-buying' && (
+        <>
+          {/* Weighbridge platform */}
+          <rect x="10" y="44" width="44" height="8" rx="3" fill="#fff" opacity=".95" />
+          <rect x="16" y="52" width="6" height="3.5" rx="1.2" fill="#fed7aa" />
+          <rect x="42" y="52" width="6" height="3.5" rx="1.2" fill="#fed7aa" />
+          {/* Scale pillar & digital dial */}
+          <rect x="29" y="23" width="6" height="21" rx="2" fill="#ffedd5" />
+          <rect x="17" y="10" width="30" height="16" rx="4" fill={`url(#${gPaper})`} />
+          <rect x="21" y="14" width="22" height="8" rx="2" fill="#7c2d12" />
+          <path d="M24 18h10" stroke="#fbbf24" strokeWidth="2.4" strokeLinecap="round" />
+          <circle cx="39" cy="18" r="1.7" fill="#34d399" />
+          {/* Metal ingot / scrap bundle on scale */}
+          <path d="M16 44 20 34h12l4 10z" fill="#fdba74" />
+          <path d="M35 44 38 36h10l3 8z" fill="#fb923c" />
+        </>
+      )}
+
       {id === 'zatca' && (
         <>
           <rect x="10" y="10" width="44" height="44" rx="7" fill={`url(#${gPaper})`} />

@@ -608,6 +608,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   }, [settings.taxType]);
 
   useEffect(() => {
+    if (ticket.editingSaleId !== undefined && readOnlyInvoiceId === ticket.editingSaleId) return;
     const targetTaxType = invoiceTaxType;
     if (ticket.rateIncludesTax === (targetTaxType === 'inclusive')) return;
 
@@ -646,8 +647,10 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     onUpdateTicket,
     productsById,
     rateDecimalPlaces,
+    readOnlyInvoiceId,
     settings.taxRate,
     settings.taxType,
+    ticket.editingSaleId,
     ticket.id,
     ticket.rateIncludesTax,
   ]);
@@ -823,18 +826,14 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   };
 
   useEffect(() => {
-    const activeRow = rows.find((row) => row.id === activeRowId);
-    if (!activeRow || activeRow.productId !== null) return;
+    const isReadOnly =
+      ticket.editingSaleId !== undefined && readOnlyInvoiceId === ticket.editingSaleId;
+    if (isReadOnly) return;
 
-    const activeRowCells = cellRefs.current.get(activeRow.id);
-    const allowedFields = [activeRowCells?.barcode, activeRowCells?.productSearch].filter(
-      (field): field is HTMLInputElement => field instanceof HTMLInputElement
-    );
-    if (allowedFields.length === 0) return;
+    const firstEmptyRow = rows.find((row) => row.productId === null);
+    if (!firstEmptyRow) return;
 
-    const preventOutsideClick = (event: PointerEvent | MouseEvent) => {
-      if (!allowedFields.some((field) => field === document.activeElement)) return;
-
+    const handleBlankGridClick = (event: PointerEvent | MouseEvent) => {
       const target = event.target;
       if (
         !(target instanceof Node) ||
@@ -842,34 +841,55 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       ) {
         return;
       }
-      const isAllowedField =
-        allowedFields.some((field) => field.contains(target));
-      const isProductSuggestion =
-        target instanceof Element &&
-        target.closest('[data-erp-product-suggestions-for]')?.getAttribute(
-          'data-erp-product-suggestions-for'
-        ) === String(activeRow.id);
-      const clickedSaleRowId =
-        target instanceof Element
-          ? Number(target.closest<HTMLElement>('[data-erp-sale-row]')?.dataset.erpSaleRow)
-          : NaN;
+      if (target instanceof Element && target.closest('thead')) return;
+      if (target instanceof Element && target.closest('[data-erp-product-suggestions-for]')) return;
+
+      const clickedRowEl =
+        target instanceof Element ? target.closest<HTMLElement>('[data-erp-sale-row]') : null;
+      const clickedSaleRowId = clickedRowEl ? Number(clickedRowEl.dataset.erpSaleRow) : NaN;
       const isPopulatedSaleRow = rows.some(
         (row) => row.id === clickedSaleRowId && row.productId !== null
       );
-      if (isAllowedField || isProductSuggestion || isPopulatedSaleRow) return;
+      if (isPopulatedSaleRow) return;
+
+      const firstEmptyCells = cellRefs.current.get(firstEmptyRow.id);
+      const allowedEntryFields = [
+        firstEmptyCells?.barcode,
+        firstEmptyCells?.productSearch,
+      ].filter((field): field is HTMLInputElement => field instanceof HTMLInputElement);
+
+      if (
+        clickedSaleRowId === firstEmptyRow.id &&
+        allowedEntryFields.some((field) => field.contains(target))
+      ) {
+        return;
+      }
 
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
+
+      if (event.type === 'pointerdown') {
+        const clickedField =
+          target instanceof Element
+            ? (target.closest<HTMLElement>('[data-erp-grid-field]')?.dataset.erpGridField as
+                | GridField
+                | undefined)
+            : undefined;
+        const redirectField: GridField =
+          clickedField === 'productSearch' ? 'productSearch' : 'barcode';
+        setActiveRowId(firstEmptyRow.id);
+        focusCell(firstEmptyRow.id, redirectField, false);
+      }
     };
 
-    document.addEventListener('pointerdown', preventOutsideClick, true);
-    document.addEventListener('click', preventOutsideClick, true);
+    document.addEventListener('pointerdown', handleBlankGridClick, true);
+    document.addEventListener('click', handleBlankGridClick, true);
     return () => {
-      document.removeEventListener('pointerdown', preventOutsideClick, true);
-      document.removeEventListener('click', preventOutsideClick, true);
+      document.removeEventListener('pointerdown', handleBlankGridClick, true);
+      document.removeEventListener('click', handleBlankGridClick, true);
     };
-  }, [activeRowId, rows]);
+  }, [readOnlyInvoiceId, rows, ticket.editingSaleId]);
 
   useEffect(() => {
     setCustomerSearch('');
@@ -913,7 +933,19 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   }, [ticket.id, customers]);
 
   useEffect(() => {
-    if (customerModalOpen || draftsModalOpen || pendingOrdersModalOpen || settingsModalOpen) return;
+    const isReadOnly = ticket.editingSaleId !== undefined && readOnlyInvoiceId === ticket.editingSaleId;
+    if (
+      isReadOnly ||
+      customerModalOpen ||
+      draftsModalOpen ||
+      pendingOrdersModalOpen ||
+      settingsModalOpen ||
+      quotationsModalOpen ||
+      quotationHistoryModalOpen ||
+      quotationDetailsModalOpen ||
+      quotationSummaryModalTarget !== null ||
+      additionalInfoRowId !== null
+    ) return;
     const handleSaveShortcut = (event: KeyboardEvent) => {
       if (!event.altKey) return;
       const key = event.key.toLowerCase();
@@ -927,7 +959,19 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     };
     window.addEventListener('keydown', handleSaveShortcut);
     return () => window.removeEventListener('keydown', handleSaveShortcut);
-  }, [customerModalOpen, draftsModalOpen, pendingOrdersModalOpen, settingsModalOpen]);
+  }, [
+    additionalInfoRowId,
+    customerModalOpen,
+    draftsModalOpen,
+    pendingOrdersModalOpen,
+    quotationDetailsModalOpen,
+    quotationHistoryModalOpen,
+    quotationSummaryModalTarget,
+    quotationsModalOpen,
+    readOnlyInvoiceId,
+    settingsModalOpen,
+    ticket.editingSaleId,
+  ]);
 
   const customer = customers.find((entry) => entry.id === customerId);
   const customerPendingBalance = useMemo(() => {
@@ -1098,10 +1142,15 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
 
   useEffect(() => {
     if (
+      isNavigatedInvoiceReadOnly ||
       customerModalOpen ||
       draftsModalOpen ||
       pendingOrdersModalOpen ||
       settingsModalOpen ||
+      quotationsModalOpen ||
+      quotationHistoryModalOpen ||
+      quotationDetailsModalOpen ||
+      quotationSummaryModalTarget !== null ||
       additionalInfoRowId !== null
     ) return;
     const handleGlobalType = (event: KeyboardEvent) => {
@@ -1141,7 +1190,18 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     };
     window.addEventListener('keydown', handleGlobalType);
     return () => window.removeEventListener('keydown', handleGlobalType);
-  }, [additionalInfoRowId, customerModalOpen, draftsModalOpen, pendingOrdersModalOpen, settingsModalOpen]);
+  }, [
+    additionalInfoRowId,
+    customerModalOpen,
+    draftsModalOpen,
+    isNavigatedInvoiceReadOnly,
+    pendingOrdersModalOpen,
+    quotationDetailsModalOpen,
+    quotationHistoryModalOpen,
+    quotationSummaryModalTarget,
+    quotationsModalOpen,
+    settingsModalOpen,
+  ]);
   const filteredCustomers = useMemo(() => {
     const query = customerSearch.trim().toLocaleLowerCase();
     if (!query) return customers.slice(0, 30);
@@ -1823,6 +1883,30 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       return;
     }
     if (
+      !asDraft &&
+      !isNonSaleDocumentMode &&
+      paymentMethod === 'Credit' &&
+      customer &&
+      typeof customer.creditLimit === 'number' &&
+      customer.creditLimit > 0
+    ) {
+      const previousSaleBalance =
+        editingSaleRecord && editingSaleRecord.status === 'COMPLETED'
+          ? getSaleBalanceDue(editingSaleRecord)
+          : 0;
+      const projectedBalance = Number(
+        Math.max(0, customerPendingBalance - previousSaleBalance + totals.total).toFixed(2)
+      );
+      if (projectedBalance > customer.creditLimit) {
+        const proceedOverLimit = window.confirm(
+          isRtl
+            ? `تجاوز هذا العميل الحد الائتماني (${currency} ${customer.creditLimit.toFixed(decimalPlaces)}). الرصيد المتوقع بعد هذه الفاتورة: ${currency} ${projectedBalance.toFixed(decimalPlaces)}. هل تريد المتابعة؟`
+            : `This invoice exceeds ${customer.name}'s credit limit (${currency} ${customer.creditLimit.toFixed(decimalPlaces)}). Projected balance: ${currency} ${projectedBalance.toFixed(decimalPlaces)}. Continue anyway?`
+        );
+        if (!proceedOverLimit) return;
+      }
+    }
+    if (
       billableRows.some(
         (row) =>
           !Number.isFinite(Number(row.quantity)) ||
@@ -1909,7 +1993,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 taxAmount: lineTax,
                 lineTotal:
                   invoiceTaxType === 'inclusive' ? lineGross : lineGross + lineTax,
-                unitName: prod?.unit,
+                unitName: prod ? getUnitDetails(prod, row.unitId).name : undefined,
               };
             }),
           },
@@ -1979,7 +2063,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                 taxAmount: lineTax,
                 lineTotal:
                   invoiceTaxType === 'inclusive' ? lineGross : lineGross + lineTax,
-                unitName: prod?.unit,
+                unitName: prod ? getUnitDetails(prod, row.unitId).name : undefined,
               };
             }),
           },
@@ -2040,12 +2124,12 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
               : paymentMethod === 'Cash'
                 ? parsedCashTendered
                 : totals.total,
-          items: billableRows.map((row) => ({
+          items: billableRows.map((row, idx) => ({
             productId: row.productId,
             quantity: Number(row.quantity),
             ...(row.unitId ? { unitId: row.unitId } : {}),
             unitPrice: Number(row.unitPrice),
-            description: row.remark.trim() || notes.trim(),
+            description: row.remark.trim() || (idx === 0 ? notes.trim() : ''),
             ...(row.serialNumber?.trim() ? { serialNumber: row.serialNumber.trim() } : {}),
           })),
         }),
@@ -2919,7 +3003,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                         discountAmount: 0,
                         taxAmount: lineTax,
                         lineTotal: invoiceTaxType === 'inclusive' ? lineGross : lineGross + lineTax,
-                        unitName: prod?.unit,
+                        unitName: prod ? getUnitDetails(prod, row.unitId).name : undefined,
                       };
                     }),
                   };
@@ -3390,7 +3474,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                   [
                     isRtl ? 'الوحدات المتعددة' : 'Multi-units',
                     activeProduct.multiUnits?.map((unit) =>
-                      `${unit.name}: ${unit.unitsPerBase} ${activeProduct.unit}, ${currency} ${(unit.price == null ? activeProduct.retailPrice : unit.price).toFixed(decimalPlaces)}`
+                      `${unit.name}: ${unit.unitsPerBase} ${activeProduct.unit}, ${currency} ${(unit.price == null ? activeProduct.retailPrice * unit.unitsPerBase : unit.price).toFixed(decimalPlaces)}`
                     ).join(' · ') || '—',
                   ],
                   [
@@ -3689,20 +3773,28 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                   {isRtl ? 'إلغاء' : 'Cancel'}
                 </button>
               ) : (
-                <div className="grid min-w-0 grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={saving || products.length === 0}
-                    onClick={() => void submitInvoice(true)}
-                    className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-2 text-xs font-semibold text-amber-900 shadow-xs hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-200 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3.5"
-                  >
-                    <FileText className="h-3.5 w-3.5 shrink-0" />
-                    {saving && savingAsDraft
-                      ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
-                      : ticket.editingSaleId
-                        ? (isRtl ? 'تحديث المسودة' : 'Update Draft')
-                        : (isRtl ? 'حفظ كمسودة' : 'Save as Draft')}
-                  </button>
+                <div
+                  className={`grid min-w-0 gap-2 ${
+                    !isNonSaleDocumentMode && Boolean(ticket.editingSaleId) && !isEditingDraft
+                      ? 'grid-cols-1'
+                      : 'grid-cols-2'
+                  }`}
+                >
+                  {(isNonSaleDocumentMode || !ticket.editingSaleId || isEditingDraft) && (
+                    <button
+                      type="button"
+                      disabled={saving || products.length === 0}
+                      onClick={() => void submitInvoice(true)}
+                      className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-2 text-xs font-semibold text-amber-900 shadow-xs hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-200 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3.5"
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0" />
+                      {saving && savingAsDraft
+                        ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
+                        : ticket.editingSaleId
+                          ? (isRtl ? 'تحديث المسودة' : 'Update Draft')
+                          : (isRtl ? 'حفظ كمسودة' : 'Save as Draft')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={saving || products.length === 0}
@@ -4948,12 +5040,17 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                     const loadQuotationForEdit = (q: SalesQuotation) => {
                       const loadedRows: ErpSaleRow[] = q.items.map((item, idx) => {
                         const prod = products.find((p) => p.id === item.productId);
+                        const matchedUnit = item.unitName
+                          ? prod?.multiUnits?.find(
+                              (u) => u.name.trim().toLowerCase() === item.unitName!.trim().toLowerCase()
+                            )
+                          : undefined;
                         return {
                           id: idx + 1,
                           productId: item.productId,
-                          barcode: prod?.barcode || item.sku || '',
+                          barcode: matchedUnit?.barcode || prod?.barcode || item.sku || '',
                           productSearch: item.productName,
-                          unitId: '',
+                          unitId: matchedUnit?.id || '',
                           quantity: String(item.quantity),
                           unitPrice: String(item.unitPrice),
                           remark: '',
@@ -4962,6 +5059,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                       const padded = ensureErpRowCapacity(loadedRows, loadedRows.length + 1);
                       setQuotationHeader(q.quotationHeader || 'Sales Quotation');
                       setValidUntilDate(q.validUntilDate || '');
+                      setQuotationExtraDetails(q.extraDetails || []);
                       onUpdateTicket((current) => ({
                         ...current,
                         editingSaleId: q.id,
@@ -4972,12 +5070,13 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                           Math.round((Number(q.discountAmount || 0) + Number.EPSILON) * 100) / 100
                         ),
                         notes: q.notes || '',
+                        employeeName: q.employeeName || '',
                         paymentMethod: (
                           q.paymentMethod === 'Card' || q.paymentMethod === 'Credit'
                             ? q.paymentMethod
                             : 'Cash'
                         ) as ErpPaymentMethod,
-                        taxType: q.taxType === 'exclusive' ? 'exclusive' : 'inclusive',
+                        rateIncludesTax: q.taxType !== 'exclusive',
                         invoiceDate: q.quotationDate || new Date().toISOString().slice(0, 10),
                         rows: padded.rows,
                         nextRowId: padded.nextRowId,
@@ -5082,7 +5181,15 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                               {onDeleteSalesQuotation && (
                                 <button
                                   type="button"
-                                  onClick={() => void onDeleteSalesQuotation(q.id)}
+                                  onClick={() => {
+                                    const confirmed = window.confirm(
+                                      isRtl
+                                        ? `هل تريد بالتأكيد حذف عرض السعر ${q.quotationNumber}؟ لا يمكن التراجع عن ذلك.`
+                                        : `Are you sure you want to delete quotation ${q.quotationNumber}? This cannot be undone.`
+                                    );
+                                    if (!confirmed) return;
+                                    void onDeleteSalesQuotation(q.id);
+                                  }}
                                   title={isRtl ? 'حذف عرض السعر' : 'Delete Quotation'}
                                   className="rounded-md border border-red-200 bg-red-50 p-1.5 text-red-700 hover:bg-red-100"
                                 >
@@ -5122,12 +5229,17 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
               onEdit={(q) => {
                 const loadedRows: ErpSaleRow[] = q.items.map((item, idx) => {
                   const prod = products.find((p) => p.id === item.productId);
+                  const matchedUnit = item.unitName
+                    ? prod?.multiUnits?.find(
+                        (u) => u.name.trim().toLowerCase() === item.unitName!.trim().toLowerCase()
+                      )
+                    : undefined;
                   return {
                     id: idx + 1,
                     productId: item.productId,
-                    barcode: prod?.barcode || item.sku || '',
+                    barcode: matchedUnit?.barcode || prod?.barcode || item.sku || '',
                     productSearch: item.productName,
-                    unitId: '',
+                    unitId: matchedUnit?.id || '',
                     quantity: String(item.quantity),
                     unitPrice: String(item.unitPrice),
                     remark: '',
@@ -5147,12 +5259,13 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
                     Math.round((Number(q.discountAmount || 0) + Number.EPSILON) * 100) / 100
                   ),
                   notes: q.notes || '',
+                  employeeName: q.employeeName || '',
                   paymentMethod: (
                     q.paymentMethod === 'Card' || q.paymentMethod === 'Credit'
                       ? q.paymentMethod
                       : 'Cash'
                   ) as ErpPaymentMethod,
-                  taxType: q.taxType === 'exclusive' ? 'exclusive' : 'inclusive',
+                  rateIncludesTax: q.taxType !== 'exclusive',
                   invoiceDate: q.quotationDate || new Date().toISOString().slice(0, 10),
                   rows: padded.rows,
                   nextRowId: padded.nextRowId,

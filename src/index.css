@@ -954,6 +954,21 @@
   --launcher-art-dark: #0f766e;
 }
 
+.win11-launcher-icon[data-art="goods-receipt"] {
+  --launcher-art-light: #34d399;
+  --launcher-art-dark: #0f766e;
+}
+
+.win11-launcher-icon[data-art="repacking"] {
+  --launcher-art-light: #818cf8;
+  --launcher-art-dark: #4338ca;
+}
+
+.win11-launcher-icon[data-art="scrap-buying"] {
+  --launcher-art-light: #f59e0b;
+  --launcher-art-dark: #c2410c;
+}
+
 .win11-launcher-icon[data-art="screen"] {
   --launcher-art-light: #38bdf8;
   --launcher-art-dark: #1d4ed8;

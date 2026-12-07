@@ -241,7 +241,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
     const isB2B = Boolean(customer?.vatNumber && /^\d{15}$/.test(customer.vatNumber.trim()));
     onInvoiceTypeChange?.(isB2B ? 'B2B' : 'B2C');
   }, [customer, onInvoiceTypeChange]);
-  const invoiceTaxType = settings.taxType;
+  const invoiceTaxType = editingSale?.taxType ?? settings.taxType;
   const methods = useMemo(
     () => [...new Set([
       'Cash',
@@ -259,7 +259,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
   const draftSales = useMemo(
     () =>
       salesDrafts
-        .slice()
+        .filter((sale) => sale.appScreenMode === 'flyerp')
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
     [salesDrafts]
   );
@@ -968,6 +968,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
           body: JSON.stringify({
             appScreenMode: 'flyerp',
             status: asDraft ? 'DRAFT' : 'COMPLETED',
+            taxType: invoiceTaxType,
             customerId: customer?.id ?? null,
             customerName: customer?.name || settings.defaultCustomer,
             ...(settings.allowInvoiceDateEdit ? { invoiceDate } : {}),
@@ -1214,6 +1215,16 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                     aria-label={row.isEditing
                       ? text('Service details', 'تفاصيل الخدمة')
                       : undefined}
+                    onKeyDown={
+                      row.isEditing
+                        ? (event) => {
+                            if (event.key === 'Escape' && servicePickerRowId === null) {
+                              event.preventDefault();
+                              closeServiceModal();
+                            }
+                          }
+                        : undefined
+                    }
                     className={row.isEditing
                       ? 'fixed left-1/2 top-1/2 z-[80] max-h-[calc(100dvh-2rem)] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-2xl'
                       : 'rounded-xl border border-slate-200 bg-white p-3 shadow-sm transition-colors hover:border-emerald-300 hover:bg-emerald-50/40'}
@@ -1275,7 +1286,7 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                             </span>
                           )}
                           <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-500">
-                            <span>{text('Rate', 'السعر')}: {formatMoney(Number(row.unitPrice))}</span>
+                            <span>{text('Rate', 'السعر')}: {formatMoney(rowDetails[index]?.amount || 0)}</span>
                             {rowDetails[index]?.product?.requiresItinerary && (
                               <span>
                                 {row.tripType === 'round-trip'
@@ -1638,14 +1649,14 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                               <input
                                 ref={(element) => setServiceFieldRef(row.id, 'returnFlightNumber', element)}
                                 value={row.returnFlightNumber}
-                                onChange={(event) => updateRow(row.id, { returnFlightNumber: event.target.value })}
+                                onChange={(event) => updateRow(row.id, { returnFlightNumber: event.target.value.toUpperCase() })}
                                 onKeyDown={(event) => {
                                   if (event.key === 'Enter') {
                                     event.preventDefault();
                                     focusNextServiceField(row, 'returnFlightNumber');
                                   }
                                 }}
-                                className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-600 focus:outline-none"
+                                className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm uppercase text-slate-900 focus:border-emerald-600 focus:outline-none"
                                 aria-label={text(`Return flight number for service ${displayIndex + 1}`, `رقم رحلة العودة للخدمة ${displayIndex + 1}`)}
                               />
                             </label>
@@ -2211,16 +2222,18 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
               >
                 {text('Cancel', 'إلغاء')}
               </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleConfirmSave(true)}
-                className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
-              >
-                {saving && savingAsDraft
-                  ? text('Saving…', 'جارٍ الحفظ…')
-                  : text('Draft', 'مسودة')}
-              </button>
+              {(!editingSale || editingSale.status === 'DRAFT') && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleConfirmSave(true)}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                >
+                  {saving && savingAsDraft
+                    ? text('Saving…', 'جارٍ الحفظ…')
+                    : text('Draft', 'مسودة')}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={saving}
@@ -2412,6 +2425,13 @@ export const FlyErpSalesView: React.FC<FlyErpSalesViewProps> = ({
                               type="button"
                               disabled={deletingDraftId === draft.id}
                               onClick={async () => {
+                                const confirmed = window.confirm(
+                                  text(
+                                    `Are you sure you want to delete draft invoice ${draft.receiptNumber}? This cannot be undone.`,
+                                    `هل تريد بالتأكيد حذف مسودة الفاتورة ${draft.receiptNumber}؟ لا يمكن التراجع عن ذلك.`
+                                  )
+                                );
+                                if (!confirmed) return;
                                 setDeletingDraftId(draft.id);
                                 try {
                                   await onDeleteDraft(draft.id);

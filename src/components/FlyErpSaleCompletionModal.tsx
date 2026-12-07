@@ -112,10 +112,12 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
 
     const customerSales = new Map<number, Sale>();
     [...sales, sale].forEach((candidate) => {
-      if (
-        candidate.status === 'COMPLETED' &&
-        (candidate.customerId === accountCustomerId || candidate.customerName === accountCustomerName)
-      ) {
+      if (candidate.status !== 'COMPLETED') return;
+      const matchesCustomer =
+        candidate.customerId !== undefined && candidate.customerId !== null
+          ? candidate.customerId === accountCustomerId
+          : Boolean(accountCustomerName) && candidate.customerName === accountCustomerName;
+      if (matchesCustomer) {
         customerSales.set(candidate.id, candidate);
       }
     });
@@ -234,27 +236,7 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
       configuredDecimalPlaces <= 4
       ? configuredDecimalPlaces
       : 2;
-    const handleDirectPrintRef = useRef<((docType: SaleDocument) => void) | null>(null);
-  handleDirectPrintRef.current = handleDirectPrint;
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === 'F12' ||
-        (event.altKey && !event.ctrlKey && !event.metaKey && (event.key.toLowerCase() === 'p' || event.code === 'KeyP'))
-      ) {
-        if (busy || showTemplateModal) return;
-        event.preventDefault();
-        event.stopPropagation();
-        void handleDirectPrintRef.current?.('sales-invoice');
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [busy, showTemplateModal]);
-
-  const currency = settings.currencySymbol || 'SAR';
+    const currency = settings.currencySymbol || 'SAR';
     const formatMoney = (amount: number) =>
       `${currency} ${Number(amount || 0).toFixed(decimalPlaces)}`;
     const date = getInvoiceDateTime(sale.invoiceDate, sale.createdAt)
@@ -475,13 +457,23 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
   }, [sale.id, oneTimeOverrides, settings, canPrintKot]);
 
   const handleDirectPrint = (docType: SaleDocument) => {
+    if (printingDirectDoc !== null) return;
     setError(null);
     setNotice(null);
+    setPrintingDirectDoc(docType);
     const isElectronRuntime = Boolean(window.electronAPI?.isElectron);
     void getCachedOrCreateJob(docType)
       .then((job) => printTemplateJob({ ...job, silent: isElectronRuntime }))
       .catch((printError) => {
-        console.error('Background print failed:', printError);
+        console.error('Direct print failed:', printError);
+        setError(
+          printError instanceof Error
+            ? printError.message
+            : text('Could not print this document.', 'تعذرت طباعة هذا المستند.')
+        );
+      })
+      .finally(() => {
+        setPrintingDirectDoc((current) => (current === docType ? null : current));
       });
   };
 

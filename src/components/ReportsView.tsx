@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx-js-style';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
+  Boxes,
   CalendarDays,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
   FileText,
+  History,
   Landmark,
   Layers,
+  Percent,
   QrCode,
   Receipt,
   Scale,
@@ -43,6 +47,19 @@ import {
   computeOutstandingAging,
 } from './reports/OutstandingAgingSection';
 import { FinancialStatementsSection } from './reports/FinancialStatementsSection';
+import {
+  GrossProfitSection,
+  computeGrossProfitReport,
+  type GrossProfitGroupBy,
+} from './reports/GrossProfitSection';
+import {
+  LowStockSection,
+  StockMovementSection,
+  StockValuationSection,
+  computeLowStock,
+  computeStockMovement,
+  computeStockValuation,
+} from './reports/InventoryReportsSection';
 import { MonthwiseSummarySection } from './reports/MonthwiseSummarySection';
 import { buildFinancialStatements } from './reports/financialStatements';
 import {
@@ -108,6 +125,7 @@ const REPORT_CATEGORIES: Array<{
   { id: 'OVERVIEW', label: 'Summary', labelAr: 'الملخص' },
   { id: 'SALES', label: 'Sales & Analytics', labelAr: 'المبيعات والتحليلات' },
   { id: 'PURCHASES', label: 'Purchases', labelAr: 'المشتريات' },
+  { id: 'INVENTORY', label: 'Inventory', labelAr: 'المخزون' },
   { id: 'TAX', label: 'Tax & Compliance', labelAr: 'الضرائب والامتثال' },
   { id: 'ACCOUNTING', label: 'Accounting', labelAr: 'المحاسبة' },
 ];
@@ -150,6 +168,15 @@ const REPORT_NAV_ITEMS: ReportNavItem[] = [
     icon: Layers,
   },
   {
+    id: 'GROSS_PROFIT_MARGIN',
+    category: 'SALES',
+    label: 'Gross Profit & Margin',
+    labelAr: 'مجمل الربح والهامش',
+    description: 'Net sales vs. COGS & margin % by item',
+    descriptionAr: 'صافي المبيعات مقابل التكلفة ونسبة الهامش',
+    icon: Percent,
+  },
+  {
     id: 'PURCHASE_SUMMARY',
     category: 'PURCHASES',
     label: 'Purchase Summary',
@@ -159,12 +186,39 @@ const REPORT_NAV_ITEMS: ReportNavItem[] = [
     icon: ShoppingBag,
   },
   {
+    id: 'STOCK_VALUATION',
+    category: 'INVENTORY',
+    label: 'Stock Valuation',
+    labelAr: 'تقييم المخزون',
+    description: 'On-hand qty, cost value & retail value',
+    descriptionAr: 'الكميات المتوفرة وقيمتها بالتكلفة والبيع',
+    icon: Boxes,
+  },
+  {
+    id: 'LOW_STOCK',
+    category: 'INVENTORY',
+    label: 'Low Stock & Reorder',
+    labelAr: 'المخزون المنخفض والطلب',
+    description: 'Items at/below reorder level & last supplier',
+    descriptionAr: 'الأصناف المنخفضة والنافدة وآخر مورد',
+    icon: AlertTriangle,
+  },
+  {
+    id: 'STOCK_MOVEMENT',
+    category: 'INVENTORY',
+    label: 'Item Stock Card',
+    labelAr: 'بطاقة حركة الصنف',
+    description: 'Chronological IN/OUT bin card per item',
+    descriptionAr: 'حركة الوارد والصادر والرصيد التراكمي للصنف',
+    icon: History,
+  },
+  {
     id: 'TAX',
     category: 'TAX',
-    label: 'VAT / Tax Report',
-    labelAr: 'تقرير الضريبة (VAT)',
-    description: 'Tax collected, refunded & net payable',
-    descriptionAr: 'الضريبة المحصلة والمستردة والصافي',
+    label: 'Tax Invoice Register',
+    labelAr: 'سجل فواتير الضريبة',
+    description: 'Daily VAT collected, refunded & net',
+    descriptionAr: 'الضريبة اليومية المحصلة والمستردة والصافي',
     icon: Receipt,
   },
   {
@@ -244,6 +298,10 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
   sales,
   returnVouchers,
   purchases,
+  purchaseReturnVouchers = [],
+  goodsReceipts = [],
+  repackings = [],
+  scrapBuyings = [],
   customers = [],
   vendors = [],
   products = [],
@@ -292,6 +350,15 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
   const [salesPaymentFilter, setSalesPaymentFilter] = useState('ALL');
   const [salesCustomerFilter, setSalesCustomerFilter] = useState('ALL');
   const [purchaseVendorFilter, setPurchaseVendorFilter] = useState('ALL');
+  const [stockCategoryFilter, setStockCategoryFilter] = useState('ALL');
+  const [stockBrandFilter, setStockBrandFilter] = useState('ALL');
+  const [stockStatusFilter, setStockStatusFilter] = useState<'ALL' | 'IN_STOCK' | 'OUT_OF_STOCK'>('ALL');
+  const [stockSearch, setStockSearch] = useState('');
+  const [lowStockMode, setLowStockMode] = useState<'ALL' | 'OUT_ONLY'>('ALL');
+  const [lowStockCategoryFilter, setLowStockCategoryFilter] = useState('ALL');
+  const [lowStockSearch, setLowStockSearch] = useState('');
+  const [stockCardProductId, setStockCardProductId] = useState<number | null>(null);
+  const [grossProfitGroupBy, setGrossProfitGroupBy] = useState<GrossProfitGroupBy>('PRODUCT');
   const [query, setQuery] = useState('');
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -300,7 +367,7 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
     setActiveReport(reportId);
     setSelectedMonth(null);
     setQuery('');
-    if (reportId === 'MONTHWISE_SUMMARY') {
+    if (reportId === 'MONTHWISE_SUMMARY' || reportId === 'STOCK_MOVEMENT') {
       setDateFilter('ALL');
       setDateFrom('');
       setDateTo('');
@@ -794,19 +861,89 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
         : activeNavItem.label;
 
   const reportPeriodLabel =
-    selectedMonth && activeReport === 'MONTHWISE_SUMMARY'
-      ? formatMonthLabel(selectedMonth, isRtl)
-      : dateBounds.start && dateBounds.end
-        ? dateBounds.start === dateBounds.end
-          ? formatPeriodDate(dateBounds.start, isRtl)
-          : `${formatPeriodDate(dateBounds.start, isRtl)} – ${formatPeriodDate(dateBounds.end, isRtl)}`
-        : dateBounds.start
-          ? `${isRtl ? 'من' : 'From'} ${formatPeriodDate(dateBounds.start, isRtl)}`
-          : dateBounds.end
-            ? `${isRtl ? 'حتى' : 'Through'} ${formatPeriodDate(dateBounds.end, isRtl)}`
-            : isRtl
-              ? 'كل التواريخ'
-              : 'All dates';
+    activeReport === 'STOCK_VALUATION' || activeReport === 'LOW_STOCK'
+      ? `${isRtl ? 'اعتباراً من' : 'As of'} ${formatPeriodDate(toLocalDateKey(new Date()), isRtl)}`
+      : selectedMonth && activeReport === 'MONTHWISE_SUMMARY'
+        ? formatMonthLabel(selectedMonth, isRtl)
+        : dateBounds.start && dateBounds.end
+          ? dateBounds.start === dateBounds.end
+            ? formatPeriodDate(dateBounds.start, isRtl)
+            : `${formatPeriodDate(dateBounds.start, isRtl)} – ${formatPeriodDate(dateBounds.end, isRtl)}`
+          : dateBounds.start
+            ? `${isRtl ? 'من' : 'From'} ${formatPeriodDate(dateBounds.start, isRtl)}`
+            : dateBounds.end
+              ? `${isRtl ? 'حتى' : 'Through'} ${formatPeriodDate(dateBounds.end, isRtl)}`
+              : isRtl
+                ? 'كل التواريخ'
+                : 'All dates';
+
+  const stockValuationSummary = useMemo(
+    () =>
+      computeStockValuation(products, {
+        category: stockCategoryFilter,
+        brand: stockBrandFilter,
+        search: stockSearch,
+        stockFilter: stockStatusFilter,
+      }),
+    [products, stockCategoryFilter, stockBrandFilter, stockSearch, stockStatusFilter]
+  );
+
+  const lowStockSummary = useMemo(
+    () =>
+      computeLowStock(products, purchases, {
+        mode: lowStockMode,
+        category: lowStockCategoryFilter,
+        search: lowStockSearch,
+      }),
+    [products, purchases, lowStockMode, lowStockCategoryFilter, lowStockSearch]
+  );
+
+  const selectedStockCardProduct = useMemo(
+    () =>
+      stockCardProductId === null
+        ? null
+        : products.find((p) => p.id === stockCardProductId) ?? null,
+    [products, stockCardProductId]
+  );
+
+  const stockMovementSummary = useMemo(
+    () =>
+      computeStockMovement({
+        product: selectedStockCardProduct,
+        sales,
+        returnVouchers,
+        purchases,
+        purchaseReturnVouchers,
+        goodsReceipts,
+        repackings,
+        scrapBuyings,
+        startDate: dateBounds.start || '',
+        endDate: dateBounds.end || '',
+      }),
+    [
+      selectedStockCardProduct,
+      sales,
+      returnVouchers,
+      purchases,
+      purchaseReturnVouchers,
+      goodsReceipts,
+      repackings,
+      scrapBuyings,
+      dateBounds.start,
+      dateBounds.end,
+    ]
+  );
+
+  const grossProfitSummary = useMemo(
+    () =>
+      computeGrossProfitReport({
+        completedSales,
+        filteredReturns,
+        products,
+        groupBy: grossProfitGroupBy,
+      }),
+    [completedSales, filteredReturns, products, grossProfitGroupBy]
+  );
 
   const handleExportExcel = () => {
     setExportError(null);
@@ -857,6 +994,11 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
         bankOpeningBalance: dailyBankOpeningBalance,
         bankClosingBalance: dailyBankClosingBalance,
         financialStatements,
+        stockValuationSummary,
+        lowStockSummary,
+        stockMovementSummary,
+        grossProfitSummary,
+        grossProfitGroupBy,
       });
       XLSX.writeFile(
         workbook,
@@ -914,6 +1056,11 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
     bankOpeningBalance: dailyBankOpeningBalance,
     bankClosingBalance: dailyBankClosingBalance,
     financialStatements,
+    stockValuationSummary,
+    lowStockSummary,
+    stockMovementSummary,
+    grossProfitSummary,
+    grossProfitGroupBy,
   });
 
   const handlePrintReport = () => {
@@ -988,6 +1135,104 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
           label: isRtl ? 'صافي المبيعات' : 'Net sales',
           value: `${currency}${netSalesTotal.toFixed(2)}`,
           valueClassName: 'text-emerald-700',
+        },
+      ];
+    }
+    if (activeReport === 'GROSS_PROFIT_MARGIN') {
+      const gp = grossProfitSummary;
+      return [
+        {
+          label: isRtl ? 'صافي المبيعات (بدون ضريبة)' : 'Net sales (excl. VAT)',
+          value: `${currency}${gp.totalNetSales.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'تكلفة البضاعة (COGS)' : 'Total COGS',
+          value: `${currency}${gp.totalCogs.toFixed(2)}`,
+        },
+        {
+          label: isRtl ? 'مجمل الربح' : 'Gross profit',
+          value: `${gp.totalGrossProfit < 0 ? '-' : ''}${currency}${Math.abs(gp.totalGrossProfit).toFixed(2)}`,
+          valueClassName: gp.totalGrossProfit >= 0 ? 'text-emerald-700' : 'text-rose-700',
+        },
+        {
+          label: isRtl ? 'هامش الربح الإجمالي' : 'Overall margin',
+          value: `${gp.overallMarginPct.toFixed(1)}%`,
+          valueClassName: gp.overallMarginPct >= 0 ? 'text-blue-700' : 'text-rose-700',
+        },
+      ];
+    }
+    if (activeReport === 'STOCK_VALUATION') {
+      const sv = stockValuationSummary;
+      return [
+        {
+          label: isRtl ? 'الأصناف / الوحدات' : 'SKUs / Units',
+          value: `${sv.totalSkus} / ${Number.isInteger(sv.totalUnits) ? sv.totalUnits : sv.totalUnits.toFixed(1)}`,
+        },
+        {
+          label: isRtl ? 'قيمة المخزون بالتكلفة' : 'Value at cost',
+          value: `${currency}${sv.totalCostValue.toFixed(2)}`,
+          valueClassName: 'text-slate-900',
+        },
+        {
+          label: isRtl ? 'قيمة المخزون بسعر البيع' : 'Value at retail',
+          value: `${currency}${sv.totalRetailValue.toFixed(2)}`,
+          valueClassName: 'text-blue-700',
+        },
+        {
+          label: isRtl ? 'الهامش المتوقع' : 'Potential margin',
+          value: `${currency}${sv.totalPotentialMargin.toFixed(2)}`,
+          valueClassName: sv.totalPotentialMargin >= 0 ? 'text-emerald-700' : 'text-rose-700',
+        },
+      ];
+    }
+    if (activeReport === 'LOW_STOCK') {
+      const ls = lowStockSummary;
+      return [
+        {
+          label: isRtl ? 'أصناف نفدت تماماً' : 'Out of stock',
+          value: String(ls.outOfStockCount),
+          valueClassName: ls.outOfStockCount > 0 ? 'text-rose-700' : 'text-slate-900',
+        },
+        {
+          label: isRtl ? 'أصناف منخفضة' : 'Low stock',
+          value: String(ls.lowStockCount),
+          valueClassName: ls.lowStockCount > 0 ? 'text-amber-700' : 'text-slate-900',
+        },
+        {
+          label: isRtl ? 'إجمالي الكمية المقترحة' : 'Suggested reorder qty',
+          value: Number.isInteger(ls.totalSuggestedQty)
+            ? String(ls.totalSuggestedQty)
+            : ls.totalSuggestedQty.toFixed(1),
+          valueClassName: 'text-blue-700',
+        },
+        {
+          label: isRtl ? 'التكلفة التقديرية للطلب' : 'Est. reorder cost',
+          value: `${currency}${ls.totalEstimatedCost.toFixed(2)}`,
+        },
+      ];
+    }
+    if (activeReport === 'STOCK_MOVEMENT') {
+      const sm = stockMovementSummary;
+      const u = sm.product?.unit || 'pcs';
+      return [
+        {
+          label: isRtl ? 'الرصيد الافتتاحي' : 'Opening stock',
+          value: sm.product ? `${sm.openingQty} ${u}` : '—',
+        },
+        {
+          label: isRtl ? 'إجمالي الوارد (+)' : 'Total In (+)',
+          value: sm.product ? `+${sm.totalIn} ${u}` : '—',
+          valueClassName: 'text-emerald-700',
+        },
+        {
+          label: isRtl ? 'إجمالي الصادر (-)' : 'Total Out (-)',
+          value: sm.product ? `-${sm.totalOut} ${u}` : '—',
+          valueClassName: 'text-rose-700',
+        },
+        {
+          label: isRtl ? 'الرصيد الختامي' : 'Closing stock',
+          value: sm.product ? `${sm.closingQty} ${u}` : '—',
+          valueClassName: 'text-blue-700',
         },
       ];
     }
@@ -1186,10 +1431,16 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
     salesTaxTotal,
     salesTotal,
     financialStatements,
+    grossProfitSummary,
+    stockValuationSummary,
+    lowStockSummary,
+    stockMovementSummary,
   ]);
 
   const isZatcaTab = activeReport === 'ZATCA_SUBMISSIONS';
   const isLedgerTab = activeReport === 'LEDGER';
+  const isLiveSnapshotTab =
+    activeReport === 'STOCK_VALUATION' || activeReport === 'LOW_STOCK';
   const showSearchInput =
     activeReport === 'TAX' ||
     activeReport === 'MONTHWISE_SUMMARY' ||
@@ -1431,6 +1682,10 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
                     </button>
                   )}
                 </div>
+              ) : isLiveSnapshotTab ? (
+                <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600">
+                  {isRtl ? 'لقطة فورية للمخزون الحالي' : 'Live inventory snapshot'}
+                </span>
               ) : (
                 <>
                   <select
@@ -1766,6 +2021,60 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
                     minWidth="760px"
                   />
                 </div>
+              )}
+
+              {/* 5b. GROSS PROFIT & MARGIN */}
+              {activeReport === 'GROSS_PROFIT_MARGIN' && (
+                <GrossProfitSection
+                  summary={grossProfitSummary}
+                  groupBy={grossProfitGroupBy}
+                  onGroupByChange={setGrossProfitGroupBy}
+                  currency={currency}
+                  isRtl={isRtl}
+                />
+              )}
+
+              {/* 6. INVENTORY REPORTS */}
+              {activeReport === 'STOCK_VALUATION' && (
+                <StockValuationSection
+                  products={products}
+                  summary={stockValuationSummary}
+                  categoryFilter={stockCategoryFilter}
+                  onCategoryFilterChange={setStockCategoryFilter}
+                  brandFilter={stockBrandFilter}
+                  onBrandFilterChange={setStockBrandFilter}
+                  stockFilter={stockStatusFilter}
+                  onStockFilterChange={setStockStatusFilter}
+                  search={stockSearch}
+                  onSearchChange={setStockSearch}
+                  currency={currency}
+                  isRtl={isRtl}
+                />
+              )}
+
+              {activeReport === 'LOW_STOCK' && (
+                <LowStockSection
+                  products={products}
+                  summary={lowStockSummary}
+                  mode={lowStockMode}
+                  onModeChange={setLowStockMode}
+                  categoryFilter={lowStockCategoryFilter}
+                  onCategoryFilterChange={setLowStockCategoryFilter}
+                  search={lowStockSearch}
+                  onSearchChange={setLowStockSearch}
+                  currency={currency}
+                  isRtl={isRtl}
+                />
+              )}
+
+              {activeReport === 'STOCK_MOVEMENT' && (
+                <StockMovementSection
+                  products={products}
+                  selectedProductId={stockCardProductId}
+                  onSelectProductId={setStockCardProductId}
+                  summary={stockMovementSummary}
+                  isRtl={isRtl}
+                />
               )}
 
               {/* 7. PURCHASE SUMMARY */}

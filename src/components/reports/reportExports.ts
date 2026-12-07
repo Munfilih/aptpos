@@ -20,6 +20,13 @@ import {
   type PrintDocumentInput,
 } from './reportPrintDocument';
 import type { FinancialStatementsBundle } from './financialStatements';
+import type { GrossProfitGroupBy, GrossProfitSummary } from './GrossProfitSection';
+import {
+  movementTypeLabel,
+  type LowStockSummary,
+  type StockMovementSummary,
+  type StockValuationSummary,
+} from './InventoryReportsSection';
 import type {
   CashierBreakdownRow,
   CashMovement,
@@ -94,6 +101,11 @@ export interface ExportWorkbookParams {
   bankOpeningBalance: number;
   bankClosingBalance: number;
   financialStatements: FinancialStatementsBundle;
+  stockValuationSummary?: StockValuationSummary;
+  lowStockSummary?: LowStockSummary;
+  stockMovementSummary?: StockMovementSummary;
+  grossProfitSummary?: GrossProfitSummary;
+  grossProfitGroupBy?: GrossProfitGroupBy;
 }
 
 type CellValue = string | number | boolean | null | undefined;
@@ -546,6 +558,11 @@ export function createReportWorkbook(params: ExportWorkbookParams): XLSX.WorkBoo
     bankOpeningBalance,
     bankClosingBalance,
     financialStatements,
+    stockValuationSummary,
+    lowStockSummary,
+    stockMovementSummary,
+    grossProfitSummary,
+    grossProfitGroupBy = 'PRODUCT',
   } = params;
 
   const meta: SheetMeta = {
@@ -1198,6 +1215,195 @@ export function createReportWorkbook(params: ExportWorkbookParams): XLSX.WorkBoo
         ]
       ),
       'Balance sheet'
+    );
+  } else if (activeReport === 'STOCK_VALUATION' && stockValuationSummary) {
+    const s = stockValuationSummary;
+    XLSX.utils.book_append_sheet(
+      workbook,
+      buildFormattedSheet(
+        meta,
+        [
+          'SKU',
+          'Product',
+          'Category',
+          'Brand',
+          'Unit',
+          'Stock Qty',
+          'Unit Cost',
+          'Retail Price',
+          'Cost Value',
+          'Retail Value',
+          'Est. Margin',
+          'Margin %',
+        ],
+        s.rows.map((r) => [
+          r.sku || '—',
+          r.name,
+          r.category,
+          r.brand,
+          r.unit,
+          round2(r.stockQty),
+          round2(r.unitCost),
+          round2(r.retailPrice),
+          round2(r.costValue),
+          round2(r.retailValue),
+          round2(r.potentialMargin),
+          `${r.marginPct.toFixed(1)}%`,
+        ]),
+        [
+          'TOTAL',
+          `${s.totalSkus} SKUs`,
+          '',
+          '',
+          '',
+          round2(s.totalUnits),
+          '',
+          '',
+          round2(s.totalCostValue),
+          round2(s.totalRetailValue),
+          round2(s.totalPotentialMargin),
+          '',
+        ]
+      ),
+      'Stock valuation'
+    );
+  } else if (activeReport === 'LOW_STOCK' && lowStockSummary) {
+    const s = lowStockSummary;
+    XLSX.utils.book_append_sheet(
+      workbook,
+      buildFormattedSheet(
+        meta,
+        [
+          'Status',
+          'SKU',
+          'Product',
+          'Category',
+          'Unit',
+          'Current Stock',
+          'Reorder Level',
+          'Suggested Qty',
+          'Last Supplier',
+          'Last Cost',
+          'Est. Reorder Cost',
+        ],
+        s.rows.map((r) => [
+          r.status,
+          r.sku || '—',
+          r.name,
+          r.category,
+          r.unit,
+          round2(r.stockQty),
+          round2(r.reorderLevel),
+          round2(r.suggestedReorderQty),
+          r.lastSupplier,
+          round2(r.lastPurchaseCost),
+          round2(r.estimatedReorderCost),
+        ]),
+        [
+          'TOTAL',
+          '',
+          `${s.rows.length} items`,
+          '',
+          '',
+          '',
+          '',
+          round2(s.totalSuggestedQty),
+          '',
+          '',
+          round2(s.totalEstimatedCost),
+        ]
+      ),
+      'Low stock reorder'
+    );
+  } else if (activeReport === 'STOCK_MOVEMENT' && stockMovementSummary) {
+    const s = stockMovementSummary;
+    XLSX.utils.book_append_sheet(
+      workbook,
+      buildFormattedSheet(
+        meta,
+        ['Date', 'Type', 'Document #', 'Party / Reference', 'Qty In', 'Qty Out', 'Running Balance'],
+        [
+          ['', 'Opening Balance', '', s.product?.name || '', '', '', round2(s.openingQty)],
+          ...s.rows.map((r) => [
+            r.date,
+            movementTypeLabel(r.type, isRtl),
+            r.documentNumber,
+            r.party,
+            r.qtyIn > 0 ? round2(r.qtyIn) : '',
+            r.qtyOut > 0 ? round2(r.qtyOut) : '',
+            round2(r.runningBalance),
+          ]),
+        ],
+        [
+          'TOTAL / CLOSING',
+          '',
+          '',
+          '',
+          round2(s.totalIn),
+          round2(s.totalOut),
+          round2(s.closingQty),
+        ]
+      ),
+      'Item stock card'
+    );
+  } else if (activeReport === 'GROSS_PROFIT_MARGIN' && grossProfitSummary) {
+    const s = grossProfitSummary;
+    const headers =
+      grossProfitGroupBy === 'PRODUCT'
+        ? ['Product', 'SKU', 'Net Qty', 'Net Sales (Excl. VAT)', 'COGS', 'Gross Profit', 'Margin %']
+        : [
+            grossProfitGroupBy === 'CATEGORY' ? 'Category' : 'Brand',
+            'Net Qty',
+            'Net Sales (Excl. VAT)',
+            'COGS',
+            'Gross Profit',
+            'Margin %',
+          ];
+    XLSX.utils.book_append_sheet(
+      workbook,
+      buildFormattedSheet(
+        meta,
+        headers,
+        s.rows.map((r) =>
+          grossProfitGroupBy === 'PRODUCT'
+            ? [
+                r.label,
+                r.secondaryLabel || '—',
+                round2(r.netQty),
+                round2(r.netSales),
+                round2(r.cogs),
+                round2(r.grossProfit),
+                `${r.marginPct.toFixed(1)}%`,
+              ]
+            : [
+                r.label,
+                round2(r.netQty),
+                round2(r.netSales),
+                round2(r.cogs),
+                round2(r.grossProfit),
+                `${r.marginPct.toFixed(1)}%`,
+              ]
+        ),
+        grossProfitGroupBy === 'PRODUCT'
+          ? [
+              'TOTAL',
+              '',
+              round2(s.totalNetQty),
+              round2(s.totalNetSales),
+              round2(s.totalCogs),
+              round2(s.totalGrossProfit),
+              `${s.overallMarginPct.toFixed(1)}%`,
+            ]
+          : [
+              'TOTAL',
+              round2(s.totalNetQty),
+              round2(s.totalNetSales),
+              round2(s.totalCogs),
+              round2(s.totalGrossProfit),
+              `${s.overallMarginPct.toFixed(1)}%`,
+            ]
+      ),
+      'Gross profit margin'
     );
   } else if (activeReport === 'DAILY_SUMMARY') {
     const purchasesTotal = filteredPurchases.reduce((sum, purchase) => sum + purchase.total, 0);

@@ -6,6 +6,13 @@ import type {
   StoreSettings,
 } from '../../types/pos';
 import type { FinancialStatementsBundle } from './financialStatements';
+import type { GrossProfitGroupBy, GrossProfitSummary } from './GrossProfitSection';
+import {
+  movementTypeLabel,
+  type LowStockSummary,
+  type StockMovementSummary,
+  type StockValuationSummary,
+} from './InventoryReportsSection';
 import { dateKeyFor, formatMonthLabel } from './reportCalculations';
 import type {
   CashierBreakdownRow,
@@ -62,6 +69,11 @@ export interface PrintDocumentInput {
   bankOpeningBalance: number;
   bankClosingBalance: number;
   financialStatements: FinancialStatementsBundle;
+  stockValuationSummary?: StockValuationSummary;
+  lowStockSummary?: LowStockSummary;
+  stockMovementSummary?: StockMovementSummary;
+  grossProfitSummary?: GrossProfitSummary;
+  grossProfitGroupBy?: GrossProfitGroupBy;
 }
 
 function escapeHtml(value: unknown): string {
@@ -175,11 +187,18 @@ export function buildFormalReportHtml(input: PrintDocumentInput): {
     bankOpeningBalance,
     bankClosingBalance,
     financialStatements,
+    stockValuationSummary,
+    lowStockSummary,
+    stockMovementSummary,
+    grossProfitSummary,
+    grossProfitGroupBy = 'PRODUCT',
   } = input;
 
   const landscape =
     activeReport === 'DETAILED_SALES' ||
     activeReport === 'PURCHASE_SUMMARY' ||
+    activeReport === 'STOCK_VALUATION' ||
+    activeReport === 'LOW_STOCK' ||
     (activeReport === 'MONTHWISE_SUMMARY' && !selectedMonth);
 
   const dir = isRtl ? 'rtl' : 'ltr';
@@ -829,6 +848,177 @@ export function buildFormalReportHtml(input: PrintDocumentInput): {
         </div>
       </section>
     `;
+  } else if (activeReport === 'STOCK_VALUATION' && stockValuationSummary) {
+    const s = stockValuationSummary;
+    bodyHtml = renderTable(
+      isRtl ? 'تقييم المخزون والكميات المتوفرة' : 'Stock Valuation & On-Hand Inventory',
+      [
+        { label: isRtl ? 'الرمز' : 'SKU' },
+        { label: isRtl ? 'الصنف' : 'Product' },
+        { label: isRtl ? 'التصنيف' : 'Category' },
+        { label: isRtl ? 'الكمية' : 'Stock Qty', align: 'right' },
+        { label: isRtl ? 'التكلفة' : 'Unit Cost', align: 'right' },
+        { label: isRtl ? 'سعر البيع' : 'Retail Price', align: 'right' },
+        { label: isRtl ? 'قيمة التكلفة' : 'Cost Value', align: 'right' },
+        { label: isRtl ? 'قيمة البيع' : 'Retail Value', align: 'right' },
+        { label: isRtl ? 'الهامش المتوقع' : 'Est. Margin', align: 'right' },
+      ],
+      s.rows.map((r) => [
+        { value: r.sku || '—' },
+        { value: isRtl && r.nameAr ? r.nameAr : r.name, bold: true },
+        { value: r.category },
+        { value: `${Number.isInteger(r.stockQty) ? r.stockQty : r.stockQty.toFixed(2)} ${r.unit}`, align: 'right' },
+        { value: fmtMoney(currency, r.unitCost), align: 'right' },
+        { value: fmtMoney(currency, r.retailPrice), align: 'right' },
+        { value: fmtMoney(currency, r.costValue), align: 'right', bold: true },
+        { value: fmtMoney(currency, r.retailValue), align: 'right' },
+        { value: `${fmtMoney(currency, r.potentialMargin)} (${r.marginPct.toFixed(1)}%)`, align: 'right' },
+      ]),
+      [
+        { value: isRtl ? 'الإجمالي' : 'TOTAL' },
+        { value: `${s.totalSkus} ${isRtl ? 'صنف' : 'SKUs'}` },
+        { value: '' },
+        { value: Number.isInteger(s.totalUnits) ? String(s.totalUnits) : s.totalUnits.toFixed(2), align: 'right' },
+        { value: '' },
+        { value: '' },
+        { value: fmtMoney(currency, s.totalCostValue), align: 'right' },
+        { value: fmtMoney(currency, s.totalRetailValue), align: 'right' },
+        { value: fmtMoney(currency, s.totalPotentialMargin), align: 'right' },
+      ],
+      emptyText
+    );
+  } else if (activeReport === 'LOW_STOCK' && lowStockSummary) {
+    const s = lowStockSummary;
+    bodyHtml = renderTable(
+      isRtl ? 'تقرير المخزون المنخفض وإعادة الطلب' : 'Low Stock & Reorder Report',
+      [
+        { label: isRtl ? 'الحالة' : 'Status', align: 'center' },
+        { label: isRtl ? 'الرمز' : 'SKU' },
+        { label: isRtl ? 'الصنف' : 'Product' },
+        { label: isRtl ? 'التصنيف' : 'Category' },
+        { label: isRtl ? 'المخزون' : 'Stock', align: 'right' },
+        { label: isRtl ? 'حد الطلب' : 'Reorder Lvl', align: 'right' },
+        { label: isRtl ? 'المقترح' : 'Suggested Qty', align: 'right' },
+        { label: isRtl ? 'آخر مورد' : 'Last Supplier' },
+        { label: isRtl ? 'التكلفة التقديرية' : 'Est. Cost', align: 'right' },
+      ],
+      s.rows.map((r) => [
+        { value: r.status === 'OUT' ? (isRtl ? 'نفد' : 'OUT') : (isRtl ? 'منخفض' : 'LOW'), align: 'center', bold: true },
+        { value: r.sku || '—' },
+        { value: isRtl && r.nameAr ? r.nameAr : r.name, bold: true },
+        { value: r.category },
+        { value: `${r.stockQty} ${r.unit}`, align: 'right' },
+        { value: `${r.reorderLevel} ${r.unit}`, align: 'right' },
+        { value: `${r.suggestedReorderQty} ${r.unit}`, align: 'right', bold: true },
+        { value: r.lastSupplier },
+        { value: fmtMoney(currency, r.estimatedReorderCost), align: 'right', bold: true },
+      ]),
+      [
+        { value: isRtl ? 'الإجمالي' : 'TOTAL' },
+        { value: '' },
+        { value: `${s.rows.length} ${isRtl ? 'صنف' : 'items'}` },
+        { value: '' },
+        { value: '' },
+        { value: '' },
+        { value: String(s.totalSuggestedQty), align: 'right' },
+        { value: '' },
+        { value: fmtMoney(currency, s.totalEstimatedCost), align: 'right' },
+      ],
+      emptyText
+    );
+  } else if (activeReport === 'STOCK_MOVEMENT' && stockMovementSummary) {
+    const s = stockMovementSummary;
+    const unit = s.product?.unit || 'pcs';
+    const prodLabel = s.product
+      ? `${s.product.sku ? `[${s.product.sku}] ` : ''}${isRtl && s.product.nameAr ? s.product.nameAr : s.product.name}`
+      : isRtl
+        ? 'لم يتم اختيار صنف'
+        : 'No product selected';
+    bodyHtml = `
+      <p class="filter-line">
+        <strong>${isRtl ? 'الصنف:' : 'Product:'}</strong> ${escapeHtml(prodLabel)}
+        &nbsp;·&nbsp;
+        <strong>${isRtl ? 'الرصيد الافتتاحي:' : 'Opening:'}</strong> ${s.openingQty} ${escapeHtml(unit)}
+        &nbsp;·&nbsp;
+        <strong>${isRtl ? 'الرصيد الختامي:' : 'Closing:'}</strong> ${s.closingQty} ${escapeHtml(unit)}
+      </p>
+      ${renderTable(
+        isRtl ? 'بطاقة حركة الصنف' : 'Item Stock Card / Bin Card',
+        [
+          { label: isRtl ? 'التاريخ' : 'Date' },
+          { label: isRtl ? 'النوع' : 'Type' },
+          { label: isRtl ? 'رقم المستند' : 'Document #' },
+          { label: isRtl ? 'الطرف / البيان' : 'Party / Reference' },
+          { label: isRtl ? 'وارد (+)' : 'Qty In', align: 'right' },
+          { label: isRtl ? 'صادر (-)' : 'Qty Out', align: 'right' },
+          { label: isRtl ? 'الرصيد' : 'Balance', align: 'right' },
+        ],
+        s.rows.map((r) => [
+          { value: r.date },
+          { value: movementTypeLabel(r.type, isRtl), bold: true },
+          { value: r.documentNumber },
+          { value: r.party },
+          { value: r.qtyIn > 0 ? `+${r.qtyIn}` : '—', align: 'right' },
+          { value: r.qtyOut > 0 ? `-${r.qtyOut}` : '—', align: 'right' },
+          { value: `${r.runningBalance} ${unit}`, align: 'right', bold: true },
+        ]),
+        [
+          { value: isRtl ? 'الإجمالي' : 'TOTAL' },
+          { value: '' },
+          { value: '' },
+          { value: '' },
+          { value: `+${s.totalIn}`, align: 'right' },
+          { value: `-${s.totalOut}`, align: 'right' },
+          { value: `${s.closingQty} ${unit}`, align: 'right' },
+        ],
+        emptyText
+      )}
+    `;
+  } else if (activeReport === 'GROSS_PROFIT_MARGIN' && grossProfitSummary) {
+    const s = grossProfitSummary;
+    const groupLabel =
+      grossProfitGroupBy === 'CATEGORY'
+        ? isRtl
+          ? 'التصنيف'
+          : 'Category'
+        : grossProfitGroupBy === 'BRAND'
+          ? isRtl
+            ? 'العلامة'
+            : 'Brand'
+          : isRtl
+            ? 'الصنف'
+            : 'Product';
+    bodyHtml = renderTable(
+      isRtl ? 'تحليل مجمل الربح والهامش' : 'Gross Profit & Margin Analysis',
+      [
+        { label: groupLabel },
+        ...(grossProfitGroupBy === 'PRODUCT' ? [{ label: isRtl ? 'الرمز' : 'SKU' }] : []),
+        { label: isRtl ? 'الكمية' : 'Net Qty', align: 'right' },
+        { label: isRtl ? 'صافي المبيعات' : 'Net Sales (Excl. VAT)', align: 'right' },
+        { label: isRtl ? 'التكلفة (COGS)' : 'COGS', align: 'right' },
+        { label: isRtl ? 'مجمل الربح' : 'Gross Profit', align: 'right' },
+        { label: isRtl ? 'الهامش %' : 'Margin %', align: 'right' },
+      ],
+      s.rows.map((r) => [
+        { value: r.label, bold: true },
+        ...(grossProfitGroupBy === 'PRODUCT' ? [{ value: r.secondaryLabel || '—' }] : []),
+        { value: Number.isInteger(r.netQty) ? String(r.netQty) : r.netQty.toFixed(2), align: 'right' },
+        { value: fmtMoney(currency, r.netSales), align: 'right' },
+        { value: fmtMoney(currency, r.cogs), align: 'right' },
+        { value: fmtMoney(currency, r.grossProfit), align: 'right', bold: true },
+        { value: `${r.marginPct.toFixed(1)}%`, align: 'right' },
+      ]),
+      [
+        { value: isRtl ? 'الإجمالي' : 'TOTAL' },
+        ...(grossProfitGroupBy === 'PRODUCT' ? [{ value: '' }] : []),
+        { value: Number.isInteger(s.totalNetQty) ? String(s.totalNetQty) : s.totalNetQty.toFixed(2), align: 'right' },
+        { value: fmtMoney(currency, s.totalNetSales), align: 'right' },
+        { value: fmtMoney(currency, s.totalCogs), align: 'right' },
+        { value: fmtMoney(currency, s.totalGrossProfit), align: 'right' },
+        { value: `${s.overallMarginPct.toFixed(1)}%`, align: 'right' },
+      ],
+      emptyText
+    );
   }
 
   const signatureBlock =

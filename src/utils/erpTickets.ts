@@ -99,6 +99,9 @@ export const sanitizeErpRows = (rawRows: unknown): ErpSaleRow[] => {
       quantity: typeof entry.quantity === 'string' ? entry.quantity : '1',
       unitPrice: typeof entry.unitPrice === 'string' ? entry.unitPrice : '',
       remark: typeof entry.remark === 'string' ? entry.remark : '',
+      ...(typeof entry.serialNumber === 'string' && entry.serialNumber
+        ? { serialNumber: entry.serialNumber }
+        : {}),
     }));
   return ensureErpRowCapacity(
     validRows.length > 0 ? validRows : [createEmptyErpRow(1)],
@@ -168,6 +171,7 @@ export const createErpTicketFromSale = (
           quantity: String(item.quantity),
           unitPrice: String(item.unitPrice),
           remark: item.description || '',
+          ...(item.serialNumber ? { serialNumber: item.serialNumber } : {}),
         };
       })
     : [createEmptyErpRow(1)];
@@ -195,6 +199,7 @@ export const createErpTicketFromSale = (
     discountValue: String(sale.discountValue ?? 0),
     cashTendered: normalizedMethod === 'Cash' && sale.amountTendered > 0 ? String(sale.amountTendered) : '',
     notes: '',
+    ...(sale.employeeName ? { employeeName: sale.employeeName } : {}),
     rateIncludesTax: sale.taxType !== 'exclusive',
     rows,
     nextRowId,
@@ -229,6 +234,20 @@ const sanitizeTicketTab = (raw: Record<string, unknown>, fallbackNumber: number)
     ...(typeof raw.editingReceiptNumber === 'string' && raw.editingReceiptNumber
       ? { editingReceiptNumber: raw.editingReceiptNumber }
       : {}),
+    ...(Array.isArray(raw.sourceOrderIds)
+      ? {
+          sourceOrderIds: raw.sourceOrderIds.filter(
+            (id): id is number => typeof id === 'number' && Number.isFinite(id)
+          ),
+        }
+      : {}),
+    ...(Array.isArray(raw.sourceQuotationIds)
+      ? {
+          sourceQuotationIds: raw.sourceQuotationIds.filter(
+            (id): id is number => typeof id === 'number' && Number.isFinite(id)
+          ),
+        }
+      : {}),
     customerId: typeof raw.customerId === 'number' && Number.isFinite(raw.customerId) ? raw.customerId : null,
     invoiceDate: typeof raw.invoiceDate === 'string' && raw.invoiceDate ? raw.invoiceDate : getErpTodayDate(),
     paymentMethod: raw.paymentMethod === 'Card' || raw.paymentMethod === 'Credit' ? raw.paymentMethod : 'Cash',
@@ -236,6 +255,9 @@ const sanitizeTicketTab = (raw: Record<string, unknown>, fallbackNumber: number)
     discountValue: typeof raw.discountValue === 'string' ? raw.discountValue : '0',
     cashTendered: typeof raw.cashTendered === 'string' ? raw.cashTendered : '',
     notes: typeof raw.notes === 'string' ? raw.notes : '',
+    ...(typeof raw.employeeName === 'string' && raw.employeeName
+      ? { employeeName: raw.employeeName }
+      : {}),
     ...(typeof raw.rateIncludesTax === 'boolean'
       ? { rateIncludesTax: raw.rateIncludesTax }
       : {}),

@@ -56,6 +56,27 @@ const VOUCHER_TYPES: Array<{
     descriptionAr: 'سندات مرتجع المشتريات للموردين',
   },
   {
+    type: 'goodsReceipt',
+    label: 'Goods Receipt (GRN)',
+    labelAr: 'استلام البضائع',
+    description: 'Warehouse goods receipt notes before purchase invoicing',
+    descriptionAr: 'سندات استلام البضائع في المستودع قبل فاتورة المشتريات',
+  },
+  {
+    type: 'repacking',
+    label: 'Repacking Voucher',
+    labelAr: 'سند إعادة التعبئة',
+    description: 'Bulk-to-retail pack conversion voucher numbers',
+    descriptionAr: 'أرقام سندات إعادة التعبئة من الجملة إلى عبوات التجزئة',
+  },
+  {
+    type: 'scrapBuying',
+    label: 'Temporary Buying Invoice',
+    labelAr: 'فاتورة الشراء المؤقتة',
+    description: 'Temporary weight-based buying slips before official supplier invoice',
+    descriptionAr: 'فواتير الشراء المؤقتة قبل فاتورة المورد الرسمية',
+  },
+  {
     type: 'salesOrder',
     label: 'Sales Order',
     labelAr: 'طلب المبيعات',

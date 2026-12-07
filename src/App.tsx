@@ -18,7 +18,10 @@ import {
 } from './utils/erpTickets';
 import { FlyErpSalesView } from './components/FlyErpSalesView';
 import { InventoryView } from './components/InventoryView';
-import { BarcodePrintView } from './components/BarcodePrintView';
+import { BarcodePrintView, type BarcodePrefillQueueItem } from './components/BarcodePrintView';
+import { GoodsReceiptView } from './components/GoodsReceiptView';
+import { RepackingView } from './components/RepackingView';
+import { ScrapBuyingView } from './components/ScrapBuyingView';
 import { AppLoadingSplash } from './components/AppLoadingSplash';
 import { PurchasesView } from './components/PurchasesView';
 import {
@@ -71,6 +74,7 @@ import type {
   AppScreenMode,
   AppVersion,
   BankAccount,
+  CashbookBillAllocationInput,
   CashbookEntry,
   CashbookOpeningBalance,
   ChartAccount,
@@ -84,6 +88,11 @@ import type {
   Product,
   PurchaseEntry,
   PurchaseReturnVoucher,
+  GoodsReceipt,
+  CreateGoodsReceiptInput,
+  RepackingVoucher,
+  CreateRepackingInput,
+  ScrapBuyingVoucher,
   Sale,
   SalesOrder,
   SalesQuotation,
@@ -424,11 +433,24 @@ export function App() {
     createNewErpTicketTab(1)
   );
   const [salesQuotations, setSalesQuotations] = useState<SalesQuotation[]>([]);
+  const [goodsReceipts, setGoodsReceipts] = useState<GoodsReceipt[]>([]);
+  const [repackings, setRepackings] = useState<RepackingVoucher[]>([]);
+  const [scrapBuyings, setScrapBuyings] = useState<ScrapBuyingVoucher[]>([]);
+  const [barcodePrefillItems, setBarcodePrefillItems] = useState<BarcodePrefillQueueItem[] | null>(null);
+  const [prefillPurchaseGrns, setPrefillPurchaseGrns] = useState<GoodsReceipt[] | null>(null);
   const [salesQuotationTicket, setSalesQuotationTicket] = useState<ErpTicketTab>(() =>
     createNewErpTicketTab(1)
   );
   const [salesReturnVouchers, setSalesReturnVouchers] = useState<SalesReturnVoucher[]>([]);
   const [cashbookEntries, setCashbookEntries] = useState<CashbookEntry[]>([]);
+  const [cashbookSettlementTarget, setCashbookSettlementTarget] = useState<{
+    direction: 'IN' | 'OUT';
+    partyName: string;
+    voucherType: 'SALE' | 'PURCHASE';
+    voucherId: number;
+    voucherNumber: string;
+    balanceDue: number;
+  } | null>(null);
   const [cashbookOpeningBalance, setCashbookOpeningBalance] =
     useState<CashbookOpeningBalance | null>(null);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
@@ -1206,6 +1228,9 @@ export function App() {
         salesOrdersRes,
         salesQuotationsRes,
         salesDraftsRes,
+        goodsReceiptsRes,
+        repackingsRes,
+        scrapBuyingsRes,
       ] = await Promise.all([
         fetch('/api/products'),
         fetch('/api/sales'),
@@ -1223,6 +1248,9 @@ export function App() {
         fetch('/api/sales-orders'),
         fetch('/api/sales-quotations'),
         fetch('/api/sales-drafts'),
+        fetch('/api/goods-receipts'),
+        fetch('/api/repackings'),
+        fetch('/api/scrap-buying'),
       ]);
 
       if (setRes.status === 403 || prodRes.status === 403) {
@@ -1268,6 +1296,9 @@ export function App() {
       if (salesOrdersRes.ok) setSalesOrders(await salesOrdersRes.json());
       if (salesQuotationsRes.ok) setSalesQuotations(await salesQuotationsRes.json());
       if (salesDraftsRes.ok) setSalesDrafts(await salesDraftsRes.json());
+      if (goodsReceiptsRes.ok) setGoodsReceipts(await goodsReceiptsRes.json());
+      if (repackingsRes.ok) setRepackings(await repackingsRes.json());
+      if (scrapBuyingsRes.ok) setScrapBuyings(await scrapBuyingsRes.json());
       if (!bankAccountsRes.ok) {
         throw new Error(`Loading bank accounts failed (HTTP ${bankAccountsRes.status}).`);
       }
@@ -1923,6 +1954,20 @@ export function App() {
     void fetchAll();
   };
 
+  const handleAdjustCashbookAllocations = async (
+    entryId: number,
+    allocations: CashbookBillAllocationInput[]
+  ) => {
+    const res = await fetch(`/api/cashbook/entries/${entryId}/allocations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allocations }),
+    });
+    const updated = (await readApiResponse(res, 'Adjusting bill allocations')) as CashbookEntry;
+    setCashbookEntries((prev) => prev.map((e) => (e.id === entryId ? updated : e)));
+    await fetchAll();
+  };
+
   const handleEditReturnVoucher = (voucher: SalesReturnVoucher) => {
     setEditingReturnVoucher(voucher);
     setInitialReturnSales(
@@ -2340,9 +2385,11 @@ export function App() {
     const componentId =
       tabId === 'banking' || tabId === 'ledger'
         ? 'accounts'
-        : tabId === 'barcode-print'
+        : tabId === 'barcode-print' || tabId === 'repacking'
           ? 'inventory'
-          : tabId;
+          : tabId === 'scrap-buying'
+            ? 'purchases'
+            : tabId;
     if (
       tabId !== 'unavailable' &&
       (!isAppAdmin || settings.registeredSystem === true) &&
@@ -2367,12 +2414,16 @@ export function App() {
       case 'purchases':
         return hasModuleAction(currentUser, 'purchases', 'add') || hasAnyModuleAccess(currentUser, 'purchases');
       case 'purchase-history':
+      case 'scrap-buying':
         return hasAnyModuleAccess(currentUser, 'purchases');
       case 'purchase-return-register':
         return canAddPurchaseReturn;
       case 'purchase-return-history':
         return hasAnyModuleAccess(currentUser, 'purchase-return');
+      case 'goods-receipt':
+        return hasAnyModuleAccess(currentUser, 'goods-receipt');
       case 'inventory':
+      case 'repacking':
         return hasAnyModuleAccess(currentUser, 'inventory');
       case 'barcode-print':
         return hasAnyModuleAccess(currentUser, 'barcode-print');
@@ -2621,6 +2672,22 @@ export function App() {
       lowStockCount,
       outOfStockCount,
       stockValue,
+      goodsReceiptCount: goodsReceipts.filter((g) => g.status !== 'cancelled').length,
+      goodsReceiptPendingCount: goodsReceipts.filter((g) => g.status === 'received').length,
+      repackingCount: repackings.filter((r) => r.status !== 'cancelled').length,
+      todayRepackingCount: repackings.filter(
+        (r) => r.status !== 'cancelled' && (r.repackDate || '').slice(0, 10) === todayKey
+      ).length,
+      repackingTotalPacks: repackings
+        .filter((r) => r.status !== 'cancelled')
+        .reduce((sum, r) => sum + r.items.reduce((s, it) => s + it.packCount, 0), 0),
+      scrapBuyingPendingCount: scrapBuyings.filter((s) => s.status === 'temporary').length,
+      scrapBuyingTotal: scrapBuyings
+        .filter((s) => s.status === 'temporary')
+        .reduce((sum, s) => sum + Number(s.subtotal || 0), 0),
+      scrapBuyingNetKg: scrapBuyings
+        .filter((s) => s.status === 'temporary')
+        .reduce((sum, s) => sum + s.items.reduce((is, it) => is + Number(it.netWeight || 0), 0), 0),
       totalCustomers: customers.length,
       totalVendors: vendors.length,
       salesReturnCount: salesReturnVouchers.length,
@@ -2655,9 +2722,12 @@ export function App() {
     cashbookEntries,
     cashbookOpeningBalance,
     customers.length,
+    goodsReceipts,
     products,
     purchaseReturnVouchers,
     purchases,
+    repackings,
+    scrapBuyings,
     sales,
     salesDrafts,
     salesOrders,
@@ -3165,6 +3235,28 @@ export function App() {
                 }
                 onEditProduct={canEditProduct ? handleRequestEditProduct : undefined}
                 onAddProduct={canAddProduct ? handlePurchasesAddProduct : undefined}
+                prefillGoodsReceipts={prefillPurchaseGrns}
+                onClearPrefillGoodsReceipts={() => setPrefillPurchaseGrns(null)}
+                onRefreshGoodsReceipts={async () => {
+                  const res = await fetch('/api/goods-receipts');
+                  if (res.ok) setGoodsReceipts(await res.json());
+                }}
+                onPayPurchase={
+                  hasPermission('accounts')
+                    ? (purchase, balanceDue) => {
+                        setCashbookModalTab('PAYMENT');
+                        setCashbookSettlementTarget({
+                          direction: 'OUT',
+                          partyName: purchase.vendorName,
+                          voucherType: 'PURCHASE',
+                          voucherId: purchase.id,
+                          voucherNumber: purchase.invoiceNumber,
+                          balanceDue,
+                        });
+                        setCashbookModalOpen(true);
+                      }
+                    : undefined
+                }
               />
             </div>
           )}
@@ -3457,6 +3549,22 @@ export function App() {
               }
               onDeleteSale={canDeleteSales ? handleDeleteSale : undefined}
               onEditInvoice={canEditSales ? handleEditInvoice : undefined}
+              onReceiveSalePayment={
+                hasPermission('accounts')
+                  ? (sale, balanceDue) => {
+                      setCashbookModalTab('RECEIPT');
+                      setCashbookSettlementTarget({
+                        direction: 'IN',
+                        partyName: sale.customerName,
+                        voucherType: 'SALE',
+                        voucherId: sale.id,
+                        voucherNumber: sale.receiptNumber,
+                        balanceDue,
+                      });
+                      setCashbookModalOpen(true);
+                    }
+                  : undefined
+              }
             />
           )}
 
@@ -3507,6 +3615,10 @@ export function App() {
               sales={sales}
               returnVouchers={salesReturnVouchers}
               purchases={purchases}
+              purchaseReturnVouchers={purchaseReturnVouchers}
+              goodsReceipts={goodsReceipts}
+              repackings={repackings}
+              scrapBuyings={scrapBuyings}
               customers={customers}
               vendors={vendors}
               products={products}
@@ -3543,6 +3655,94 @@ export function App() {
             <BarcodePrintView
               products={activeProducts}
               settings={settings}
+              initialQueueItems={barcodePrefillItems}
+              onInitialQueueConsumed={() => setBarcodePrefillItems(null)}
+            />
+          )}
+
+          {effectiveTab === 'repacking' && hasPermission('repacking') && (
+            <RepackingView
+              products={products}
+              repackings={repackings}
+              settings={settings}
+              currentUserName={currentUser.displayName}
+              onCreateRepacking={async (input: CreateRepackingInput) => {
+                const res = await fetch('/api/repackings', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(input),
+                });
+                const created = (await readApiResponse(res, 'Saving repacking voucher')) as RepackingVoucher;
+                setRepackings((prev) => [created, ...prev]);
+                await refreshProducts();
+                return created;
+              }}
+              onCancelRepacking={async (id: number) => {
+                const res = await fetch(`/api/repackings/${id}/cancel`, { method: 'POST' });
+                const cancelled = (await readApiResponse(res, 'Cancelling repacking voucher')) as RepackingVoucher;
+                setRepackings((prev) => prev.map((r) => (r.id === cancelled.id ? cancelled : r)));
+                await refreshProducts();
+                return cancelled;
+              }}
+              onPrintLabels={(items) => {
+                setBarcodePrefillItems(items);
+                setActiveTab('barcode-print');
+              }}
+            />
+          )}
+
+          {effectiveTab === 'scrap-buying' && hasPermission('scrap-buying') && (
+            <ScrapBuyingView
+              products={products}
+              vendors={vendors}
+              scrapBuyings={scrapBuyings}
+              settings={settings}
+              currentUserName={currentUser.displayName}
+              onRefresh={fetchAll}
+            />
+          )}
+
+          {effectiveTab === 'goods-receipt' && (
+            <GoodsReceiptView
+              products={activeProducts}
+              vendors={vendors}
+              goodsReceipts={goodsReceipts}
+              settings={settings}
+              receivedByName={currentUser.displayName || currentUser.username}
+              canConvertToPurchase={hasPermission('purchases')}
+              onSaveGoodsReceipt={async (input: CreateGoodsReceiptInput, editingId?: number) => {
+                const url = editingId ? `/api/goods-receipts/${editingId}` : '/api/goods-receipts';
+                const res = await fetch(url, {
+                  method: editingId ? 'PUT' : 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(input),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data?.error || 'Could not save goods receipt.');
+                setGoodsReceipts((prev) =>
+                  editingId ? prev.map((g) => (g.id === data.id ? data : g)) : [data, ...prev]
+                );
+                await refreshProducts();
+                return data as GoodsReceipt;
+              }}
+              onCancelGoodsReceipt={async (id: number) => {
+                const res = await fetch(`/api/goods-receipts/${id}/cancel`, { method: 'POST' });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data?.error || 'Could not cancel goods receipt.');
+                setGoodsReceipts((prev) => prev.map((g) => (g.id === data.id ? data : g)));
+                await refreshProducts();
+                return data as GoodsReceipt;
+              }}
+              onDeleteGoodsReceipt={async (id: number) => {
+                const res = await fetch(`/api/goods-receipts/${id}`, { method: 'DELETE' });
+                const data = await res.json().catch(() => null);
+                if (!res.ok) throw new Error(data?.error || 'Could not delete goods receipt.');
+                setGoodsReceipts((prev) => prev.filter((g) => g.id !== id));
+              }}
+              onLoadGoodsReceiptsToPurchase={(receipts) => {
+                setPrefillPurchaseGrns(receipts);
+                setActiveTab('purchases');
+              }}
             />
           )}
 
@@ -3775,6 +3975,7 @@ export function App() {
                   sales={sales}
                   returnVouchers={salesReturnVouchers}
                   purchases={purchases}
+                  purchaseReturnVouchers={purchaseReturnVouchers}
                   customers={customers}
                   vendors={vendors}
                   cashbookEntries={cashbookEntries}
@@ -3784,6 +3985,9 @@ export function App() {
                   onCreateCashbookEntry={handleCreateCashbookEntry}
                   onUpdateCashbookEntry={handleUpdateCashbookEntry}
                   onDeleteCashbookEntry={handleDeleteCashbookEntry}
+                  onAdjustCashbookAllocations={handleAdjustCashbookAllocations}
+                  initialSettlementTarget={cashbookSettlementTarget}
+                  onInitialSettlementHandled={() => setCashbookSettlementTarget(null)}
                   accountOptions={Array.from(
                     new Set([
                       'Cash',

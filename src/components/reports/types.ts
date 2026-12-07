@@ -1,12 +1,17 @@
 import type React from 'react';
 import type {
+  CashbookBillAllocationInput,
   CashbookEntry,
   CashbookOpeningBalance,
   CreateCashbookEntryInput,
   Customer,
+  GoodsReceipt,
   LedgerOpeningBalance,
   Product,
   PurchaseEntry,
+  PurchaseReturnVoucher,
+  RepackingVoucher,
+  ScrapBuyingVoucher,
   Sale,
   SalesReturnVoucher,
   StoreSettings,
@@ -18,7 +23,11 @@ export type ReportTab =
   | 'MONTHWISE_SUMMARY'
   | 'DETAILED_SALES'
   | 'SALES_BREAKDOWN'
+  | 'GROSS_PROFIT_MARGIN'
   | 'PURCHASE_SUMMARY'
+  | 'STOCK_VALUATION'
+  | 'LOW_STOCK'
+  | 'STOCK_MOVEMENT'
   | 'TAX'
   | 'VAT_RETURN'
   | 'ZATCA_SUBMISSIONS'
@@ -33,6 +42,7 @@ export type ReportCategoryId =
   | 'OVERVIEW'
   | 'SALES'
   | 'PURCHASES'
+  | 'INVENTORY'
   | 'TAX'
   | 'ACCOUNTING';
 
@@ -43,6 +53,10 @@ export interface ReportsViewProps {
   sales: Sale[];
   returnVouchers: SalesReturnVoucher[];
   purchases: PurchaseEntry[];
+  purchaseReturnVouchers?: PurchaseReturnVoucher[];
+  goodsReceipts?: GoodsReceipt[];
+  repackings?: RepackingVoucher[];
+  scrapBuyings?: ScrapBuyingVoucher[];
   customers?: Customer[];
   vendors?: Vendor[];
   products?: Product[];
@@ -60,6 +74,19 @@ export interface ReportsViewProps {
     input: Omit<CreateCashbookEntryInput, 'createdBy'>
   ) => Promise<void>;
   onDeleteCashbookEntry?: (entryId: number) => Promise<void>;
+  onAdjustCashbookAllocations?: (
+    entryId: number,
+    allocations: CashbookBillAllocationInput[]
+  ) => Promise<void>;
+  initialSettlementTarget?: {
+    direction: 'IN' | 'OUT';
+    partyName: string;
+    voucherType: 'SALE' | 'PURCHASE';
+    voucherId: number;
+    voucherNumber: string;
+    balanceDue: number;
+  } | null;
+  onInitialSettlementHandled?: () => void;
   cashbookTab?: CashbookTab;
   onCashbookTabChange?: (tab: CashbookTab) => void;
   showCashbookTabs?: boolean;

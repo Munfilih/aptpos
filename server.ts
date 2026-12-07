@@ -26,6 +26,7 @@ import {
   closeCashierShift,
   createRegistrationRequest,
   createCustomer,
+  adjustCashbookEntryAllocations,
   createCashbookEntry,
   deleteCashbookEntry,
   createBankAccount,
@@ -85,6 +86,21 @@ import {
   deleteSalesQuotation,
   convertSalesQuotationToSalesOrder,
   markSalesQuotationsInvoiced,
+  listGoodsReceipts,
+  getGoodsReceiptById,
+  createGoodsReceipt,
+  updateGoodsReceipt,
+  cancelGoodsReceipt,
+  deleteGoodsReceipt,
+  listRepackings,
+  getRepackingById,
+  createRepacking,
+  cancelRepacking,
+  listScrapBuyings,
+  getScrapBuyingById,
+  createScrapBuying,
+  finalizeScrapBuyings,
+  cancelScrapBuying,
   deleteProduct,
   mergeProduct,
   deleteInventoryOption,
@@ -963,6 +979,34 @@ async function startServer(): Promise<Server> {
   app.use(express.json({ limit: '50mb' }));
   app.use(express.raw({ type: 'application/octet-stream', limit: '100mb' }));
 
+  // Allow Capacitor Android / mobile clients to call the API across origins
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (origin === 'http://localhost' ||
+        origin === 'https://localhost' ||
+        origin === 'capacitor://localhost' ||
+        origin.startsWith('http://192.168.') ||
+        origin.startsWith('http://10.') ||
+        origin.startsWith('http://172.'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Terminal-System-Code, X-Terminal-Name, X-Terminal-Shell-Version'
+      );
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
   // ----------------- REAL-TIME LAN SSE EVENT BROADCASTER -----------------
   const sseClients = new Set<express.Response>();
   const broadcastChange = (resource: string, sourceTerminal?: string): void => {
@@ -1000,6 +1044,9 @@ async function startServer(): Promise<Server> {
     if (pathname.startsWith('/api/sales-returns')) return 'sales';
     if (pathname.startsWith('/api/sales')) return 'sales';
     if (pathname.startsWith('/api/purchase-returns')) return 'purchases';
+    if (pathname.startsWith('/api/goods-receipts')) return 'purchases';
+    if (pathname.startsWith('/api/repackings')) return 'inventory';
+    if (pathname.startsWith('/api/scrap-buying')) return 'purchases';
     if (pathname.startsWith('/api/purchases')) return 'purchases';
     if (pathname.startsWith('/api/customers')) return 'customers';
     if (pathname.startsWith('/api/vendors')) return 'vendors';
@@ -2601,6 +2648,21 @@ async function startServer(): Promise<Server> {
     }
   });
 
+  app.post('/api/cashbook/entries/:id/allocations', async (req, res) => {
+    try {
+      await assertCounterShiftOpen();
+      const allocations = Array.isArray(req.body?.allocations) ? req.body.allocations : [];
+      const entry = await adjustCashbookEntryAllocations(Number(req.params.id), allocations);
+      if (!entry) {
+        res.status(404).json({ error: 'Cashbook entry not found.' });
+        return;
+      }
+      res.json(entry);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   app.delete('/api/cashbook/entries/:id', async (req, res) => {
     try {
       await assertCounterShiftOpen();
@@ -3459,6 +3521,154 @@ async function startServer(): Promise<Server> {
     try {
       const result = await convertSalesQuotationToSalesOrder(Number(req.params.id));
       res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/goods-receipts', async (_req, res) => {
+    try {
+      res.json(await listGoodsReceipts());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/goods-receipts/:id', async (req, res) => {
+    try {
+      const receipt = await getGoodsReceiptById(Number(req.params.id));
+      if (!receipt) {
+        res.status(404).json({ error: 'Goods receipt not found' });
+        return;
+      }
+      res.json(receipt);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/goods-receipts', async (req, res) => {
+    try {
+      const created = await createGoodsReceipt(req.body);
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/goods-receipts/:id', async (req, res) => {
+    try {
+      const updated = await updateGoodsReceipt(Number(req.params.id), req.body);
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/goods-receipts/:id/cancel', async (req, res) => {
+    try {
+      const cancelled = await cancelGoodsReceipt(Number(req.params.id));
+      res.json(cancelled);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/goods-receipts/:id', async (req, res) => {
+    try {
+      const deleted = await deleteGoodsReceipt(Number(req.params.id));
+      if (!deleted) {
+        res.status(404).json({ error: 'Goods receipt not found' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/repackings', async (_req, res) => {
+    try {
+      res.json(await listRepackings());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/repackings/:id', async (req, res) => {
+    try {
+      const item = await getRepackingById(Number(req.params.id));
+      if (!item) {
+        res.status(404).json({ error: 'Repacking voucher not found.' });
+        return;
+      }
+      res.json(item);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/repackings', async (req, res) => {
+    try {
+      const created = await createRepacking(req.body);
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/repackings/:id/cancel', async (req, res) => {
+    try {
+      const cancelled = await cancelRepacking(Number(req.params.id));
+      res.json(cancelled);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/scrap-buying', async (_req, res) => {
+    try {
+      res.json(await listScrapBuyings());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/scrap-buying', async (req, res) => {
+    try {
+      const created = await createScrapBuying(req.body);
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/scrap-buying/finalize', async (req, res) => {
+    try {
+      const result = await finalizeScrapBuyings(req.body);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/scrap-buying/:id', async (req, res) => {
+    try {
+      const item = await getScrapBuyingById(Number(req.params.id));
+      if (!item) {
+        res.status(404).json({ error: 'Temporary Buying Invoice not found.' });
+        return;
+      }
+      res.json(item);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/scrap-buying/:id/cancel', async (req, res) => {
+    try {
+      const cancelled = await cancelScrapBuying(Number(req.params.id));
+      res.json(cancelled);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }

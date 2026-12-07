@@ -11,8 +11,11 @@ import {
 type Database = CompatibleDatabase;
 import type {
   Customer,
+  CashbookBillAllocation,
+  CashbookBillAllocationInput,
   CashbookEntry,
   CashbookOpeningBalance,
+  CashbookSettlementType,
   CashierShift,
   CashierShiftReport,
   BankAccount,
@@ -49,6 +52,19 @@ import type {
   PurchaseEntry,
   PurchaseItem,
   CreatePurchaseReturnInput,
+  GoodsReceipt,
+  GoodsReceiptItem,
+  GoodsReceiptStatus,
+  CreateGoodsReceiptInput,
+  RepackingVoucher,
+  RepackingOutputItem,
+  RepackingStatus,
+  CreateRepackingInput,
+  ScrapBuyingVoucher,
+  ScrapBuyingItem,
+  ScrapBuyingStatus,
+  CreateScrapBuyingInput,
+  FinalizeScrapBuyingInput,
   Sale,
   SaleItem,
   SalesOrder,
@@ -482,6 +498,129 @@ function initSchema(database: Database): void {
       FOREIGN KEY (quotation_id) REFERENCES sales_quotations(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS goods_receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      grn_number TEXT UNIQUE NOT NULL,
+      receipt_date TEXT NOT NULL,
+      vendor_id INTEGER,
+      vendor_name TEXT NOT NULL DEFAULT '',
+      delivery_note_number TEXT NOT NULL DEFAULT '',
+      reference_number TEXT NOT NULL DEFAULT '',
+      received_by TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'received',
+      notes TEXT NOT NULL DEFAULT '',
+      linked_purchase_id INTEGER,
+      linked_invoice_number TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS goods_receipt_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      goods_receipt_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      sku TEXT NOT NULL DEFAULT '',
+      barcode TEXT NOT NULL DEFAULT '',
+      product_name TEXT NOT NULL DEFAULT '',
+      name_ar TEXT,
+      unit_id TEXT,
+      unit_name TEXT NOT NULL DEFAULT 'Pcs',
+      units_per_base REAL NOT NULL DEFAULT 1,
+      ordered_qty REAL NOT NULL DEFAULT 0,
+      received_qty REAL NOT NULL DEFAULT 0,
+      damaged_qty REAL NOT NULL DEFAULT 0,
+      unit_cost REAL NOT NULL DEFAULT 0,
+      batch_number TEXT NOT NULL DEFAULT '',
+      expiry_date TEXT NOT NULL DEFAULT '',
+      remarks TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY (goods_receipt_id) REFERENCES goods_receipts(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS repacking_vouchers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      voucher_number TEXT UNIQUE NOT NULL,
+      repack_date TEXT NOT NULL,
+      source_product_id INTEGER NOT NULL,
+      source_sku TEXT NOT NULL DEFAULT '',
+      source_product_name TEXT NOT NULL DEFAULT '',
+      source_unit TEXT NOT NULL DEFAULT 'Kg',
+      source_qty REAL NOT NULL,
+      measure_per_unit REAL NOT NULL DEFAULT 1,
+      measure_unit TEXT NOT NULL DEFAULT 'Kg',
+      source_unit_cost REAL NOT NULL DEFAULT 0,
+      wastage_qty REAL NOT NULL DEFAULT 0,
+      packing_cost REAL NOT NULL DEFAULT 0,
+      packing_date TEXT NOT NULL DEFAULT '',
+      expiry_date TEXT NOT NULL DEFAULT '',
+      batch_number TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'completed',
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS repacking_output_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      repacking_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      sku TEXT NOT NULL DEFAULT '',
+      barcode TEXT NOT NULL DEFAULT '',
+      product_name TEXT NOT NULL DEFAULT '',
+      name_ar TEXT,
+      unit_id TEXT,
+      unit_name TEXT NOT NULL DEFAULT '',
+      units_per_base REAL NOT NULL DEFAULT 1,
+      pack_weight REAL NOT NULL,
+      pack_count INTEGER NOT NULL,
+      total_weight REAL NOT NULL,
+      allocated_unit_cost REAL NOT NULL DEFAULT 0,
+      retail_price REAL NOT NULL DEFAULT 0,
+      FOREIGN KEY (repacking_id) REFERENCES repacking_vouchers(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS scrap_buying_vouchers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      voucher_number TEXT NOT NULL UNIQUE,
+      buying_date TEXT NOT NULL,
+      vendor_id INTEGER,
+      vendor_name TEXT NOT NULL DEFAULT '',
+      seller_id_number TEXT NOT NULL DEFAULT '',
+      seller_phone TEXT NOT NULL DEFAULT '',
+      vehicle_plate TEXT NOT NULL DEFAULT '',
+      driver_name TEXT NOT NULL DEFAULT '',
+      total_gross_weight REAL NOT NULL DEFAULT 0,
+      total_deduction_weight REAL NOT NULL DEFAULT 0,
+      total_net_weight REAL NOT NULL DEFAULT 0,
+      subtotal REAL NOT NULL DEFAULT 0,
+      paid_amount REAL NOT NULL DEFAULT 0,
+      payment_type TEXT NOT NULL DEFAULT 'CASH',
+      linked_payment_entry_id INTEGER,
+      linked_payment_reference TEXT,
+      status TEXT NOT NULL DEFAULT 'temporary',
+      linked_purchase_id INTEGER,
+      linked_invoice_number TEXT,
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS scrap_buying_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scrap_buying_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL,
+      sku TEXT NOT NULL DEFAULT '',
+      product_name TEXT NOT NULL DEFAULT '',
+      name_ar TEXT,
+      unit TEXT NOT NULL DEFAULT 'Kg',
+      gross_weight REAL NOT NULL,
+      deduction_weight REAL NOT NULL DEFAULT 0,
+      deduction_reason TEXT NOT NULL DEFAULT '',
+      net_weight REAL NOT NULL,
+      rate REAL NOT NULL,
+      line_total REAL NOT NULL,
+      FOREIGN KEY (scrap_buying_id) REFERENCES scrap_buying_vouchers(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -536,9 +675,24 @@ function initSchema(database: Database): void {
       description TEXT NOT NULL,
       amount REAL NOT NULL CHECK (amount > 0),
       reference TEXT NOT NULL DEFAULT '',
+      settlement_type TEXT NOT NULL DEFAULT 'ON_ACCOUNT',
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS cashbook_bill_allocations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cashbook_entry_id INTEGER NOT NULL,
+      voucher_type TEXT NOT NULL CHECK (voucher_type IN ('SALE', 'PURCHASE')),
+      voucher_id INTEGER NOT NULL,
+      voucher_number TEXT NOT NULL DEFAULT '',
+      allocated_amount REAL NOT NULL CHECK (allocated_amount > 0),
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (cashbook_entry_id) REFERENCES cashbook_entries(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_cba_entry ON cashbook_bill_allocations(cashbook_entry_id);
+    CREATE INDEX IF NOT EXISTS idx_cba_voucher ON cashbook_bill_allocations(voucher_type, voucher_id);
 
     CREATE TABLE IF NOT EXISTS bank_accounts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -880,6 +1034,12 @@ function initSchema(database: Database): void {
     'ALTER TABLE sale_returns ADD COLUMN tax_refund_amount REAL NOT NULL DEFAULT 0',
     'ALTER TABLE cashbook_entries ADD COLUMN payment_type TEXT',
     'ALTER TABLE cashbook_entries ADD COLUMN account_name TEXT',
+    'ALTER TABLE cashbook_entries ADD COLUMN settlement_type TEXT NOT NULL DEFAULT "ON_ACCOUNT"',
+    'ALTER TABLE repacking_vouchers ADD COLUMN measure_per_unit REAL NOT NULL DEFAULT 1',
+    'ALTER TABLE repacking_vouchers ADD COLUMN measure_unit TEXT NOT NULL DEFAULT "Kg"',
+    'ALTER TABLE repacking_output_items ADD COLUMN unit_id TEXT',
+    'ALTER TABLE repacking_output_items ADD COLUMN unit_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE repacking_output_items ADD COLUMN units_per_base REAL NOT NULL DEFAULT 1',
     'ALTER TABLE products ADD COLUMN tax_rate REAL DEFAULT 15',
     'ALTER TABLE products ADD COLUMN requires_itinerary INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE products ADD COLUMN enable_flavors INTEGER NOT NULL DEFAULT 0',
@@ -2898,6 +3058,9 @@ const VOUCHER_TABLE_SOURCE: Record<
   salesReturn: { table: 'sales_return_vouchers', column: 'voucher_number' },
   purchase: { table: 'purchases', column: 'invoice_number' },
   purchaseReturn: { table: 'purchase_return_vouchers', column: 'voucher_number' },
+  goodsReceipt: { table: 'goods_receipts', column: 'grn_number' },
+  repacking: { table: 'repacking_vouchers', column: 'voucher_number' },
+  scrapBuying: { table: 'scrap_buying_vouchers', column: 'voucher_number' },
   salesOrder: { table: 'sales_orders', column: 'order_number' },
   salesQuotation: { table: 'sales_quotations', column: 'quotation_number' },
   warrantyClaim: { table: 'warranty_claims', column: 'claim_number' },
@@ -3161,6 +3324,15 @@ export async function listSales(): Promise<Sale[]> {
     returnPaymentMethods.set(saleId, methods);
   }
 
+  const saleAllocRes = database.exec(
+    `SELECT voucher_id, COALESCE(SUM(allocated_amount), 0)
+     FROM cashbook_bill_allocations WHERE voucher_type = 'SALE' GROUP BY voucher_id`
+  );
+  const saleSettledTotals = new Map<number, number>();
+  for (const row of saleAllocRes[0]?.values || []) {
+    saleSettledTotals.set(Number(row[0]), Number(row[1]));
+  }
+
   return salesRes[0].values.map((row) => {
     const id = Number(row[0]);
     const items = itemsBySale.get(id) || [];
@@ -3206,6 +3378,7 @@ export async function listSales(): Promise<Sale[]> {
       returnedTotal: returnTotals.get(id) || 0,
       returnedTaxAmount: returnTaxTotals.get(id) || 0,
       returnPaymentMethods: returnPaymentMethods.get(id) || [],
+      cashbookSettledAmount: saleSettledTotals.get(id) || 0,
       items,
     };
   });
@@ -4714,33 +4887,151 @@ function isValidCashbookDate(date: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
 }
 
+function normalizeCashbookSettlementType(
+  raw: unknown,
+  allocationsCount: number
+): CashbookSettlementType {
+  if (raw === 'ADVANCE') return 'ADVANCE';
+  if (raw === 'AGAINST_REF') return 'AGAINST_REF';
+  if (raw === 'ON_ACCOUNT') return allocationsCount > 0 ? 'AGAINST_REF' : 'ON_ACCOUNT';
+  return allocationsCount > 0 ? 'AGAINST_REF' : 'ON_ACCOUNT';
+}
+
+function getCashbookAllocationsByEntry(
+  database: Database
+): Map<number, CashbookBillAllocation[]> {
+  const res = database.exec(
+    `SELECT id, cashbook_entry_id, voucher_type, voucher_id, voucher_number, allocated_amount, created_at
+     FROM cashbook_bill_allocations ORDER BY id ASC`
+  );
+  const map = new Map<number, CashbookBillAllocation[]>();
+  for (const row of res[0]?.values || []) {
+    const entryId = Number(row[1]);
+    const list = map.get(entryId) || [];
+    list.push({
+      id: Number(row[0]),
+      cashbookEntryId: entryId,
+      voucherType: String(row[2]) === 'PURCHASE' ? 'PURCHASE' : 'SALE',
+      voucherId: Number(row[3]),
+      voucherNumber: String(row[4] || ''),
+      allocatedAmount: Number(row[5]),
+      createdAt: String(row[6]),
+    });
+    map.set(entryId, list);
+  }
+  return map;
+}
+
+function validateAndReplaceCashbookAllocations(
+  database: Database,
+  entryId: number,
+  direction: 'IN' | 'OUT',
+  entryAmount: number,
+  rawAllocations: CashbookBillAllocationInput[] | undefined,
+  createdAt: string
+): CashbookBillAllocation[] {
+  const expectedType: 'SALE' | 'PURCHASE' = direction === 'IN' ? 'SALE' : 'PURCHASE';
+  const cleaned = (Array.isArray(rawAllocations) ? rawAllocations : [])
+    .map((item) => ({
+      voucherType: item.voucherType === 'PURCHASE' ? ('PURCHASE' as const) : ('SALE' as const),
+      voucherId: Number(item.voucherId),
+      voucherNumber: String(item.voucherNumber || '').trim(),
+      allocatedAmount: Number(Number(item.allocatedAmount || 0).toFixed(2)),
+    }))
+    .filter((item) => Number.isInteger(item.voucherId) && item.voucherId > 0 && item.allocatedAmount > 0);
+
+  // Merge duplicates for the same voucherId
+  const merged = new Map<string, typeof cleaned[number]>();
+  for (const item of cleaned) {
+    if (item.voucherType !== expectedType) {
+      throw new Error(
+        direction === 'IN'
+          ? 'Receipt entries can only be allocated against Sales Invoices.'
+          : 'Payment entries can only be allocated against Purchase Invoices.'
+      );
+    }
+    const key = `${item.voucherType}:${item.voucherId}`;
+    const prev = merged.get(key);
+    if (prev) {
+      prev.allocatedAmount = Number((prev.allocatedAmount + item.allocatedAmount).toFixed(2));
+    } else {
+      merged.set(key, { ...item });
+    }
+  }
+
+  const finalItems = Array.from(merged.values());
+  const totalAllocated = finalItems.reduce((sum, item) => sum + item.allocatedAmount, 0);
+  if (totalAllocated > entryAmount + 0.01) {
+    throw new Error(
+      `Total allocated amount (${totalAllocated.toFixed(2)}) cannot exceed voucher amount (${entryAmount.toFixed(2)}).`
+    );
+  }
+
+  database.run('DELETE FROM cashbook_bill_allocations WHERE cashbook_entry_id = ?', [entryId]);
+
+  const saved: CashbookBillAllocation[] = [];
+  for (const item of finalItems) {
+    database.run(
+      `INSERT INTO cashbook_bill_allocations
+         (cashbook_entry_id, voucher_type, voucher_id, voucher_number, allocated_amount, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        entryId,
+        item.voucherType,
+        item.voucherId,
+        item.voucherNumber,
+        item.allocatedAmount,
+        createdAt,
+      ]
+    );
+    const allocId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+    saved.push({
+      id: allocId,
+      cashbookEntryId: entryId,
+      voucherType: item.voucherType,
+      voucherId: item.voucherId,
+      voucherNumber: item.voucherNumber,
+      allocatedAmount: item.allocatedAmount,
+      createdAt,
+    });
+  }
+  return saved;
+}
+
 export async function getCashbookData(): Promise<{
   entries: CashbookEntry[];
   openingBalance: CashbookOpeningBalance | null;
 }> {
   const database = await getDb();
   const entriesRes = database.exec(
-    `SELECT id, entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at, employee_name
+    `SELECT id, entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at, employee_name, settlement_type
      FROM cashbook_entries ORDER BY entry_date DESC, id DESC`
   );
   const openingRes = database.exec(
     'SELECT entry_date, amount FROM cashbook_opening_balance WHERE id = 1'
   );
+  const allocationsByEntry = getCashbookAllocationsByEntry(database);
   return {
-    entries: (entriesRes[0]?.values || []).map((row) => ({
-      id: Number(row[0]),
-      entryDate: String(row[1]),
-      direction: String(row[2]) as 'IN' | 'OUT',
-      category: String(row[3]),
-      paymentType: row[4] ? String(row[4]).toUpperCase() as 'CASH' | 'BANK' : undefined,
-      accountName: row[5] ? String(row[5]) : undefined,
-      description: String(row[6]),
-      amount: Number(row[7]),
-      reference: String(row[8]),
-      createdBy: String(row[9]),
-      createdAt: String(row[10]),
-      employeeName: row[11] ? String(row[11]) : undefined,
-    })),
+    entries: (entriesRes[0]?.values || []).map((row) => {
+      const id = Number(row[0]);
+      const allocations = allocationsByEntry.get(id) || [];
+      return {
+        id,
+        entryDate: String(row[1]),
+        direction: String(row[2]) as 'IN' | 'OUT',
+        category: String(row[3]),
+        paymentType: row[4] ? (String(row[4]).toUpperCase() as 'CASH' | 'BANK') : undefined,
+        accountName: row[5] ? String(row[5]) : undefined,
+        description: String(row[6]),
+        amount: Number(row[7]),
+        reference: String(row[8]),
+        createdBy: String(row[9]),
+        createdAt: String(row[10]),
+        employeeName: row[11] ? String(row[11]) : undefined,
+        settlementType: normalizeCashbookSettlementType(row[12], allocations.length),
+        allocations,
+      };
+    }),
     openingBalance: openingRes[0]?.values[0]
       ? {
           entryDate: String(openingRes[0].values[0][0]),
@@ -4801,10 +5092,14 @@ export async function createCashbookEntry(
       new Date(createdAt).getFullYear()
     );
   }
+  const settlementType = normalizeCashbookSettlementType(
+    input.settlementType,
+    Array.isArray(input.allocations) ? input.allocations.length : 0
+  );
   database.run(
     `INSERT INTO cashbook_entries
-       (entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at, employee_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (entry_date, direction, category, payment_type, account_name, description, amount, reference, created_by, created_at, employee_name, settlement_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.entryDate,
       input.direction,
@@ -4817,9 +5112,18 @@ export async function createCashbookEntry(
       input.createdBy.trim(),
       createdAt,
       (input.employeeName || '').trim(),
+      settlementType,
     ]
   );
   const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  const allocations = validateAndReplaceCashbookAllocations(
+    database,
+    id,
+    input.direction,
+    amount,
+    input.allocations,
+    createdAt
+  );
   saveDatabase();
   return {
     id,
@@ -4831,6 +5135,9 @@ export async function createCashbookEntry(
     description: input.description.trim(),
     amount,
     reference,
+    employeeName: (input.employeeName || '').trim() || undefined,
+    settlementType,
+    allocations,
     createdBy: input.createdBy.trim(),
     createdAt,
   };
@@ -4851,11 +5158,24 @@ export async function updateCashbookEntry(
     ...input,
     createdBy: existing.createdBy,
   });
+  const nextAllocationsInput =
+    input.allocations !== undefined
+      ? input.allocations
+      : (existing.allocations || []).map((a) => ({
+          voucherType: a.voucherType,
+          voucherId: a.voucherId,
+          voucherNumber: a.voucherNumber,
+          allocatedAmount: a.allocatedAmount,
+        }));
+  const settlementType = normalizeCashbookSettlementType(
+    input.settlementType ?? existing.settlementType,
+    nextAllocationsInput.length
+  );
   const database = await getDb();
   database.run(
     `UPDATE cashbook_entries
      SET entry_date = ?, direction = ?, category = ?, payment_type = ?, account_name = ?,
-         description = ?, amount = ?, reference = ?
+         description = ?, amount = ?, reference = ?, settlement_type = ?
      WHERE id = ?`,
     [
       input.entryDate,
@@ -4866,8 +5186,17 @@ export async function updateCashbookEntry(
       input.description.trim(),
       amount,
       (input.reference || '').trim(),
+      settlementType,
       entryId,
     ]
+  );
+  const allocations = validateAndReplaceCashbookAllocations(
+    database,
+    entryId,
+    input.direction,
+    amount,
+    nextAllocationsInput,
+    new Date().toISOString()
   );
   saveDatabase();
   return {
@@ -4877,6 +5206,35 @@ export async function updateCashbookEntry(
     description: input.description.trim(),
     amount,
     reference: (input.reference || '').trim(),
+    settlementType,
+    allocations,
+  };
+}
+
+export async function adjustCashbookEntryAllocations(
+  entryId: number,
+  allocationsInput: CashbookBillAllocationInput[]
+): Promise<CashbookEntry | null> {
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    throw new Error('Invalid cashbook entry ID.');
+  }
+  const data = await getCashbookData();
+  const existing = data.entries.find((entry) => entry.id === entryId);
+  if (!existing) return null;
+
+  const database = await getDb();
+  const allocations = validateAndReplaceCashbookAllocations(
+    database,
+    entryId,
+    existing.direction,
+    existing.amount,
+    allocationsInput,
+    new Date().toISOString()
+  );
+  saveDatabase();
+  return {
+    ...existing,
+    allocations,
   };
 }
 
@@ -4948,6 +5306,7 @@ export async function deleteCashbookEntry(entryId: number): Promise<boolean> {
     }
   }
 
+  database.run('DELETE FROM cashbook_bill_allocations WHERE cashbook_entry_id = ?', [entryId]);
   database.run('DELETE FROM bank_statement_entries WHERE matched_cashbook_entry_id = ?', [entryId]);
   database.run('DELETE FROM cashbook_entries WHERE id = ?', [entryId]);
   if (deletedReference && (direction === 'IN' || direction === 'OUT')) {
@@ -7739,6 +8098,15 @@ export async function listPurchases(): Promise<PurchaseEntry[]> {
     }
   }
 
+  const purchaseAllocRes = database.exec(
+    `SELECT voucher_id, COALESCE(SUM(allocated_amount), 0)
+     FROM cashbook_bill_allocations WHERE voucher_type = 'PURCHASE' GROUP BY voucher_id`
+  );
+  const purchaseSettledTotals = new Map<number, number>();
+  for (const row of purchaseAllocRes[0]?.values || []) {
+    purchaseSettledTotals.set(Number(row[0]), Number(row[1]));
+  }
+
   return res[0].values.map((row) => {
     const id = Number(row[0]);
     return {
@@ -7755,6 +8123,7 @@ export async function listPurchases(): Promise<PurchaseEntry[]> {
       paymentStatus: String(row[10]) as 'PAID' | 'PENDING' | 'PARTIAL',
       notes: String(row[11] || ''),
       paidAmount: Number(row[12] ?? (String(row[10]) === 'PAID' ? row[9] : 0)),
+      cashbookSettledAmount: purchaseSettledTotals.get(id) || 0,
       employeeName: row[13] ? String(row[13]) : undefined,
       items: itemsByPurchase.get(id) || [],
     };
@@ -7772,6 +8141,7 @@ export interface CreatePurchaseInput {
   notes?: string;
   employeeName?: string;
   updateCostPrices?: boolean;
+  sourceGoodsReceiptIds?: number[];
   items: Array<{
     productId: number;
     quantity: number;
@@ -7904,6 +8274,34 @@ export async function createPurchaseEntry(
   const purchIdRes = database.exec('SELECT last_insert_rowid()');
   const purchaseId = Number(purchIdRes[0].values[0][0]);
 
+  const sourceGrnIds = Array.from(
+    new Set(
+      (input.sourceGoodsReceiptIds || [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isFinite(id) && id > 0)
+    )
+  );
+  const alreadyReceivedBaseQty = new Map<number, number>();
+  for (const grnId of sourceGrnIds) {
+    const grnRes = database.exec('SELECT status FROM goods_receipts WHERE id = ?', [grnId]);
+    if (!grnRes[0]?.values[0]) {
+      throw new Error(`Goods receipt #${grnId} not found.`);
+    }
+    const grnStatus = String(grnRes[0].values[0][0]);
+    if (grnStatus !== 'received') {
+      throw new Error(`Goods receipt #${grnId} is not in received status.`);
+    }
+    const grnItemsRes = database.exec(
+      'SELECT product_id, received_qty, units_per_base FROM goods_receipt_items WHERE goods_receipt_id = ?',
+      [grnId]
+    );
+    for (const row of grnItemsRes[0]?.values || []) {
+      const pid = Number(row[0]);
+      const baseQty = Number(row[1] || 0) * (Number(row[2] || 1) || 1);
+      alreadyReceivedBaseQty.set(pid, (alreadyReceivedBaseQty.get(pid) || 0) + baseQty);
+    }
+  }
+
   const purchaseItems: PurchaseItem[] = [];
   for (const it of resolvedItems) {
     database.run(
@@ -7923,18 +8321,36 @@ export async function createPurchaseEntry(
       lineTotal: it.lineTotal,
     });
 
-    // Automatically increase inventory stock on hand!
+    // Avoid double-adding stock for quantities already received via linked Goods Receipts
+    const grnCovered = alreadyReceivedBaseQty.get(it.productId) || 0;
+    const stockDelta = Math.max(0, Number((it.quantity - grnCovered).toFixed(6)));
+    if (grnCovered > 0) {
+      alreadyReceivedBaseQty.set(it.productId, Math.max(0, Number((grnCovered - it.quantity).toFixed(6))));
+    }
+
     if (input.updateCostPrices) {
       database.run(
         'UPDATE products SET stock = stock + ?, cost_price = ?, updated_at = ? WHERE id = ?',
-        [it.quantity, it.unitCost, now, it.productId]
+        [stockDelta, it.unitCost, now, it.productId]
       );
-    } else {
+    } else if (stockDelta > 0) {
       database.run(
         'UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?',
-        [it.quantity, now, it.productId]
+        [stockDelta, now, it.productId]
       );
     }
+  }
+
+  for (const grnId of sourceGrnIds) {
+    database.run(
+      `UPDATE goods_receipts
+       SET status = 'invoiced',
+           linked_purchase_id = ?,
+           linked_invoice_number = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [purchaseId, resolvedInvoiceNumber, now, grnId]
+    );
   }
 
   saveDatabase();
@@ -11288,4 +11704,1343 @@ export async function markSalesQuotationsInvoiced(
     );
   }
   saveDatabase();
+}
+
+// ============================================================
+// Goods Receipts (GRN)
+// ============================================================
+
+function mapGoodsReceiptItems(database: Database, goodsReceiptId: number): GoodsReceiptItem[] {
+  const res = database.exec(
+    `SELECT id, goods_receipt_id, product_id, sku, barcode, product_name, name_ar,
+            unit_id, unit_name, units_per_base, ordered_qty, received_qty, damaged_qty,
+            unit_cost, batch_number, expiry_date, remarks
+     FROM goods_receipt_items
+     WHERE goods_receipt_id = ?
+     ORDER BY id ASC`,
+    [goodsReceiptId]
+  );
+  return (res[0]?.values || []).map((row) => ({
+    id: Number(row[0]),
+    goodsReceiptId: Number(row[1]),
+    productId: Number(row[2]),
+    sku: String(row[3] || ''),
+    barcode: String(row[4] || ''),
+    productName: String(row[5] || ''),
+    nameAr: row[6] ? String(row[6]) : undefined,
+    unitId: row[7] ? String(row[7]) : undefined,
+    unitName: String(row[8] || 'Pcs'),
+    unitsPerBase: Number(row[9] || 1) || 1,
+    orderedQty: Number(row[10] || 0),
+    receivedQty: Number(row[11] || 0),
+    damagedQty: Number(row[12] || 0),
+    unitCost: Number(row[13] || 0),
+    batchNumber: row[14] ? String(row[14]) : undefined,
+    expiryDate: row[15] ? String(row[15]) : undefined,
+    remarks: row[16] ? String(row[16]) : undefined,
+  }));
+}
+
+function mapGoodsReceiptRow(database: Database, row: unknown[]): GoodsReceipt {
+  const id = Number(row[0]);
+  return {
+    id,
+    grnNumber: String(row[1] || ''),
+    receiptDate: String(row[2] || ''),
+    vendorId: row[3] !== null && row[3] !== undefined ? Number(row[3]) : null,
+    vendorName: String(row[4] || ''),
+    deliveryNoteNumber: String(row[5] || ''),
+    referenceNumber: String(row[6] || ''),
+    receivedBy: String(row[7] || ''),
+    status: String(row[8] || 'received') as GoodsReceiptStatus,
+    notes: String(row[9] || ''),
+    linkedPurchaseId: row[10] !== null && row[10] !== undefined ? Number(row[10]) : null,
+    linkedInvoiceNumber: row[11] ? String(row[11]) : undefined,
+    createdAt: String(row[12] || ''),
+    updatedAt: String(row[13] || ''),
+    items: mapGoodsReceiptItems(database, id),
+  };
+}
+
+export async function listGoodsReceipts(): Promise<GoodsReceipt[]> {
+  const database = await getDb();
+  const res = database.exec(
+    `SELECT id, grn_number, receipt_date, vendor_id, vendor_name, delivery_note_number,
+            reference_number, received_by, status, notes, linked_purchase_id,
+            linked_invoice_number, created_at, updated_at
+     FROM goods_receipts
+     ORDER BY id DESC`
+  );
+  return (res[0]?.values || []).map((row) => mapGoodsReceiptRow(database, row));
+}
+
+export async function getGoodsReceiptById(id: number): Promise<GoodsReceipt | null> {
+  const database = await getDb();
+  const res = database.exec(
+    `SELECT id, grn_number, receipt_date, vendor_id, vendor_name, delivery_note_number,
+            reference_number, received_by, status, notes, linked_purchase_id,
+            linked_invoice_number, created_at, updated_at
+     FROM goods_receipts
+     WHERE id = ?`,
+    [id]
+  );
+  if (!res[0]?.values[0]) return null;
+  return mapGoodsReceiptRow(database, res[0].values[0]);
+}
+
+function resolveGoodsReceiptItems(
+  database: Database,
+  items: CreateGoodsReceiptInput['items']
+) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('Goods receipt must contain at least one item.');
+  }
+  return items.map((item) => {
+    const productId = Number(item.productId);
+    const prodRes = database.exec(
+      'SELECT id, sku, barcode, name, name_ar, unit, cost_price, multi_units FROM products WHERE id = ?',
+      [productId]
+    );
+    if (!prodRes[0]?.values[0]) {
+      throw new Error(`Product #${productId} not found.`);
+    }
+    const row = prodRes[0].values[0];
+    const sku = String(item.sku || row[1] || '');
+    const baseBarcode = String(row[2] || '');
+    const productName = String(item.productName || row[3] || '');
+    const nameAr = item.nameAr ?? (row[4] ? String(row[4]) : undefined);
+    const baseUnit = String(row[5] || 'Pcs');
+    const baseCost = Number(row[6] || 0);
+
+    let unitId = typeof item.unitId === 'string' && item.unitId.trim() ? item.unitId.trim() : undefined;
+    let unitName = String(item.unitName || baseUnit);
+    let unitsPerBase = Number(item.unitsPerBase || 1);
+    let barcode = String(item.barcode || baseBarcode);
+
+    if (unitId && row[7]) {
+      try {
+        const parsedUnits = JSON.parse(String(row[7])) as ProductMultiUnit[];
+        const matched = Array.isArray(parsedUnits)
+          ? parsedUnits.find((u) => u.id === unitId)
+          : undefined;
+        if (matched) {
+          unitName = matched.name || unitName;
+          unitsPerBase = Number(matched.unitsPerBase || 1) || 1;
+          if (!item.barcode && matched.barcode) barcode = matched.barcode;
+        } else {
+          unitId = undefined;
+          unitsPerBase = 1;
+        }
+      } catch {
+        unitId = undefined;
+        unitsPerBase = 1;
+      }
+    }
+    if (!Number.isFinite(unitsPerBase) || unitsPerBase <= 0) unitsPerBase = 1;
+
+    const orderedQty = Math.max(0, Number(item.orderedQty || 0));
+    const receivedQty = Number(item.receivedQty);
+    const damagedQty = Math.max(0, Number(item.damagedQty || 0));
+    if (!Number.isFinite(receivedQty) || receivedQty < 0 || (receivedQty === 0 && damagedQty === 0)) {
+      throw new Error('Each goods receipt item must have a valid received or damaged quantity.');
+    }
+    const unitCost =
+      item.unitCost !== undefined && Number.isFinite(Number(item.unitCost)) && Number(item.unitCost) >= 0
+        ? Number(item.unitCost)
+        : Number((baseCost * unitsPerBase).toFixed(4));
+
+    return {
+      productId,
+      sku,
+      barcode,
+      productName,
+      nameAr: nameAr || null,
+      unitId: unitId || null,
+      unitName,
+      unitsPerBase,
+      orderedQty,
+      receivedQty,
+      damagedQty,
+      unitCost,
+      batchNumber: String(item.batchNumber || '').trim(),
+      expiryDate: String(item.expiryDate || '').trim(),
+      remarks: String(item.remarks || '').trim(),
+    };
+  });
+}
+
+export async function createGoodsReceipt(input: CreateGoodsReceiptInput): Promise<GoodsReceipt> {
+  const database = await getDb();
+  const resolvedItems = resolveGoodsReceiptItems(database, input.items);
+  const now = new Date().toISOString();
+  const receiptDate = (input.receiptDate || now.slice(0, 10)).trim();
+  const status: GoodsReceiptStatus = input.status === 'draft' ? 'draft' : 'received';
+
+  let vendorId: number | null =
+    input.vendorId !== undefined && input.vendorId !== null && Number(input.vendorId) > 0
+      ? Number(input.vendorId)
+      : null;
+  let vendorName = String(input.vendorName || '').trim();
+  if (vendorId !== null) {
+    const vRes = database.exec('SELECT name FROM vendors WHERE id = ?', [vendorId]);
+    if (vRes[0]?.values[0]) {
+      vendorName = String(vRes[0].values[0][0]);
+    } else {
+      vendorId = null;
+    }
+  }
+
+  const grnNumber = allocateNextVoucherNumber(
+    database,
+    'goodsReceipt',
+    (candidate) =>
+      Boolean(
+        database.exec('SELECT 1 FROM goods_receipts WHERE grn_number = ? LIMIT 1', [candidate])[0]
+          ?.values[0]
+      ),
+    new Date(now).getFullYear()
+  );
+
+  database.run(
+    `INSERT INTO goods_receipts (
+      grn_number, receipt_date, vendor_id, vendor_name, delivery_note_number,
+      reference_number, received_by, status, notes, linked_purchase_id,
+      linked_invoice_number, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+    [
+      grnNumber,
+      receiptDate,
+      vendorId,
+      vendorName,
+      String(input.deliveryNoteNumber || '').trim(),
+      String(input.referenceNumber || '').trim(),
+      String(input.receivedBy || '').trim(),
+      status,
+      String(input.notes || '').trim(),
+      now,
+      now,
+    ]
+  );
+
+  const idRes = database.exec('SELECT last_insert_rowid()');
+  const goodsReceiptId = Number(idRes[0].values[0][0]);
+
+  for (const item of resolvedItems) {
+    database.run(
+      `INSERT INTO goods_receipt_items (
+        goods_receipt_id, product_id, sku, barcode, product_name, name_ar,
+        unit_id, unit_name, units_per_base, ordered_qty, received_qty, damaged_qty,
+        unit_cost, batch_number, expiry_date, remarks
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        goodsReceiptId,
+        item.productId,
+        item.sku,
+        item.barcode,
+        item.productName,
+        item.nameAr,
+        item.unitId,
+        item.unitName,
+        item.unitsPerBase,
+        item.orderedQty,
+        item.receivedQty,
+        item.damagedQty,
+        item.unitCost,
+        item.batchNumber,
+        item.expiryDate,
+        item.remarks,
+      ]
+    );
+    if (status === 'received' && item.receivedQty > 0) {
+      const baseStockDelta = Number((item.receivedQty * item.unitsPerBase).toFixed(6));
+      database.run('UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?', [
+        baseStockDelta,
+        now,
+        item.productId,
+      ]);
+    }
+  }
+
+  saveDatabase();
+  const created = await getGoodsReceiptById(goodsReceiptId);
+  if (!created) throw new Error('Failed to create goods receipt.');
+  return created;
+}
+
+export async function updateGoodsReceipt(
+  id: number,
+  input: CreateGoodsReceiptInput
+): Promise<GoodsReceipt> {
+  const existing = await getGoodsReceiptById(id);
+  if (!existing) throw new Error('Goods receipt not found.');
+  if (existing.status === 'invoiced') {
+    throw new Error('Invoiced goods receipts cannot be edited.');
+  }
+  if (existing.status === 'cancelled') {
+    throw new Error('Cancelled goods receipts cannot be edited.');
+  }
+
+  const database = await getDb();
+  const resolvedItems = resolveGoodsReceiptItems(database, input.items);
+  const now = new Date().toISOString();
+  const receiptDate = (input.receiptDate || existing.receiptDate || now.slice(0, 10)).trim();
+  const nextStatus: GoodsReceiptStatus = input.status === 'draft' ? 'draft' : 'received';
+
+  let vendorId: number | null =
+    input.vendorId !== undefined && input.vendorId !== null && Number(input.vendorId) > 0
+      ? Number(input.vendorId)
+      : null;
+  let vendorName = String(input.vendorName || '').trim();
+  if (vendorId !== null) {
+    const vRes = database.exec('SELECT name FROM vendors WHERE id = ?', [vendorId]);
+    if (vRes[0]?.values[0]) {
+      vendorName = String(vRes[0].values[0][0]);
+    } else {
+      vendorId = null;
+    }
+  }
+
+  // Reverse previously received stock before re-applying new quantities
+  if (existing.status === 'received') {
+    for (const prevItem of existing.items) {
+      if (prevItem.receivedQty > 0) {
+        const prevBaseQty = Number((prevItem.receivedQty * (prevItem.unitsPerBase || 1)).toFixed(6));
+        database.run('UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ?', [
+          prevBaseQty,
+          now,
+          prevItem.productId,
+        ]);
+      }
+    }
+  }
+
+  database.run(
+    `UPDATE goods_receipts
+     SET receipt_date = ?, vendor_id = ?, vendor_name = ?, delivery_note_number = ?,
+         reference_number = ?, received_by = ?, status = ?, notes = ?, updated_at = ?
+     WHERE id = ?`,
+    [
+      receiptDate,
+      vendorId,
+      vendorName,
+      String(input.deliveryNoteNumber || '').trim(),
+      String(input.referenceNumber || '').trim(),
+      String(input.receivedBy || '').trim(),
+      nextStatus,
+      String(input.notes || '').trim(),
+      now,
+      id,
+    ]
+  );
+
+  database.run('DELETE FROM goods_receipt_items WHERE goods_receipt_id = ?', [id]);
+  for (const item of resolvedItems) {
+    database.run(
+      `INSERT INTO goods_receipt_items (
+        goods_receipt_id, product_id, sku, barcode, product_name, name_ar,
+        unit_id, unit_name, units_per_base, ordered_qty, received_qty, damaged_qty,
+        unit_cost, batch_number, expiry_date, remarks
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        item.productId,
+        item.sku,
+        item.barcode,
+        item.productName,
+        item.nameAr,
+        item.unitId,
+        item.unitName,
+        item.unitsPerBase,
+        item.orderedQty,
+        item.receivedQty,
+        item.damagedQty,
+        item.unitCost,
+        item.batchNumber,
+        item.expiryDate,
+        item.remarks,
+      ]
+    );
+    if (nextStatus === 'received' && item.receivedQty > 0) {
+      const baseStockDelta = Number((item.receivedQty * item.unitsPerBase).toFixed(6));
+      database.run('UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?', [
+        baseStockDelta,
+        now,
+        item.productId,
+      ]);
+    }
+  }
+
+  saveDatabase();
+  const updated = await getGoodsReceiptById(id);
+  if (!updated) throw new Error('Failed to reload updated goods receipt.');
+  return updated;
+}
+
+export async function cancelGoodsReceipt(id: number): Promise<GoodsReceipt> {
+  const existing = await getGoodsReceiptById(id);
+  if (!existing) throw new Error('Goods receipt not found.');
+  if (existing.status === 'invoiced') {
+    throw new Error('Invoiced goods receipts cannot be cancelled.');
+  }
+  if (existing.status === 'cancelled') return existing;
+
+  const database = await getDb();
+  const now = new Date().toISOString();
+  if (existing.status === 'received') {
+    for (const item of existing.items) {
+      if (item.receivedQty > 0) {
+        const baseQty = Number((item.receivedQty * (item.unitsPerBase || 1)).toFixed(6));
+        database.run('UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ?', [
+          baseQty,
+          now,
+          item.productId,
+        ]);
+      }
+    }
+  }
+  database.run(
+    `UPDATE goods_receipts SET status = 'cancelled', updated_at = ? WHERE id = ?`,
+    [now, id]
+  );
+  saveDatabase();
+  const cancelled = await getGoodsReceiptById(id);
+  if (!cancelled) throw new Error('Failed to reload cancelled goods receipt.');
+  return cancelled;
+}
+
+export async function deleteGoodsReceipt(id: number): Promise<boolean> {
+  const existing = await getGoodsReceiptById(id);
+  if (!existing) return false;
+  if (existing.status === 'received' || existing.status === 'invoiced') {
+    throw new Error('Only draft or cancelled goods receipts can be deleted. Cancel a received GRN first.');
+  }
+  const database = await getDb();
+  database.run('DELETE FROM goods_receipt_items WHERE goods_receipt_id = ?', [id]);
+  database.run('DELETE FROM goods_receipts WHERE id = ?', [id]);
+  saveDatabase();
+  return true;
+}
+
+// ============================================================
+// REPACKING VOUCHERS (BULK TO RETAIL PACK CONVERSION)
+// ============================================================
+
+function mapRepackingOutputItems(
+  database: Database,
+  repackingId: number
+): RepackingOutputItem[] {
+  const res = database.exec(
+    `SELECT id, repacking_id, product_id, sku, barcode, product_name, name_ar,
+            pack_weight, pack_count, total_weight, allocated_unit_cost, retail_price,
+            unit_id, unit_name, units_per_base
+     FROM repacking_output_items
+     WHERE repacking_id = ?
+     ORDER BY id ASC`,
+    [repackingId]
+  );
+  return (res[0]?.values || []).map((row) => ({
+    id: Number(row[0]),
+    repackingId: Number(row[1]),
+    productId: Number(row[2]),
+    sku: String(row[3] || ''),
+    barcode: String(row[4] || ''),
+    productName: String(row[5] || ''),
+    nameAr: row[6] ? String(row[6]) : undefined,
+    packWeight: Number(row[7] || 0),
+    packCount: Number(row[8] || 0),
+    totalWeight: Number(row[9] || 0),
+    allocatedUnitCost: Number(row[10] || 0),
+    retailPrice: Number(row[11] || 0),
+    unitId: row[12] ? String(row[12]) : undefined,
+    unitName: row[13] ? String(row[13]) : undefined,
+    unitsPerBase: row[14] !== null && row[14] !== undefined ? Number(row[14]) : undefined,
+  }));
+}
+
+function mapRepackingRow(database: Database, row: unknown[]): RepackingVoucher {
+  const id = Number(row[0]);
+  return {
+    id,
+    voucherNumber: String(row[1] || ''),
+    repackDate: String(row[2] || ''),
+    sourceProductId: Number(row[3]),
+    sourceSku: String(row[4] || ''),
+    sourceProductName: String(row[5] || ''),
+    sourceUnit: String(row[6] || 'Kg'),
+    sourceQty: Number(row[7] || 0),
+    sourceUnitCost: Number(row[8] || 0),
+    wastageQty: Number(row[9] || 0),
+    packingCost: Number(row[10] || 0),
+    packingDate: String(row[11] || ''),
+    expiryDate: String(row[12] || ''),
+    batchNumber: String(row[13] || ''),
+    status: (String(row[14] || 'completed') === 'cancelled' ? 'cancelled' : 'completed') as RepackingStatus,
+    notes: String(row[15] || ''),
+    createdBy: String(row[16] || ''),
+    createdAt: String(row[17] || ''),
+    measurePerUnit: Number(row[18] || 1) || 1,
+    measureUnit: String(row[19] || row[6] || 'Kg'),
+    items: mapRepackingOutputItems(database, id),
+  };
+}
+
+export async function listRepackings(): Promise<RepackingVoucher[]> {
+  const database = await getDb();
+  const res = database.exec(
+    `SELECT id, voucher_number, repack_date, source_product_id, source_sku, source_product_name,
+            source_unit, source_qty, source_unit_cost, wastage_qty, packing_cost,
+            packing_date, expiry_date, batch_number, status, notes, created_by, created_at,
+            measure_per_unit, measure_unit
+     FROM repacking_vouchers
+     ORDER BY id DESC`
+  );
+  return (res[0]?.values || []).map((row) => mapRepackingRow(database, row));
+}
+
+export async function getRepackingById(id: number): Promise<RepackingVoucher | null> {
+  const database = await getDb();
+  const res = database.exec(
+    `SELECT id, voucher_number, repack_date, source_product_id, source_sku, source_product_name,
+            source_unit, source_qty, source_unit_cost, wastage_qty, packing_cost,
+            packing_date, expiry_date, batch_number, status, notes, created_by, created_at,
+            measure_per_unit, measure_unit
+     FROM repacking_vouchers
+     WHERE id = ?`,
+    [id]
+  );
+  if (!res[0]?.values[0]) return null;
+  return mapRepackingRow(database, res[0].values[0]);
+}
+
+export async function createRepacking(input: CreateRepackingInput): Promise<RepackingVoucher> {
+  const database = await getDb();
+  const sourceProductId = Number(input.sourceProductId);
+  const sourceQty = Number(input.sourceQty);
+  const measurePerUnit = Math.max(0.0001, Number(input.measurePerUnit || 1));
+  const wastageQty = Math.max(0, Number(input.wastageQty || 0));
+  const packingCost = Math.max(0, Number(input.packingCost || 0));
+
+  if (!Number.isInteger(sourceProductId) || sourceProductId <= 0) {
+    throw new Error('A valid source product is required.');
+  }
+  if (!Number.isFinite(sourceQty) || sourceQty <= 0) {
+    throw new Error('Quantity to repack must be greater than zero.');
+  }
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new Error('Add at least one output pack.');
+  }
+
+  const srcRes = database.exec(
+    'SELECT id, sku, barcode, name, name_ar, unit, cost_price, retail_price, stock, multi_units FROM products WHERE id = ?',
+    [sourceProductId]
+  );
+  const srcRow = srcRes[0]?.values[0];
+  if (!srcRow) {
+    throw new Error(`Source product #${sourceProductId} not found.`);
+  }
+  const sourceSku = String(srcRow[1] || '');
+  const sourceProductName = String(srcRow[3] || '');
+  const sourceNameAr = srcRow[4] ? String(srcRow[4]) : null;
+  const sourceUnit = String(srcRow[5] || 'Pcs');
+  const sourceUnitCost = Number(srcRow[6] || 0);
+  const sourceRetailPrice = Number(srcRow[7] || 0);
+  const measureUnit = (input.measureUnit || sourceUnit || 'Kg').trim();
+
+  let existingMultiUnits: ProductMultiUnit[] = [];
+  try {
+    const parsed = JSON.parse(String(srcRow[9] || '[]'));
+    if (Array.isArray(parsed)) existingMultiUnits = parsed;
+  } catch {
+    existingMultiUnits = [];
+  }
+
+  const totalSourceMeasure = Number((sourceQty * measurePerUnit).toFixed(4));
+  const now = new Date().toISOString();
+  const normalize = (v: string) => v.trim().toLocaleLowerCase();
+
+  let multiUnitsDirty = false;
+  const resolvedOutputs: Array<{
+    productId: number;
+    sku: string;
+    barcode: string;
+    productName: string;
+    nameAr: string | null;
+    unitId: string;
+    unitName: string;
+    unitsPerBase: number;
+    packWeight: number;
+    packCount: number;
+    totalWeight: number;
+    retailPrice: number;
+  }> = [];
+
+  for (let idx = 0; idx < input.items.length; idx += 1) {
+    const item = input.items[idx];
+    const packWeight = Number(item.packWeight);
+    const packCount = Math.floor(Number(item.packCount));
+    if (!Number.isFinite(packWeight) || packWeight <= 0) {
+      throw new Error('Pack size must be greater than zero.');
+    }
+    if (!Number.isFinite(packCount) || packCount <= 0) {
+      throw new Error('Number of packs must be at least 1.');
+    }
+
+    const packLabel = (item.unitName || `${packWeight} ${measureUnit}`).trim();
+    const unitsPerBase = Number((packWeight / measurePerUnit).toFixed(6));
+    const requestedPrice =
+      item.retailPrice !== undefined && Number.isFinite(Number(item.retailPrice)) && Number(item.retailPrice) >= 0
+        ? Number(item.retailPrice)
+        : Number(((sourceRetailPrice > 0 ? sourceRetailPrice : sourceUnitCost * 1.25) * unitsPerBase).toFixed(2));
+
+    // Check existing multi-unit by id, name, or matching unitsPerBase
+    let matchedUnit = existingMultiUnits.find(
+      (u) =>
+        (item.unitId && u.id === item.unitId) ||
+        normalize(u.name) === normalize(packLabel) ||
+        Math.abs((Number(u.unitsPerBase) || 0) - unitsPerBase) < 0.00001
+    );
+
+    if (matchedUnit) {
+      if (item.retailPrice !== undefined && Number.isFinite(Number(item.retailPrice)) && Number(item.retailPrice) >= 0) {
+        if (matchedUnit.price !== requestedPrice) {
+          matchedUnit.price = requestedPrice;
+          multiUnitsDirty = true;
+        }
+      }
+      if (!matchedUnit.barcode) {
+        matchedUnit.barcode =
+          (item.barcode || '').trim() ||
+          `29${String(Date.now()).slice(-8)}${String(idx + 1).padStart(2, '0')}`;
+        multiUnitsDirty = true;
+      }
+    } else {
+      const autoBarcode =
+        (item.barcode || '').trim() ||
+        `29${String(Date.now()).slice(-7)}${String(Math.floor(100 + Math.random() * 899))}`.slice(0, 12);
+      matchedUnit = {
+        id: `mu-rpk-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+        name: packLabel,
+        barcode: autoBarcode,
+        unitsPerBase,
+        price: requestedPrice,
+      };
+      existingMultiUnits.push(matchedUnit);
+      multiUnitsDirty = true;
+    }
+
+    resolvedOutputs.push({
+      productId: sourceProductId,
+      sku: sourceSku,
+      barcode: matchedUnit.barcode,
+      productName: sourceProductName,
+      nameAr: sourceNameAr,
+      unitId: matchedUnit.id,
+      unitName: matchedUnit.name,
+      unitsPerBase: matchedUnit.unitsPerBase,
+      packWeight,
+      packCount,
+      totalWeight: Number((packWeight * packCount).toFixed(4)),
+      retailPrice: matchedUnit.price ?? requestedPrice,
+    });
+  }
+
+  const totalOutputWeight = resolvedOutputs.reduce((sum, o) => sum + o.totalWeight, 0);
+  if (totalOutputWeight <= 0) {
+    throw new Error('Total packed measure must be greater than zero.');
+  }
+  if (totalOutputWeight + wastageQty > totalSourceMeasure + 0.001) {
+    throw new Error(
+      `Total packed (${totalOutputWeight.toFixed(2)} ${measureUnit}) + wastage (${wastageQty.toFixed(2)} ${measureUnit}) exceeds available (${totalSourceMeasure.toFixed(2)} ${measureUnit}).`
+    );
+  }
+
+  const totalProductionCost = sourceQty * sourceUnitCost + packingCost;
+  const costPerUnitMeasure = totalProductionCost / totalOutputWeight;
+
+  const repackDate = (input.repackDate || now.slice(0, 10)).trim();
+  const packingDate = (input.packingDate || repackDate).trim();
+  const expiryDate = (input.expiryDate || '').trim();
+  const batchNumber = (input.batchNumber || '').trim();
+  const notes = (input.notes || '').trim();
+  const createdBy = (input.createdBy || '').trim();
+
+  const voucherNumber = allocateNextVoucherNumber(
+    database,
+    'repacking',
+    (candidate) =>
+      Boolean(
+        database.exec('SELECT 1 FROM repacking_vouchers WHERE voucher_number = ? LIMIT 1', [candidate])[0]
+          ?.values.length
+      ),
+    new Date(repackDate).getFullYear() || new Date().getFullYear()
+  );
+
+  database.run(
+    `INSERT INTO repacking_vouchers
+       (voucher_number, repack_date, source_product_id, source_sku, source_product_name,
+        source_unit, source_qty, measure_per_unit, measure_unit, source_unit_cost, wastage_qty, packing_cost,
+        packing_date, expiry_date, batch_number, status, notes, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)`,
+    [
+      voucherNumber,
+      repackDate,
+      sourceProductId,
+      sourceSku,
+      sourceProductName,
+      sourceUnit,
+      sourceQty,
+      measurePerUnit,
+      measureUnit,
+      sourceUnitCost,
+      wastageQty,
+      packingCost,
+      packingDate,
+      expiryDate,
+      batchNumber,
+      notes,
+      createdBy,
+      now,
+    ]
+  );
+  const repackingId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+
+  // Save auto-created / updated multi_units on the source product
+  if (multiUnitsDirty) {
+    database.run(
+      'UPDATE products SET multi_units = ?, updated_at = ? WHERE id = ?',
+      [JSON.stringify(existingMultiUnits), now, sourceProductId]
+    );
+  }
+
+  // Only deduct wastage (converted to base units) from source product stock,
+  // because all packed multi-units remain under sourceProductId until sold at POS.
+  if (wastageQty > 0) {
+    const wastageBaseUnits = Number((wastageQty / measurePerUnit).toFixed(6));
+    database.run(
+      'UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ?',
+      [wastageBaseUnits, now, sourceProductId]
+    );
+  }
+
+  for (const out of resolvedOutputs) {
+    const allocatedUnitCost = Number((costPerUnitMeasure * out.packWeight).toFixed(4));
+    database.run(
+      `INSERT INTO repacking_output_items
+         (repacking_id, product_id, sku, barcode, product_name, name_ar,
+          unit_id, unit_name, units_per_base, pack_weight, pack_count, total_weight, allocated_unit_cost, retail_price)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        repackingId,
+        out.productId,
+        out.sku,
+        out.barcode,
+        out.productName,
+        out.nameAr,
+        out.unitId,
+        out.unitName,
+        out.unitsPerBase,
+        out.packWeight,
+        out.packCount,
+        out.totalWeight,
+        allocatedUnitCost,
+        out.retailPrice,
+      ]
+    );
+  }
+
+  saveDatabase();
+  const created = await getRepackingById(repackingId);
+  if (!created) throw new Error('Failed to load created repacking voucher.');
+  return created;
+}
+
+export async function cancelRepacking(id: number): Promise<RepackingVoucher> {
+  const existing = await getRepackingById(id);
+  if (!existing) throw new Error('Repacking voucher not found.');
+  if (existing.status === 'cancelled') return existing;
+
+  const database = await getDb();
+  const now = new Date().toISOString();
+
+  // Check if this was a same-product multi-unit repack or legacy cross-product repack
+  const isSameProductMultiUnit = existing.items.every(
+    (item) => item.productId === existing.sourceProductId
+  );
+
+  if (isSameProductMultiUnit) {
+    if (existing.wastageQty > 0) {
+      const wastageBaseUnits = Number(
+        (existing.wastageQty / (existing.measurePerUnit || 1)).toFixed(6)
+      );
+      database.run(
+        'UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?',
+        [wastageBaseUnits, now, existing.sourceProductId]
+      );
+    }
+  } else {
+    database.run(
+      'UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?',
+      [existing.sourceQty, now, existing.sourceProductId]
+    );
+    for (const item of existing.items) {
+      database.run(
+        'UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ?',
+        [item.packCount, now, item.productId]
+      );
+    }
+  }
+  database.run(
+    `UPDATE repacking_vouchers SET status = 'cancelled' WHERE id = ?`,
+    [id]
+  );
+  saveDatabase();
+  const cancelled = await getRepackingById(id);
+  if (!cancelled) throw new Error('Failed to reload cancelled repacking voucher.');
+  return cancelled;
+}
+
+// ─── Scrap & Metal Buying (Temporary Buying Invoice + Payment Voucher -> Official Purchase) ───
+
+function mapScrapBuyingItemRow(row: unknown[]): ScrapBuyingItem {
+  return {
+    id: Number(row[0]),
+    voucherId: Number(row[1]),
+    productId: Number(row[2]),
+    sku: String(row[3] || ''),
+    productName: String(row[4] || ''),
+    nameAr: row[5] ? String(row[5]) : undefined,
+    unit: String(row[6] || 'Kg'),
+    grossWeight: Number(row[7] || 0),
+    deductionWeight: Number(row[8] || 0),
+    deductionReason: String(row[9] || ''),
+    netWeight: Number(row[10] || 0),
+    rate: Number(row[11] || 0),
+    lineTotal: Number(row[12] || 0),
+  };
+}
+
+function mapScrapBuyingVoucherRow(row: unknown[], items: ScrapBuyingItem[]): ScrapBuyingVoucher {
+  const payTypeRaw = row[13] ? String(row[13]).toUpperCase() : '';
+  const paymentType: 'CASH' | 'BANK' | null =
+    payTypeRaw === 'BANK' ? 'BANK' : payTypeRaw === 'CASH' ? 'CASH' : null;
+  const statusRaw = String(row[16] || 'temporary');
+  const status: ScrapBuyingStatus =
+    statusRaw === 'invoiced' || statusRaw === 'cancelled' ? statusRaw : 'temporary';
+
+  return {
+    id: Number(row[0]),
+    voucherNumber: String(row[1] || ''),
+    buyingDate: String(row[2] || ''),
+    vendorId: row[3] != null ? Number(row[3]) : null,
+    vendorName: String(row[4] || ''),
+    sellerIdNumber: String(row[5] || ''),
+    sellerPhone: String(row[6] || ''),
+    vehiclePlate: String(row[7] || ''),
+    driverName: String(row[8] || ''),
+    subtotal: Number(row[11] || 0),
+    paidAmount: Number(row[12] || 0),
+    paymentType,
+    linkedPaymentEntryId: row[14] != null ? Number(row[14]) : null,
+    linkedPaymentReference: String(row[15] || ''),
+    status,
+    linkedPurchaseId: row[17] != null ? Number(row[17]) : null,
+    linkedInvoiceNumber: String(row[18] || ''),
+    notes: String(row[19] || ''),
+    createdBy: String(row[20] || ''),
+    createdAt: String(row[21] || ''),
+    items,
+  };
+}
+
+export async function listScrapBuyings(): Promise<ScrapBuyingVoucher[]> {
+  const database = await getDb();
+  const headerRes = database.exec(
+    `SELECT id, voucher_number, buying_date, vendor_id, vendor_name,
+            seller_id_number, seller_phone, vehicle_plate, driver_name,
+            total_gross_weight, total_deduction_weight, subtotal, paid_amount,
+            payment_type, linked_payment_entry_id, linked_payment_reference,
+            status, linked_purchase_id, linked_invoice_number, notes, created_by, created_at
+     FROM scrap_buying_vouchers
+     ORDER BY id DESC`
+  );
+  if (!headerRes[0]?.values.length) return [];
+
+  const itemsRes = database.exec(
+    `SELECT id, scrap_buying_id, product_id, sku, product_name, name_ar, unit,
+            gross_weight, deduction_weight, deduction_reason, net_weight, rate, line_total
+     FROM scrap_buying_items
+     ORDER BY id ASC`
+  );
+  const itemsByVoucher = new Map<number, ScrapBuyingItem[]>();
+  for (const row of itemsRes[0]?.values || []) {
+    const item = mapScrapBuyingItemRow(row);
+    const list = itemsByVoucher.get(item.voucherId) || [];
+    list.push(item);
+    itemsByVoucher.set(item.voucherId, list);
+  }
+
+  return headerRes[0].values.map((row) =>
+    mapScrapBuyingVoucherRow(row, itemsByVoucher.get(Number(row[0])) || [])
+  );
+}
+
+export async function getScrapBuyingById(id: number): Promise<ScrapBuyingVoucher | null> {
+  const database = await getDb();
+  const headerRes = database.exec(
+    `SELECT id, voucher_number, buying_date, vendor_id, vendor_name,
+            seller_id_number, seller_phone, vehicle_plate, driver_name,
+            total_gross_weight, total_deduction_weight, subtotal, paid_amount,
+            payment_type, linked_payment_entry_id, linked_payment_reference,
+            status, linked_purchase_id, linked_invoice_number, notes, created_by, created_at
+     FROM scrap_buying_vouchers
+     WHERE id = ?`,
+    [id]
+  );
+  if (!headerRes[0]?.values.length) return null;
+
+  const itemsRes = database.exec(
+    `SELECT id, scrap_buying_id, product_id, sku, product_name, name_ar, unit,
+            gross_weight, deduction_weight, deduction_reason, net_weight, rate, line_total
+     FROM scrap_buying_items
+     WHERE scrap_buying_id = ?
+     ORDER BY id ASC`,
+    [id]
+  );
+  const items = (itemsRes[0]?.values || []).map(mapScrapBuyingItemRow);
+  return mapScrapBuyingVoucherRow(headerRes[0].values[0], items);
+}
+
+export async function createScrapBuying(input: CreateScrapBuyingInput): Promise<ScrapBuyingVoucher> {
+  const database = await getDb();
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new Error('At least one scrap/metal item is required.');
+  }
+
+  const now = new Date().toISOString();
+  const buyingDate = (input.buyingDate || now.slice(0, 10)).trim();
+
+  let vendorId: number | null = input.vendorId != null && Number(input.vendorId) > 0 ? Number(input.vendorId) : null;
+  let vendorName = (input.vendorName || '').trim();
+  let sellerPhone = (input.sellerPhone || '').trim();
+
+  if (vendorId) {
+    const vRes = database.exec('SELECT name, phone FROM vendors WHERE id = ?', [vendorId]);
+    if (vRes[0]?.values[0]) {
+      vendorName = vendorName || String(vRes[0].values[0][0] || '');
+      sellerPhone = sellerPhone || String(vRes[0].values[0][1] || '');
+    } else {
+      vendorId = null;
+    }
+  }
+  if (!vendorName) {
+    vendorName = 'Walk-in Seller';
+  }
+
+  const resolvedItems: Array<{
+    productId: number;
+    sku: string;
+    productName: string;
+    nameAr: string | null;
+    unit: string;
+    grossWeight: number;
+    deductionWeight: number;
+    deductionReason: string;
+    netWeight: number;
+    rate: number;
+    lineTotal: number;
+    currentStock: number;
+    currentCost: number;
+  }> = [];
+
+  for (const rawItem of input.items) {
+    const productId = Number(rawItem.productId);
+    if (!Number.isFinite(productId) || productId <= 0) {
+      throw new Error('Every line must have a valid scrap/metal product.');
+    }
+    const pRes = database.exec(
+      'SELECT sku, name, name_ar, unit, stock, cost_price FROM products WHERE id = ?',
+      [productId]
+    );
+    if (!pRes[0]?.values[0]) {
+      throw new Error(`Product #${productId} not found.`);
+    }
+    const grossWeight = Number(Number(rawItem.grossWeight || 0).toFixed(4));
+    const deductionWeight = Number(Number(rawItem.deductionWeight || 0).toFixed(4));
+    if (!Number.isFinite(grossWeight) || grossWeight <= 0) {
+      throw new Error('Gross weight must be greater than zero.');
+    }
+    if (!Number.isFinite(deductionWeight) || deductionWeight < 0) {
+      throw new Error('Deduction weight cannot be negative.');
+    }
+    const netWeight = Number((grossWeight - deductionWeight).toFixed(4));
+    if (netWeight <= 0) {
+      throw new Error('Net weight (Gross - Deduction) must be greater than zero.');
+    }
+    const rate = Number(Number(rawItem.rate || 0).toFixed(4));
+    if (!Number.isFinite(rate) || rate < 0) {
+      throw new Error('Rate cannot be negative.');
+    }
+    const lineTotal = Number((netWeight * rate).toFixed(2));
+    resolvedItems.push({
+      productId,
+      sku: String(pRes[0].values[0][0] || ''),
+      productName: String(pRes[0].values[0][1] || ''),
+      nameAr: pRes[0].values[0][2] ? String(pRes[0].values[0][2]) : null,
+      unit: String(pRes[0].values[0][3] || 'Kg'),
+      grossWeight,
+      deductionWeight,
+      deductionReason: (rawItem.deductionReason || '').trim(),
+      netWeight,
+      rate,
+      lineTotal,
+      currentStock: Number(pRes[0].values[0][4] || 0),
+      currentCost: Number(pRes[0].values[0][5] || 0),
+    });
+  }
+
+  const totalGrossWeight = Number(
+    resolvedItems.reduce((sum, it) => sum + it.grossWeight, 0).toFixed(4)
+  );
+  const totalDeductionWeight = Number(
+    resolvedItems.reduce((sum, it) => sum + it.deductionWeight, 0).toFixed(4)
+  );
+  const totalNetWeight = Number(
+    resolvedItems.reduce((sum, it) => sum + it.netWeight, 0).toFixed(4)
+  );
+  const subtotal = Number(
+    resolvedItems.reduce((sum, it) => sum + it.lineTotal, 0).toFixed(2)
+  );
+
+  const paidAmount = Math.max(0, Number(Number(input.paidAmount || 0).toFixed(2)));
+  const paymentType: 'CASH' | 'BANK' = input.paymentType === 'BANK' ? 'BANK' : 'CASH';
+
+  const voucherNumber = allocateNextVoucherNumber(
+    database,
+    'scrapBuying',
+    (candidate) => {
+      const existing = database.exec(
+        'SELECT 1 FROM scrap_buying_vouchers WHERE voucher_number = ? LIMIT 1',
+        [candidate]
+      );
+      return Boolean(existing[0]?.values.length);
+    },
+    new Date(now).getFullYear()
+  );
+
+  database.run(
+    `INSERT INTO scrap_buying_vouchers (
+      voucher_number, buying_date, vendor_id, vendor_name,
+      seller_id_number, seller_phone, vehicle_plate, driver_name,
+      total_gross_weight, total_deduction_weight, total_net_weight,
+      subtotal, paid_amount, payment_type,
+      linked_payment_entry_id, linked_payment_reference,
+      status, linked_purchase_id, linked_invoice_number,
+      notes, created_by, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', 'temporary', NULL, '', ?, ?, ?)`,
+    [
+      voucherNumber,
+      buyingDate,
+      vendorId,
+      vendorName,
+      (input.sellerIdNumber || '').trim(),
+      sellerPhone,
+      (input.vehiclePlate || '').trim(),
+      (input.driverName || '').trim(),
+      totalGrossWeight,
+      totalDeductionWeight,
+      totalNetWeight,
+      subtotal,
+      paidAmount,
+      paymentType,
+      (input.notes || '').trim(),
+      (input.createdBy || 'System').trim(),
+      now,
+    ]
+  );
+
+  const idRes = database.exec('SELECT last_insert_rowid()');
+  const voucherId = Number(idRes[0].values[0][0]);
+
+  for (const it of resolvedItems) {
+    database.run(
+      `INSERT INTO scrap_buying_items (
+        scrap_buying_id, product_id, sku, product_name, name_ar, unit,
+        gross_weight, deduction_weight, deduction_reason, net_weight, rate, line_total
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        voucherId,
+        it.productId,
+        it.sku,
+        it.productName,
+        it.nameAr,
+        it.unit,
+        it.grossWeight,
+        it.deductionWeight,
+        it.deductionReason,
+        it.netWeight,
+        it.rate,
+        it.lineTotal,
+      ]
+    );
+
+    // Stage 1: increment stock immediately by Net Weight and update weighted average cost if rate > 0
+    const existingQty = Math.max(0, it.currentStock);
+    const newQty = existingQty + it.netWeight;
+    if (it.rate > 0 && newQty > 0) {
+      const avgCost = Number(
+        ((existingQty * it.currentCost + it.netWeight * it.rate) / newQty).toFixed(4)
+      );
+      database.run(
+        'UPDATE products SET stock = stock + ?, cost_price = ?, updated_at = ? WHERE id = ?',
+        [it.netWeight, avgCost, now, it.productId]
+      );
+    } else {
+      database.run(
+        'UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?',
+        [it.netWeight, now, it.productId]
+      );
+    }
+  }
+
+  saveDatabase();
+
+  // Optional instant Payment Voucher in Cashbook (settlementType = 'ADVANCE')
+  if (paidAmount > 0) {
+    const paymentEntry = await createCashbookEntry({
+      entryDate: buyingDate,
+      direction: 'OUT',
+      category: 'Temporary Buying Payment',
+      paymentType,
+      accountName: vendorName,
+      description: `Payment Voucher for Temporary Buying Invoice ${voucherNumber}`,
+      amount: paidAmount,
+      settlementType: 'ADVANCE',
+      createdBy: (input.createdBy || 'System').trim(),
+    });
+    database.run(
+      `UPDATE scrap_buying_vouchers
+       SET linked_payment_entry_id = ?, linked_payment_reference = ?
+       WHERE id = ?`,
+      [paymentEntry.id, paymentEntry.reference, voucherId]
+    );
+    saveDatabase();
+  }
+
+  const created = await getScrapBuyingById(voucherId);
+  if (!created) throw new Error('Failed to reload created scrap buying voucher.');
+  return created;
+}
+
+export async function finalizeScrapBuyings(
+  input: FinalizeScrapBuyingInput
+): Promise<{ purchase: PurchaseEntry; vouchers: ScrapBuyingVoucher[] }> {
+  const database = await getDb();
+  const voucherIds = Array.from(
+    new Set(
+      (input.voucherIds || [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isFinite(id) && id > 0)
+    )
+  );
+  if (voucherIds.length === 0) {
+    throw new Error('Select at least one temporary buying invoice to finalize.');
+  }
+  const supplierInvoiceNumber = (input.supplierInvoiceNumber || '').trim();
+  if (!supplierInvoiceNumber) {
+    throw new Error('Official Supplier Invoice Number is required.');
+  }
+
+  const vouchers: ScrapBuyingVoucher[] = [];
+  for (const vid of voucherIds) {
+    const v = await getScrapBuyingById(vid);
+    if (!v) throw new Error(`Temporary Buying Invoice #${vid} not found.`);
+    if (v.status !== 'temporary') {
+      throw new Error(`Voucher ${v.voucherNumber} is already ${v.status}.`);
+    }
+    vouchers.push(v);
+  }
+
+  // Ensure consistent supplier across selected vouchers if vendorIds are set
+  const distinctVendorIds = Array.from(
+    new Set(vouchers.map((v) => v.vendorId).filter((id): id is number => id != null && id > 0))
+  );
+  if (distinctVendorIds.length > 1) {
+    throw new Error('All selected temporary invoices must belong to the same supplier.');
+  }
+
+  const now = new Date().toISOString();
+  const invoiceDate = (input.invoiceDate || now.slice(0, 10)).trim();
+
+  let vendorId: number;
+  let vendorName = vouchers[0].vendorName || 'Supplier';
+
+  if (distinctVendorIds.length === 1) {
+    vendorId = distinctVendorIds[0];
+    const vRes = database.exec('SELECT name FROM vendors WHERE id = ?', [vendorId]);
+    if (vRes[0]?.values[0]) {
+      vendorName = String(vRes[0].values[0][0] || vendorName);
+    }
+  } else {
+    // Walk-in seller: reuse existing vendor by name or create a vendor record so FK is valid
+    const existingVendor = database.exec(
+      'SELECT id, name FROM vendors WHERE LOWER(name) = LOWER(?) LIMIT 1',
+      [vendorName]
+    );
+    if (existingVendor[0]?.values[0]) {
+      vendorId = Number(existingVendor[0].values[0][0]);
+      vendorName = String(existingVendor[0].values[0][1] || vendorName);
+    } else {
+      database.run(
+        `INSERT INTO vendors (
+          name, name_ar, contact_person, phone, email, address,
+          building_no, street_name, district, city, postal_code, country,
+          tax_number, cr_number, is_customer, created_at
+        ) VALUES (?, '', '', ?, '', '', '', '', '', '', '', 'Saudi Arabia', '', '', 0, ?)`,
+        [vendorName, vouchers[0].sellerPhone || '', now]
+      );
+      vendorId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+    }
+  }
+
+  // Ensure supplier invoice number is unique in purchases
+  let resolvedInvoiceNumber = supplierInvoiceNumber;
+  const dupCheck = database.exec(
+    'SELECT 1 FROM purchases WHERE invoice_number = ? LIMIT 1',
+    [resolvedInvoiceNumber]
+  );
+  if (dupCheck[0]?.values.length) {
+    throw new Error(`Purchase invoice number "${resolvedInvoiceNumber}" already exists.`);
+  }
+
+  // Aggregate items from all selected temporary buying invoices
+  const allItems = vouchers.flatMap((v) => v.items);
+  const subtotal = Number(allItems.reduce((sum, it) => sum + it.lineTotal, 0).toFixed(2));
+  const taxRate = Math.max(0, Number(input.taxRate || 0));
+  const taxAmount = Number(((subtotal * taxRate) / 100).toFixed(2));
+  const total = Number((subtotal + taxAmount).toFixed(2));
+
+  const voucherNumsText = vouchers.map((v) => v.voucherNumber).join(', ');
+  const combinedNotes = [
+    `Finalized from Temporary Buying Invoice(s): ${voucherNumsText}`,
+    (input.notes || '').trim(),
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  // Insert official PurchaseEntry with paid_amount = 0 so Cashbook allocations settle it with ZERO double-counting
+  database.run(
+    `INSERT INTO purchases (
+      invoice_number, vendor_id, vendor_name, created_at, received_date,
+      subtotal, tax_amount, shipping_cost, total, payment_status, notes, paid_amount, employee_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'PENDING', ?, 0, '')`,
+    [
+      resolvedInvoiceNumber,
+      vendorId,
+      vendorName,
+      now,
+      invoiceDate,
+      subtotal,
+      taxAmount,
+      total,
+      combinedNotes,
+    ]
+  );
+
+  const purchaseId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+
+  // Insert purchase_items WITHOUT incrementing products.stock (stock was already added in Stage 1)
+  for (const it of allItems) {
+    database.run(
+      `INSERT INTO purchase_items (purchase_id, product_id, sku, product_name, quantity, unit_cost, line_total)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [purchaseId, it.productId, it.sku, it.productName, it.netWeight, it.rate, it.lineTotal]
+    );
+  }
+
+  // Auto-allocate linked Payment Vouchers from temporary invoices to the new official PurchaseEntry
+  let remainingTotal = total;
+  for (const v of vouchers) {
+    if (v.linkedPaymentEntryId && v.paidAmount > 0 && remainingTotal > 0) {
+      const allocAmount = Number(Math.min(v.paidAmount, remainingTotal).toFixed(2));
+      if (allocAmount > 0) {
+        database.run(
+          `INSERT INTO cashbook_bill_allocations
+             (cashbook_entry_id, voucher_type, voucher_id, voucher_number, allocated_amount, created_at)
+           VALUES (?, 'PURCHASE', ?, ?, ?, ?)`,
+          [v.linkedPaymentEntryId, purchaseId, resolvedInvoiceNumber, allocAmount, now]
+        );
+        database.run(
+          `UPDATE cashbook_entries SET settlement_type = 'AGAINST_REF' WHERE id = ?`,
+          [v.linkedPaymentEntryId]
+        );
+        remainingTotal = Number(Math.max(0, remainingTotal - allocAmount).toFixed(2));
+      }
+    }
+
+    database.run(
+      `UPDATE scrap_buying_vouchers
+       SET status = 'invoiced',
+           vendor_id = ?,
+           vendor_name = ?,
+           linked_purchase_id = ?,
+           linked_invoice_number = ?
+       WHERE id = ?`,
+      [vendorId, vendorName, purchaseId, resolvedInvoiceNumber, v.id]
+    );
+  }
+
+  saveDatabase();
+
+  const purchases = await listPurchases();
+  const createdPurchase = purchases.find((p) => p.id === purchaseId);
+  if (!createdPurchase) {
+    throw new Error('Failed to reload finalized purchase invoice.');
+  }
+
+  const updatedVouchers: ScrapBuyingVoucher[] = [];
+  for (const vid of voucherIds) {
+    const uv = await getScrapBuyingById(vid);
+    if (uv) updatedVouchers.push(uv);
+  }
+
+  return { purchase: createdPurchase, vouchers: updatedVouchers };
+}
+
+export async function cancelScrapBuying(id: number): Promise<ScrapBuyingVoucher> {
+  const database = await getDb();
+  const existing = await getScrapBuyingById(id);
+  if (!existing) throw new Error('Temporary Buying Invoice not found.');
+  if (existing.status === 'invoiced') {
+    throw new Error('Cannot cancel a voucher that has already been finalized into an official Purchase Invoice.');
+  }
+  if (existing.status === 'cancelled') {
+    return existing;
+  }
+
+  const now = new Date().toISOString();
+
+  // Reverse stock added in Stage 1
+  for (const it of existing.items) {
+    database.run(
+      'UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ?',
+      [it.netWeight, now, it.productId]
+    );
+  }
+
+  // Delete linked Payment Voucher if one was created
+  if (existing.linkedPaymentEntryId) {
+    await deleteCashbookEntry(existing.linkedPaymentEntryId);
+  }
+
+  database.run(
+    `UPDATE scrap_buying_vouchers
+     SET status = 'cancelled', linked_payment_entry_id = NULL, linked_payment_reference = ''
+     WHERE id = ?`,
+    [id]
+  );
+  saveDatabase();
+
+  const cancelled = await getScrapBuyingById(id);
+  if (!cancelled) throw new Error('Failed to reload cancelled scrap buying voucher.');
+  return cancelled;
 }

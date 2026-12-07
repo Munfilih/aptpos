@@ -17,13 +17,28 @@ import {
 } from 'lucide-react';
 import type { Product, ProductMultiUnit, StoreSettings } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
+import { SAUDI_RIYAL_FONT_FACE_CSS } from '../utils/saudiRiyalFont';
 import { printTemplateJob } from '../printTemplates/render';
 import { shouldAutoFocusForDesktop } from '../utils/focusBehavior';
 import { matchesSearchTerms } from '../utils/searchTerms';
 
+export interface BarcodePrefillQueueItem {
+  productId: number;
+  unitId?: string;
+  unitName?: string;
+  unitsPerBase?: number;
+  barcodeValue?: string;
+  price?: number;
+  copies: number;
+  packingDate?: string;
+  expiryDate?: string;
+}
+
 interface BarcodePrintViewProps {
   products: Product[];
   settings: StoreSettings;
+  initialQueueItems?: BarcodePrefillQueueItem[] | null;
+  onInitialQueueConsumed?: () => void;
 }
 
 type BarcodeDesignId =
@@ -86,12 +101,15 @@ interface BarcodePrefs {
   printerName: string;
   silentPrint: boolean;
   printOrientation: 'auto' | 'portrait' | 'landscape';
+  offsetXMm: number;
+  offsetYMm: number;
   instantPrintOnScan: boolean;
   showStoreName: boolean;
   showPrice: boolean;
   showArabicName: boolean;
   showSku: boolean;
   showBorder: boolean;
+  showCrNumber: boolean;
   defaultPackingDate: string;
   defaultExpiryDate: string;
 }
@@ -140,12 +158,15 @@ const DEFAULT_PREFS: BarcodePrefs = {
   printerName: '',
   silentPrint: true,
   printOrientation: 'auto',
+  offsetXMm: 0,
+  offsetYMm: 0,
   instantPrintOnScan: false,
   showStoreName: true,
   showPrice: true,
   showArabicName: true,
   showSku: false,
   showBorder: false,
+  showCrNumber: true,
   defaultPackingDate: toIsoDate(new Date()),
   defaultExpiryDate: addDaysToIso(toIsoDate(new Date()), 30),
 };
@@ -182,10 +203,12 @@ function renderBarcodeSvgString(
   try {
     JsBarcode(svgNode, safeValue, {
       format,
-      width: 1.6,
+      width: 2,
       height: heightPx,
       displayValue: true,
-      fontSize: 11,
+      fontSize: 12,
+      font: 'Arial, sans-serif',
+      fontOptions: 'bold',
       margin: 2,
       background: 'transparent',
       lineColor: '#000000',
@@ -194,16 +217,19 @@ function renderBarcodeSvgString(
     // Fallback to CODE128 if value does not match strict EAN13/UPC digit rules
     JsBarcode(svgNode, safeValue, {
       format: 'CODE128',
-      width: 1.6,
+      width: 2,
       height: heightPx,
       displayValue: true,
-      fontSize: 11,
+      fontSize: 12,
+      font: 'Arial, sans-serif',
+      fontOptions: 'bold',
       margin: 2,
       background: 'transparent',
       lineColor: '#000000',
     });
   }
-  svgNode.setAttribute('style', 'max-width:100%;height:auto;display:block;margin:0 auto;');
+  svgNode.setAttribute('shape-rendering', 'crispEdges');
+  svgNode.setAttribute('style', 'max-width:100%;height:auto;display:block;margin:0 auto;shape-rendering:crispEdges;');
   return new XMLSerializer().serializeToString(svgNode);
 }
 
@@ -239,21 +265,28 @@ function buildSingleLabelHtml(
   const dateFont = heightMm <= 25 ? '7px' : heightMm <= 32 ? '8px' : '9px';
   const pkdText = formatLabelDate(item.packingDate || prefs.defaultPackingDate);
   const expText = formatLabelDate(item.expiryDate || prefs.defaultExpiryDate);
+  const crNumber = (settings.crNumber || '').trim();
+  const showCr = prefs.showCrNumber !== false && Boolean(crNumber);
+  const crText = showCr ? `CR: ${crNumber}` : '';
 
   if (prefs.design === 'food-expiry') {
+    const headerParts = [
+      prefs.showStoreName ? escapeHtml(storeName) : '',
+      showCr ? escapeHtml(crText) : '',
+    ].filter(Boolean);
     return `
       <div class="label-card" style="width:${widthMm}mm;height:${heightMm}mm;${borderStyle}padding:1mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;box-sizing:border-box;background:#fff;">
-        ${prefs.showStoreName ? `<div style="font-size:7px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#475569;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(storeName)}</div>` : ''}
+        ${headerParts.length > 0 ? `<div style="display:flex;justify-content:${headerParts.length > 1 ? 'space-between' : 'center'};align-items:center;gap:1.5mm;font-size:6.8px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:#475569;white-space:nowrap;overflow:hidden;"><span style="overflow:hidden;text-overflow:ellipsis;">${headerParts[0]}</span>${headerParts[1] ? `<span style="font-family:'SaudiRiyalSymbol',monospace;flex-shrink:0;">${headerParts[1]}</span>` : ''}</div>` : ''}
         <div style="text-align:center;">
           <div style="font-size:${nameFont};font-weight:800;color:#0f172a;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</div>
           ${prefs.showArabicName && item.nameAr ? `<div dir="rtl" style="font-size:8px;color:#334155;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.nameAr)}</div>` : ''}
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:1.5mm;background:#f1f5f9;border:0.2mm solid #cbd5e1;border-radius:1mm;padding:0.5mm 1.5mm;font-family:monospace;font-size:${dateFont};font-weight:700;color:#0f172a;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:1.5mm;background:#f1f5f9;border:0.2mm solid #cbd5e1;border-radius:1mm;padding:0.5mm 1.5mm;font-family:'SaudiRiyalSymbol',monospace;font-size:${dateFont};font-weight:700;color:#0f172a;">
           <span>PKD: ${escapeHtml(pkdText)}</span>
           <span>EXP: ${escapeHtml(expText)}</span>
         </div>
         <div style="width:100%;overflow:hidden;">${svgHtml}</div>
-        ${prefs.showPrice ? `<div style="text-align:center;font-size:${priceFont};font-weight:900;line-height:1.05;font-family:monospace;color:#0f172a;">${escapeHtml(priceText)}</div>` : ''}
+        ${prefs.showPrice ? `<div style="text-align:center;font-size:${priceFont};font-weight:900;line-height:1.05;font-family:'SaudiRiyalSymbol',monospace;color:#0f172a;">${escapeHtml(priceText)}</div>` : ''}
       </div>`;
   }
 
@@ -261,15 +294,15 @@ function buildSingleLabelHtml(
     return `
       <div class="label-card" style="width:${widthMm}mm;height:${heightMm}mm;border:0.35mm solid #0f172a;padding:1.2mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;box-sizing:border-box;background:#fff;border-radius:1mm;">
         <div style="border-bottom:0.2mm solid #cbd5e1;padding-bottom:0.5mm;">
-          ${prefs.showStoreName ? `<div style="font-size:6.5px;font-weight:700;text-transform:uppercase;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(storeName)}</div>` : ''}
+          ${(prefs.showStoreName || showCr) ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:1.5mm;font-size:6.5px;font-weight:700;text-transform:uppercase;color:#64748b;white-space:nowrap;overflow:hidden;">${prefs.showStoreName ? `<span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(storeName)}</span>` : '<span></span>'}${showCr ? `<span style="font-family:'SaudiRiyalSymbol',monospace;flex-shrink:0;">${escapeHtml(crText)}</span>` : ''}</div>` : ''}
           <div style="font-size:${nameFont};font-weight:800;color:#0f172a;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:1.5mm;margin:0.5mm 0;">
-          <div style="display:flex;flex-direction:column;gap:0.4mm;font-family:monospace;font-size:${dateFont};font-weight:700;color:#0f172a;border:0.2mm solid #94a3b8;border-radius:0.8mm;padding:0.5mm 1.2mm;background:#f8fafc;">
+          <div style="display:flex;flex-direction:column;gap:0.4mm;font-family:'SaudiRiyalSymbol',monospace;font-size:${dateFont};font-weight:700;color:#0f172a;border:0.2mm solid #94a3b8;border-radius:0.8mm;padding:0.5mm 1.2mm;background:#f8fafc;">
             <div>PKD: ${escapeHtml(pkdText)}</div>
             <div>EXP: ${escapeHtml(expText)}</div>
           </div>
-          ${prefs.showPrice ? `<div style="background:#0f172a;color:#fff;padding:0.8mm 2mm;border-radius:1mm;font-size:${priceFont};font-weight:900;line-height:1.05;font-family:monospace;white-space:nowrap;">${escapeHtml(priceText)}</div>` : ''}
+          ${prefs.showPrice ? `<div style="background:#0f172a;color:#fff;padding:0.8mm 2mm;border-radius:1mm;font-size:${priceFont};font-weight:900;line-height:1.05;font-family:'SaudiRiyalSymbol',monospace;white-space:nowrap;">${escapeHtml(priceText)}</div>` : ''}
         </div>
         <div style="width:100%;overflow:hidden;">${svgHtml}</div>
       </div>`;
@@ -278,17 +311,17 @@ function buildSingleLabelHtml(
   if (prefs.design === 'bilingual-dates') {
     return `
       <div class="label-card" style="width:${widthMm}mm;height:${heightMm}mm;${borderStyle}padding:1mm 1.6mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;box-sizing:border-box;background:#fff;">
-        ${prefs.showStoreName ? `<div style="display:flex;justify-content:space-between;font-size:6.5px;font-weight:700;color:#475569;border-bottom:0.2mm solid #e2e8f0;padding-bottom:0.4mm;"><span>${escapeHtml(storeName)}</span>${settings.storeNameAr ? `<span dir="rtl">${escapeHtml(settings.storeNameAr)}</span>` : ''}</div>` : ''}
+        ${(prefs.showStoreName || showCr) ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:1mm;font-size:6.5px;font-weight:700;color:#475569;border-bottom:0.2mm solid #e2e8f0;padding-bottom:0.4mm;white-space:nowrap;overflow:hidden;">${prefs.showStoreName ? `<span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(storeName)}</span>` : ''}${showCr ? `<span style="font-family:'SaudiRiyalSymbol',monospace;flex-shrink:0;">${escapeHtml(crText)}</span>` : ''}${prefs.showStoreName && settings.storeNameAr ? `<span dir="rtl" style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(settings.storeNameAr)}</span>` : ''}</div>` : ''}
         <div style="text-align:center;">
           <div style="font-size:${nameFont};font-weight:800;color:#0f172a;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</div>
           ${item.nameAr ? `<div dir="rtl" style="font-size:${nameFont};font-weight:700;color:#1e293b;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.nameAr)}</div>` : ''}
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:1mm;border-top:0.2mm dashed #94a3b8;border-bottom:0.2mm dashed #94a3b8;padding:0.4mm 0.5mm;font-size:${dateFont};font-weight:700;color:#0f172a;">
-          <span>PKD/الإنتاج: <span style="font-family:monospace;">${escapeHtml(pkdText)}</span></span>
-          <span>EXP/الانتهاء: <span style="font-family:monospace;">${escapeHtml(expText)}</span></span>
+          <span>PKD/الإنتاج: <span style="font-family:'SaudiRiyalSymbol',monospace;">${escapeHtml(pkdText)}</span></span>
+          <span>EXP/الانتهاء: <span style="font-family:'SaudiRiyalSymbol',monospace;">${escapeHtml(expText)}</span></span>
         </div>
         <div style="width:100%;overflow:hidden;">${svgHtml}</div>
-        ${prefs.showPrice ? `<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:${priceFont};font-weight:900;line-height:1.05;color:#0f172a;font-family:monospace;"><span>${escapeHtml(priceText)}</span><span style="font-size:6.5px;font-family:sans-serif;font-weight:600;color:#475569;">Incl. VAT</span></div>` : ''}
+        ${prefs.showPrice ? `<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:${priceFont};font-weight:900;line-height:1.05;color:#0f172a;font-family:'SaudiRiyalSymbol',monospace;"><span>${escapeHtml(priceText)}</span><span style="font-size:6.5px;font-family:sans-serif;font-weight:600;color:#475569;">Incl. VAT</span></div>` : ''}
       </div>`;
   }
 
@@ -297,7 +330,7 @@ function buildSingleLabelHtml(
       <div class="label-card" style="width:${widthMm}mm;height:${heightMm}mm;${borderStyle}display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;box-sizing:border-box;background:#fff;border-radius:1.5mm;">
         <div style="background:#0f172a;color:#fff;padding:1mm 2mm;display:flex;justify-content:space-between;align-items:center;gap:1mm;">
           <span style="font-size:7.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${prefs.showStoreName ? escapeHtml(storeName) : ''}</span>
-          ${prefs.showPrice ? `<span style="font-size:${priceFont};font-weight:900;line-height:1.05;font-family:monospace;white-space:nowrap;">${escapeHtml(priceText)}</span>` : ''}
+          ${prefs.showPrice ? `<span style="font-size:${priceFont};font-weight:900;line-height:1.05;font-family:'SaudiRiyalSymbol',monospace;white-space:nowrap;">${escapeHtml(priceText)}</span>` : ''}
         </div>
         <div style="padding:0.8mm 1.5mm 1mm;text-align:center;flex:1;display:flex;flex-direction:column;justify-content:space-between;">
           <div style="font-size:${nameFont};font-weight:700;line-height:1.15;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:#0f172a;">${escapeHtml(item.name)}</div>
@@ -316,7 +349,7 @@ function buildSingleLabelHtml(
           ${item.nameAr ? `<div dir="rtl" style="font-size:${nameFont};font-weight:700;color:#1e293b;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.nameAr)}</div>` : ''}
         </div>
         <div style="width:100%;overflow:hidden;">${svgHtml}</div>
-        ${prefs.showPrice ? `<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:${priceFont};font-weight:900;line-height:1.05;color:#0f172a;font-family:monospace;"><span>${escapeHtml(priceText)}</span><span style="font-size:7px;font-family:sans-serif;font-weight:600;color:#475569;">Incl. VAT</span></div>` : ''}
+        ${prefs.showPrice ? `<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:${priceFont};font-weight:900;line-height:1.05;color:#0f172a;font-family:'SaudiRiyalSymbol',monospace;"><span>${escapeHtml(priceText)}</span><span style="font-size:7px;font-family:sans-serif;font-weight:600;color:#475569;">Incl. VAT</span></div>` : ''}
       </div>`;
   }
 
@@ -325,7 +358,7 @@ function buildSingleLabelHtml(
       <div class="label-card" style="width:${widthMm}mm;height:${heightMm}mm;${borderStyle}padding:1mm 1.2mm;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:0.4mm;overflow:hidden;box-sizing:border-box;background:#fff;text-align:center;">
         <div style="font-size:${nameFont};font-weight:700;color:#0f172a;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.name)}</div>
         <div style="width:100%;overflow:hidden;">${svgHtml}</div>
-        ${prefs.showPrice ? `<div style="font-size:${priceFont};font-weight:900;line-height:1.05;font-family:monospace;color:#0f172a;">${escapeHtml(priceText)}</div>` : ''}
+        ${prefs.showPrice ? `<div style="font-size:${priceFont};font-weight:900;line-height:1.05;font-family:'SaudiRiyalSymbol',monospace;color:#0f172a;">${escapeHtml(priceText)}</div>` : ''}
       </div>`;
   }
 
@@ -340,10 +373,10 @@ function buildSingleLabelHtml(
         </div>
         <div style="flex:1;padding:0.8mm 2mm;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:0.4mm;min-height:0;">
           ${prefs.showArabicName && item.nameAr ? `<div dir="rtl" style="font-size:${Number.parseFloat(heroNameFont) - 1}px;font-weight:700;color:#334155;line-height:1.15;max-width:100%;white-space:normal;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nameAr)}</div>` : ''}
-          ${prefs.showPrice ? `<div style="font-size:${heroPriceFont};font-weight:900;line-height:1;font-family:monospace;color:#0f172a;letter-spacing:-0.02em;">${escapeHtml(priceText)}</div>` : ''}
+          ${prefs.showPrice ? `<div style="font-size:${heroPriceFont};font-weight:900;line-height:1;font-family:'SaudiRiyalSymbol',monospace;color:#0f172a;letter-spacing:-0.02em;">${escapeHtml(priceText)}</div>` : ''}
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;border-top:0.2mm solid #e2e8f0;background:#f8fafc;padding:0.5mm 2mm;font-size:7px;font-weight:700;color:#475569;">
-          <span style="font-family:monospace;">${prefs.showSku && item.sku ? `SKU: ${escapeHtml(item.sku)}` : escapeHtml(item.barcode)}</span>
+          <span style="font-family:'SaudiRiyalSymbol',monospace;">${prefs.showSku && item.sku ? `SKU: ${escapeHtml(item.sku)}` : escapeHtml(item.barcode)}</span>
           <span>Incl. VAT</span>
         </div>
       </div>`;
@@ -356,9 +389,9 @@ function buildSingleLabelHtml(
           <div style="min-width:0;flex:1;">
             <div style="font-size:${nameFont};font-weight:800;color:#0f172a;line-height:1.15;white-space:normal;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.name)}</div>
             ${prefs.showArabicName && item.nameAr ? `<div dir="rtl" style="font-size:8.5px;color:#334155;line-height:1.15;white-space:normal;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.nameAr)}</div>` : ''}
-            ${prefs.showSku && item.sku ? `<div style="font-size:7px;font-family:monospace;color:#64748b;">SKU: ${escapeHtml(item.sku)}</div>` : ''}
+            ${prefs.showSku && item.sku ? `<div style="font-size:7px;font-family:'SaudiRiyalSymbol',monospace;color:#64748b;">SKU: ${escapeHtml(item.sku)}</div>` : ''}
           </div>
-          ${prefs.showPrice ? `<div style="background:#0f172a;color:#fff;padding:1mm 2.2mm;border-radius:1mm;font-size:${Number.parseFloat(priceFont) + 3}px;font-weight:900;line-height:1.05;font-family:monospace;white-space:nowrap;flex-shrink:0;">${escapeHtml(priceText)}</div>` : ''}
+          ${prefs.showPrice ? `<div style="background:#0f172a;color:#fff;padding:1mm 2.2mm;border-radius:1mm;font-size:${Number.parseFloat(priceFont) + 3}px;font-weight:900;line-height:1.05;font-family:'SaudiRiyalSymbol',monospace;white-space:nowrap;flex-shrink:0;">${escapeHtml(priceText)}</div>` : ''}
         </div>
         <div style="width:100%;overflow:hidden;">${svgHtml}</div>
       </div>`;
@@ -374,17 +407,24 @@ function buildSingleLabelHtml(
       </div>
       <div style="width:100%;overflow:hidden;">${svgHtml}</div>
       <div style="display:flex;justify-content:center;align-items:baseline;gap:2mm;width:100%;">
-        ${prefs.showSku && item.sku ? `<span style="font-size:7px;font-family:monospace;color:#64748b;">${escapeHtml(item.sku)}</span>` : ''}
-        ${prefs.showPrice ? `<span style="font-size:${priceFont};font-weight:900;line-height:1.05;font-family:monospace;color:#0f172a;">${escapeHtml(priceText)}</span>` : ''}
+        ${prefs.showSku && item.sku ? `<span style="font-size:7px;font-family:'SaudiRiyalSymbol',monospace;color:#64748b;">${escapeHtml(item.sku)}</span>` : ''}
+        ${prefs.showPrice ? `<span style="font-size:${priceFont};font-weight:900;line-height:1.05;font-family:'SaudiRiyalSymbol',monospace;color:#0f172a;">${escapeHtml(priceText)}</span>` : ''}
       </div>
     </div>`;
 }
 
-export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, settings }) => {
+export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({
+  products,
+  settings,
+  initialQueueItems,
+  onInitialQueueConsumed,
+}) => {
   const { isRtl } = useLanguage();
   const text = (en: string, ar: string) => (isRtl ? ar : en);
 
   const [prefs, setPrefs] = useState<BarcodePrefs>(loadPrefs);
+  const [offsetXText, setOffsetXText] = useState<string>(() => String(loadPrefs().offsetXMm ?? 0));
+  const [offsetYText, setOffsetYText] = useState<string>(() => String(loadPrefs().offsetYMm ?? 0));
   const [barcodeInput, setBarcodeInput] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [queue, setQueue] = useState<QueuedBarcodeItem[]>([]);
@@ -411,6 +451,60 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
       // Ignore storage errors
     }
   }, [prefs]);
+
+  useEffect(() => {
+    if (!initialQueueItems || initialQueueItems.length === 0) return;
+    const nextRows: QueuedBarcodeItem[] = [];
+    for (const item of initialQueueItems) {
+      const prod = products.find((p) => p.id === item.productId);
+      if (!prod) continue;
+      const matchedUnit = item.unitId
+        ? prod.multiUnits?.find((u) => u.id === item.unitId)
+        : undefined;
+      const resolvedUnitName = item.unitName || matchedUnit?.name || prod.unit || 'Pcs';
+      const barcodeVal =
+        item.barcodeValue || matchedUnit?.barcode || prod.barcode || prod.sku || String(prod.id);
+      const resolvedPrice =
+        item.price !== undefined && Number.isFinite(item.price)
+          ? item.price
+          : matchedUnit?.price ?? prod.retailPrice;
+      const displayName = item.unitName
+        ? `${prod.name} (${item.unitName})`
+        : prod.name;
+      const displayNameAr = prod.nameAr
+        ? item.unitName
+          ? `${prod.nameAr} (${item.unitName})`
+          : prod.nameAr
+        : '';
+      nextRows.push({
+        rowKey: `${prod.id}::${item.unitId || 'base'}::repack-${Date.now()}-${nextRows.length}`,
+        product: prod,
+        productName: displayName,
+        productNameAr: displayNameAr,
+        unitId: item.unitId,
+        unitName: resolvedUnitName,
+        unitsPerBase: item.unitsPerBase || matchedUnit?.unitsPerBase || 1,
+        barcodeValue: barcodeVal,
+        price: resolvedPrice,
+        copies: Math.max(1, Math.floor(item.copies || 1)),
+        packingDate: item.packingDate || prefs.defaultPackingDate,
+        expiryDate: item.expiryDate || prefs.defaultExpiryDate,
+      });
+    }
+    if (nextRows.length > 0) {
+      setQueue(nextRows);
+      setPreviewRowKey(nextRows[0].rowKey);
+      if (!DATE_DESIGN_IDS.includes(prefs.design)) {
+        setPrefs((c) => ({ ...c, design: 'food-expiry' }));
+      }
+      setNotice(
+        isRtl
+          ? `تم تحميل ${nextRows.length} صنف معبأ وجاهز للطباعة بتواريخ الإنتاج والانتهاء.`
+          : `Loaded ${nextRows.length} repacked item(s) with PKD/EXP dates ready to print.`
+      );
+    }
+    onInitialQueueConsumed?.();
+  }, [initialQueueItems, products, isRtl, onInitialQueueConsumed]);
 
   const loadPrinters = useCallback(async () => {
     if (!window.electronAPI?.isElectron) return;
@@ -499,11 +593,17 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
           }
           bodyContent = pages.join('');
         } else {
+          const offsetX = Number.isFinite(prefs.offsetXMm) ? prefs.offsetXMm : 0;
+          const offsetY = Number.isFinite(prefs.offsetYMm) ? prefs.offsetYMm : 0;
+          const translateStyle =
+            offsetX !== 0 || offsetY !== 0
+              ? `transform:translate(${offsetX}mm,${offsetY}mm);`
+              : '';
           const rowsHtml: string[] = [];
           for (let i = 0; i < expandedLabels.length; i += columns) {
             const slice = expandedLabels.slice(i, i + columns).join('');
             rowsHtml.push(
-              `<div class="thermal-row" style="width:${pageWidthMm}mm;height:${pageHeightMm}mm;display:flex;gap:${gapMm}mm;align-items:center;justify-content:flex-start;page-break-after:always;overflow:hidden;">${slice}</div>`
+              `<div class="thermal-row" style="width:${pageWidthMm}mm;height:${pageHeightMm}mm;display:flex;gap:${gapMm}mm;align-items:center;justify-content:flex-start;page-break-after:always;overflow:visible;${translateStyle}">${slice}</div>`
             );
           }
           bodyContent = rowsHtml.join('');
@@ -515,6 +615,7 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
   <meta charset="utf-8" />
   <title>Barcode Labels</title>
   <style>
+    ${SAUDI_RIYAL_FONT_FACE_CSS}
     @page {
       size: ${pageWidthMm}mm ${pageHeightMm}mm;
       margin: 0;
@@ -523,10 +624,32 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
       margin: 0;
       padding: 0;
       background: #fff;
-      font-family: 'Segoe UI', Arial, sans-serif;
+      font-family: 'SaudiRiyalSymbol', Arial, Tahoma, 'Segoe UI', sans-serif;
+      color: #000;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
+      ${!isA4Sheet ? '-webkit-font-smoothing: none; text-rendering: geometricPrecision;' : ''}
     }
+    svg, svg rect {
+      shape-rendering: crispEdges;
+    }
+    ${!isA4Sheet ? `
+    .label-card, .label-card * {
+      color: #000 !important;
+      border-color: #000 !important;
+    }
+    .label-card [style*="background:#0f172a"], .label-card [style*="background: #0f172a"] {
+      background: #000 !important;
+      color: #fff !important;
+    }
+    .label-card [style*="background:#0f172a"] *, .label-card [style*="background: #0f172a"] * {
+      color: #fff !important;
+      background: transparent !important;
+    }
+    .label-card [style*="background:#f1f5f9"], .label-card [style*="background:#f8fafc"] {
+      background: #fff !important;
+    }
+    ` : ''}
     .thermal-row:last-child, .a4-page:last-child {
       page-break-after: auto;
     }
@@ -1376,6 +1499,17 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
                 />
                 <span>{text('Label Border', 'إطار الملصق')}</span>
               </label>
+              {isDateDesignActive && (
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={prefs.showCrNumber !== false}
+                    onChange={(e) => setPrefs((c) => ({ ...c, showCrNumber: e.target.checked }))}
+                    className="accent-blue-700"
+                  />
+                  <span>{text('Show CR Number', 'إظهار السجل التجاري (CR)')}</span>
+                </label>
+              )}
               <label className="flex items-center gap-1.5 text-slate-700">
                 <span className="text-[11px] font-medium">{text('Format:', 'النوع:')}</span>
                 <select
@@ -1608,6 +1742,78 @@ export const BarcodePrintView: React.FC<BarcodePrintViewProps> = ({ products, se
                       <option value="landscape">{text('Landscape', 'أفقي')}</option>
                     </select>
                   </label>
+                )}
+                {!isA4Sheet && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        {text('Left / Right (mm)', 'إزاحة أفقية (مم)')}
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={offsetXText}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (!/^-?\d*\.?\d*$/.test(raw)) return;
+                          setOffsetXText(raw);
+                          if (raw !== '' && raw !== '-' && raw !== '.' && raw !== '-.') {
+                            const parsed = Number(raw);
+                            if (Number.isFinite(parsed)) {
+                              const clamped = Math.max(-20, Math.min(20, parsed));
+                              setPrefs((c) => ({ ...c, offsetXMm: clamped }));
+                            }
+                          } else if (raw === '') {
+                            setPrefs((c) => ({ ...c, offsetXMm: 0 }));
+                          }
+                        }}
+                        onBlur={() => {
+                          const parsed = Number(offsetXText);
+                          const clamped = Number.isFinite(parsed)
+                            ? Math.max(-20, Math.min(20, parsed))
+                            : 0;
+                          setPrefs((c) => ({ ...c, offsetXMm: clamped }));
+                          setOffsetXText(String(clamped));
+                        }}
+                        placeholder="0"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-800"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        {text('Top / Bottom (mm)', 'إزاحة عمودية (مم)')}
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={offsetYText}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (!/^-?\d*\.?\d*$/.test(raw)) return;
+                          setOffsetYText(raw);
+                          if (raw !== '' && raw !== '-' && raw !== '.' && raw !== '-.') {
+                            const parsed = Number(raw);
+                            if (Number.isFinite(parsed)) {
+                              const clamped = Math.max(-20, Math.min(20, parsed));
+                              setPrefs((c) => ({ ...c, offsetYMm: clamped }));
+                            }
+                          } else if (raw === '') {
+                            setPrefs((c) => ({ ...c, offsetYMm: 0 }));
+                          }
+                        }}
+                        onBlur={() => {
+                          const parsed = Number(offsetYText);
+                          const clamped = Number.isFinite(parsed)
+                            ? Math.max(-20, Math.min(20, parsed))
+                            : 0;
+                          setPrefs((c) => ({ ...c, offsetYMm: clamped }));
+                          setOffsetYText(String(clamped));
+                        }}
+                        placeholder="0"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-800"
+                      />
+                    </label>
+                  </div>
                 )}
               </>
             ) : (

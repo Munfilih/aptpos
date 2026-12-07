@@ -1411,9 +1411,12 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
 
   // ============================================================
   // Render the exact page to PDF first, then hand that fixed-size PDF to the
-  // printer subsystem so A4 and thermal documents share the same layout path.
+  // printer subsystem so A4 and continuous thermal receipts share the same path.
+  // Fixed-size die-cut barcode labels (exactPageSize=true) bypass SumatraPDF
+  // and print directly via Chromium GDI webContents.print so wide labels
+  // (e.g. 50x25mm) are never auto-rotated 90° left or fed across blank labels.
   // ============================================================
-  if (html && pageSize) {
+  if (html && pageSize && !exactPageSize) {
     let tempPdfPath: string | null = null;
     try {
       const isThermalJob = pageSize.width <= 90_000;
@@ -1481,20 +1484,28 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
   }
 
   // ============================================================
-  // NON-THERMAL (A4) or no html — use standard webContents.print
+  // NON-THERMAL (A4), exactPageSize (die-cut barcode labels), or no html —
+  // use Chromium's native webContents.print directly to the Windows GDI driver.
   // ============================================================
+  const normalizedGdiPrinterName =
+    printerName && !/^(system default|default)\b/i.test(printerName.trim())
+      ? printerName.trim()
+      : undefined;
+
   const printWithWebContents = async (targetContents: Electron.WebContents): Promise<{ ok: boolean; error?: string }> => {
     const runAttempt = (useDefaultSize: boolean) =>
       new Promise<{ ok: boolean; error?: string }>((resolve) => {
         targetContents.print(
           {
             silent: isSilent,
-            ...(printerName ? { deviceName: printerName } : {}),
+            ...(normalizedGdiPrinterName ? { deviceName: normalizedGdiPrinterName } : {}),
             ...(!useDefaultSize && pageSize ? { pageSize } : { usePrinterDefaultPageSize: true }),
+            landscape: requestedOrientation === 'landscape',
+            color: !exactPageSize,
             copies,
             scaleFactor: 100,
             printBackground: true,
-            margins: { top: 0, bottom: 0, left: 0, right: 0 },
+            margins: { marginType: 'none' },
           },
           (success, failureReason) => resolve({ ok: success, error: failureReason })
         );

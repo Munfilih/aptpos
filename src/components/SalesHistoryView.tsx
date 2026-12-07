@@ -14,6 +14,7 @@ import type { PaymentMethod, Sale, SalesReturnVoucher, StoreSettings } from '../
 import { useLanguage } from '../i18n/LanguageContext';
 import { formatWarrantyPrintLine, getWarrantyStatus } from '../utils/warranty';
 import { AppDateInput } from './AppDateInput';
+import { getSaleBalanceDue } from '../utils/saleBalances';
 import {
   getInvoiceDateTime,
   matchesDateBounds,
@@ -29,6 +30,7 @@ interface SalesHistoryViewProps {
   onOpenReturnRegister?: (sale: Sale) => void;
   onDeleteSale?: (saleId: number) => Promise<void>;
   onEditInvoice?: (sale: Sale) => void;
+  onReceiveSalePayment?: (sale: Sale, balanceDue: number) => void;
 }
 
 export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
@@ -39,6 +41,7 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
   onOpenReturnRegister,
   onDeleteSale,
   onEditInvoice,
+  onReceiveSalePayment,
 }) => {
   const { isRtl } = useLanguage();
   const [search, setSearch] = useState('');
@@ -256,6 +259,18 @@ export const SalesHistoryView: React.FC<SalesHistoryViewProps> = ({
         <Printer className="h-3.5 w-3.5 lg:h-4 lg:w-4" />
       </button>
       )}
+      {onReceiveSalePayment &&
+        sale.status === 'COMPLETED' &&
+        getSaleBalanceDue(sale) > 0.005 && (
+          <button
+            type="button"
+            onClick={() => onReceiveSalePayment(sale, getSaleBalanceDue(sale))}
+            className="inline-flex h-7 min-w-0 items-center justify-center whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-1.5 text-[9px] font-semibold text-emerald-800 transition-colors hover:border-emerald-300 hover:bg-emerald-100 lg:h-8 lg:px-2 lg:text-xs"
+            title={isRtl ? 'استلام دفعة لهذه الفاتورة' : 'Receive payment against this invoice'}
+          >
+            {isRtl ? 'قبض' : 'Receive'}
+          </button>
+        )}
       {onEditInvoice && (sale.status === 'COMPLETED' || sale.status === 'DRAFT') && !sale.returnStatus && settings.enableZatcaEinvoice !== true && (
         <button
           type="button"

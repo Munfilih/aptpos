@@ -2,7 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Search, Users } from 'lucide-react';
 import type { PurchaseEntry, Sale } from '../../types/pos';
 import { getInvoiceDateTime } from '../../utils/dateFilters';
-import { getSaleAppliedPayment, getSaleBalanceDue } from '../../utils/saleBalances';
+import {
+  getPurchaseEffectiveBalanceDue,
+  getPurchaseEffectivePaid,
+  getSaleAppliedPayment,
+  getSaleBalanceDue,
+} from '../../utils/saleBalances';
 
 export type AgingBucketKey = '0_30' | '31_60' | '61_90' | '90_PLUS';
 
@@ -155,14 +160,17 @@ export function computeOutstandingAging(
         reference: sale.receiptNumber,
         date: getInvoiceDateTime(sale.invoiceDate, sale.createdAt),
         billTotal: sale.total,
-        paidAmount: getSaleAppliedPayment(sale) + (sale.returnedTotal ?? 0),
+        paidAmount:
+          getSaleAppliedPayment(sale) +
+          (sale.returnedTotal ?? 0) +
+          (sale.cashbookSettledAmount ?? 0),
         balanceDue,
       };
     });
 
   const payableDocs = purchases.map((purchase) => {
-    const paidAmount = Number(purchase.paidAmount || 0);
-    const balanceDue = Math.max(0, Number((purchase.total - paidAmount).toFixed(2)));
+    const paidAmount = getPurchaseEffectivePaid(purchase);
+    const balanceDue = getPurchaseEffectiveBalanceDue(purchase);
     const parsedDate = new Date(purchase.receivedDate || purchase.createdAt);
     return {
       id: purchase.id,

@@ -36,15 +36,21 @@ const SERVICE_DETAIL_LABELS: Record<string, ServiceDetailLabel> = {
   to: { key: 'destination', english: 'To', arabic: 'إلى' },
   'trip type': { key: 'tripType', english: 'Trip type', arabic: 'نوع الرحلة' },
   'departure date': { key: 'travelDate', english: 'Travel Date', arabic: 'تاريخ السفر' },
+  'travel date': { key: 'travelDate', english: 'Travel Date', arabic: 'تاريخ السفر' },
   'return flight': { key: 'returnFlight', english: 'Return Flight', arabic: 'رحلة العودة' },
   'return date': { key: 'returnDate', english: 'Return Date', arabic: 'تاريخ العودة' },
 };
 
-const SERVICE_DETAIL_LABELS_BY_ARABIC = Object.values(SERVICE_DETAIL_LABELS)
-  .reduce<Record<string, ServiceDetailLabel>>((labels, detailLabel) => {
-    labels[detailLabel.arabic.toLocaleLowerCase()] = detailLabel;
-    return labels;
-  }, {});
+const SERVICE_DETAIL_LABELS_BY_ARABIC: Record<string, ServiceDetailLabel> = {
+  ...Object.values(SERVICE_DETAIL_LABELS).reduce<Record<string, ServiceDetailLabel>>(
+    (labels, detailLabel) => {
+      labels[detailLabel.arabic.toLocaleLowerCase()] = detailLabel;
+      return labels;
+    },
+    {}
+  ),
+  'تاريخ المغادرة': SERVICE_DETAIL_LABELS['departure date'],
+};
 
 export interface ParsedFlyErpServiceDetails {
   values: Partial<Record<FlyErpServiceDetailKey, string>>;

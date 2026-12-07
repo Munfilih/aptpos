@@ -12,7 +12,12 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import type { CreateCashbookEntryInput } from '../../types/pos';
+import type {
+  CashbookBillAllocationInput,
+  CashbookEntry,
+  CashbookSettlementType,
+  CreateCashbookEntryInput,
+} from '../../types/pos';
 import { useLanguage } from '../../i18n/LanguageContext';
 import {
   getCashbookAccountImpacts,
@@ -21,6 +26,11 @@ import {
 import { toLocalDateKey } from '../../utils/dateFilters';
 import { getSaleAppliedPayment } from '../../utils/saleBalances';
 import { AppDateInput } from '../AppDateInput';
+import {
+  AdvanceAdjustModal,
+  BillAllocationPanel,
+  getPendingBillsForParty,
+} from './BillAllocationPanel';
 import { SummaryMetricStrip } from './ReportShared';
 import { dateKeyFor } from './reportCalculations';
 import type { AccountBalanceOption, CashbookTab, ReportsViewProps } from './types';
@@ -198,6 +208,7 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
   sales,
   returnVouchers,
   purchases,
+  purchaseReturnVouchers = [],
   customers = [],
   vendors = [],
   ledgerOpeningBalances = [],
@@ -209,6 +220,9 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
   onCreateCashbookEntry,
   onUpdateCashbookEntry,
   onDeleteCashbookEntry,
+  onAdjustCashbookAllocations,
+  initialSettlementTarget,
+  onInitialSettlementHandled,
   cashbookTab,
   onCashbookTabChange,
   showCashbookTabs = true,
@@ -228,6 +242,9 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
   const [entryAmount, setEntryAmount] = useState('');
   const [entryReference, setEntryReference] = useState('');
   const [entryEmployeeName, setEntryEmployeeName] = useState('');
+  const [settlementType, setSettlementType] = useState<CashbookSettlementType>('ON_ACCOUNT');
+  const [billAllocations, setBillAllocations] = useState<Record<number, number>>({});
+  const [adjustingEntry, setAdjustingEntry] = useState<CashbookEntry | null>(null);
   const [cashbookError, setCashbookError] = useState<string | null>(null);
   const [savingCashbook, setSavingCashbook] = useState(false);
 
@@ -249,8 +266,49 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
 
   useEffect(() => {
     setEntryDirection(activeCashbookTab === 'PAYMENT' ? 'OUT' : 'IN');
+    setBillAllocations({});
     setCashbookError(null);
   }, [activeCashbookTab]);
+
+  useEffect(() => {
+    if (!initialSettlementTarget) return;
+    const nextTab: CashbookTab = initialSettlementTarget.direction === 'OUT' ? 'PAYMENT' : 'RECEIPT';
+    if (onCashbookTabChange) {
+      onCashbookTabChange(nextTab);
+    } else {
+      setInternalCashbookTab(nextTab);
+    }
+    setEntryDirection(initialSettlementTarget.direction);
+    setEntryAccount(initialSettlementTarget.partyName);
+    setSettlementType('AGAINST_REF');
+    setBillAllocations({ [initialSettlementTarget.voucherId]: initialSettlementTarget.balanceDue });
+    setEntryAmount(initialSettlementTarget.balanceDue.toFixed(2));
+    setEntryDescription(
+      initialSettlementTarget.direction === 'IN'
+        ? isRtl
+          ? `قبض مقابل فاتورة ${initialSettlementTarget.voucherNumber}`
+          : `Receipt against ${initialSettlementTarget.voucherNumber}`
+        : isRtl
+          ? `دفع مقابل فاتورة ${initialSettlementTarget.voucherNumber}`
+          : `Payment against ${initialSettlementTarget.voucherNumber}`
+    );
+    setCashbookError(null);
+    onInitialSettlementHandled?.();
+  }, [initialSettlementTarget, isRtl, onCashbookTabChange, onInitialSettlementHandled]);
+
+  const pendingPartyBills = useMemo(
+    () =>
+      getPendingBillsForParty({
+        direction: entryDirection,
+        partyName: entryAccount,
+        customers,
+        vendors,
+        sales,
+        purchases,
+        purchaseReturnVouchers,
+      }),
+    [entryDirection, entryAccount, customers, vendors, sales, purchases, purchaseReturnVouchers]
+  );
 
   const selectableAccounts = useMemo(
     () =>
@@ -542,6 +600,8 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
           description: entry.description,
           reference: entry.reference,
           amount: entry.amount,
+          settlementType: entry.settlementType || 'ON_ACCOUNT',
+          allocations: entry.allocations || [],
           createdBy: entry.createdBy,
         }))
         .sort((a, b) => b.date.localeCompare(a.date)),
@@ -602,6 +662,8 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
     setEntryAmount('');
     setEntryReference('');
     setEntryEmployeeName('');
+    setSettlementType('ON_ACCOUNT');
+    setBillAllocations({});
     setCashbookError(null);
   };
 
@@ -624,6 +686,26 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
       );
       return;
     }
+    const allocationsPayload: CashbookBillAllocationInput[] =
+      settlementType === 'AGAINST_REF'
+        ? pendingPartyBills
+            .filter((b) => (billAllocations[b.voucherId] || 0) > 0)
+            .map((b) => ({
+              voucherType: b.voucherType,
+              voucherId: b.voucherId,
+              voucherNumber: b.voucherNumber,
+              allocatedAmount: Number((billAllocations[b.voucherId] || 0).toFixed(2)),
+            }))
+        : [];
+    const totalAllocated = allocationsPayload.reduce((sum, a) => sum + a.allocatedAmount, 0);
+    if (totalAllocated > parsedAmount + 0.01) {
+      setCashbookError(
+        isRtl
+          ? 'إجمالي المبلغ المخصص للفواتير يتجاوز مبلغ السند.'
+          : 'Total allocated to bills cannot exceed the voucher amount.'
+      );
+      return;
+    }
     setSavingCashbook(true);
     try {
       await onCreateCashbookEntry({
@@ -636,6 +718,8 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
         amount: parsedAmount,
         reference: entryReference.trim(),
         employeeName: entryEmployeeName.trim() || undefined,
+        settlementType,
+        allocations: allocationsPayload,
       });
       resetForm();
     } catch (error) {
@@ -1064,6 +1148,113 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
                       className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 text-sm font-normal focus:border-blue-600 focus:bg-white focus:outline-none"
                     />
                   </label>
+
+                  {entryAccount.trim() && (
+                    <div className="space-y-2.5 sm:col-span-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700">
+                          {isRtl ? 'نوع التسوية' : 'Settlement Type'}
+                        </span>
+                        <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+                          {(
+                            [
+                              { id: 'ON_ACCOUNT', label: isRtl ? 'على الحساب' : 'On Account' },
+                              {
+                                id: 'AGAINST_REF',
+                                label:
+                                  pendingPartyBills.length > 0
+                                    ? isRtl
+                                      ? `مقابل فاتورة (${pendingPartyBills.length})`
+                                      : `Against Voucher (${pendingPartyBills.length})`
+                                    : isRtl
+                                      ? 'مقابل فاتورة'
+                                      : 'Against Voucher',
+                              },
+                              {
+                                id: 'ADVANCE',
+                                label:
+                                  entryDirection === 'IN'
+                                    ? isRtl
+                                      ? 'دفعة مقدمة (مبيعات)'
+                                      : 'Advance (Upcoming Sale)'
+                                    : isRtl
+                                      ? 'دفعة مقدمة (مشتريات)'
+                                      : 'Advance (Upcoming Purchase)',
+                              },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                setSettlementType(opt.id);
+                                if (opt.id !== 'AGAINST_REF') {
+                                  setBillAllocations({});
+                                }
+                              }}
+                              className={`rounded-lg px-2.5 py-1 transition ${
+                                settlementType === opt.id
+                                  ? 'bg-blue-700 text-white shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {settlementType === 'AGAINST_REF' && (
+                        <BillAllocationPanel
+                          bills={pendingPartyBills}
+                          allocations={billAllocations}
+                          onChangeAllocations={(next, autoAmount) => {
+                            setBillAllocations(next);
+                            if (autoAmount !== undefined && autoAmount > 0) {
+                              setEntryAmount(autoAmount.toFixed(2));
+                            }
+                            const selectedNumbers = pendingPartyBills
+                              .filter((b) => (next[b.voucherId] || 0) > 0)
+                              .map((b) => b.voucherNumber);
+                            if (
+                              selectedNumbers.length > 0 &&
+                              (!entryDescription.trim() ||
+                                entryDescription.startsWith('Receipt against ') ||
+                                entryDescription.startsWith('Payment against ') ||
+                                entryDescription.startsWith('قبض مقابل ') ||
+                                entryDescription.startsWith('دفع مقابل '))
+                            ) {
+                              setEntryDescription(
+                                entryDirection === 'IN'
+                                  ? isRtl
+                                    ? `قبض مقابل ${selectedNumbers.join(', ')}`
+                                    : `Receipt against ${selectedNumbers.join(', ')}`
+                                  : isRtl
+                                    ? `دفع مقابل ${selectedNumbers.join(', ')}`
+                                    : `Payment against ${selectedNumbers.join(', ')}`
+                              );
+                            }
+                          }}
+                          voucherAmount={Number(entryAmount) || 0}
+                          currency={currency}
+                          isRtl={isRtl}
+                          syncVoucherAmountOnSelect
+                        />
+                      )}
+
+                      {settlementType === 'ADVANCE' && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
+                          {entryDirection === 'IN'
+                            ? isRtl
+                              ? 'سيتم تسجيل هذا المبلغ كدفعة مقدمة من العميل لمبيعات قادمة، ويمكن تسويته لاحقاً مقابل الفاتورة من سجل المعاملات.'
+                              : 'Recorded as Customer Advance for upcoming Sales. You can adjust it against future Sales Invoices anytime from History.'
+                            : isRtl
+                              ? 'سيتم تسجيل هذا المبلغ كدفعة مقدمة للمورد لمشتريات قادمة، ويمكن تسويته لاحقاً مقابل الفاتورة من سجل المعاملات.'
+                              : 'Recorded as Vendor Advance for upcoming Purchases. You can adjust it against future Purchase Invoices anytime from History.'}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-auto flex items-center justify-between border-t border-slate-100 bg-slate-50/60 px-5 py-3">
@@ -1327,9 +1518,48 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
                               ? transaction.category
                               : 'CASH')}
                         </td>
-                        <td className="max-w-[260px] truncate px-4 py-2.5 text-slate-500">
-                          {transaction.description || '—'}
-                          {transaction.reference ? ` · ${transaction.reference}` : ''}
+                        <td className="max-w-[280px] px-4 py-2.5 text-slate-500">
+                          <div className="truncate">
+                            {transaction.description || '—'}
+                            {transaction.reference ? ` · ${transaction.reference}` : ''}
+                          </div>
+                          {(transaction.settlementType === 'ADVANCE' ||
+                            transaction.allocations.length > 0) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {transaction.settlementType === 'ADVANCE' && (() => {
+                                const allocated = transaction.allocations.reduce(
+                                  (sum, a) => sum + a.allocatedAmount,
+                                  0
+                                );
+                                const rem = Math.max(0, Number((transaction.amount - allocated).toFixed(2)));
+                                return (
+                                  <span
+                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                      rem > 0.005
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-emerald-100 text-emerald-800'
+                                    }`}
+                                  >
+                                    {rem > 0.005
+                                      ? isRtl
+                                        ? `دفعة مقدمة · متبقي ${currency}${rem.toFixed(2)}`
+                                        : `Advance · Rem ${currency}${rem.toFixed(2)}`
+                                      : isRtl
+                                        ? 'دفعة مقدمة · تمت التسوية'
+                                        : 'Advance · Adjusted'}
+                                  </span>
+                                );
+                              })()}
+                              {transaction.allocations.map((a) => (
+                                <span
+                                  key={a.id}
+                                  className="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-blue-700"
+                                >
+                                  {a.voucherNumber} ({currency}{a.allocatedAmount.toFixed(2)})
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td
                           className={`whitespace-nowrap px-4 py-2.5 font-mono font-bold tabular-nums ${
@@ -1345,18 +1575,45 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
                           {transaction.amount.toFixed(2)}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openHistoryEntry(transaction.id);
-                            }}
-                            aria-label={isRtl ? 'عرض التفاصيل' : 'View details'}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                          >
-                            <Eye className="h-3 w-3" />
-                            <span>{isRtl ? 'تفاصيل' : 'View'}</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            {onAdjustCashbookAllocations &&
+                              (() => {
+                                const fullEntry = cashbookEntries.find((e) => e.id === transaction.id);
+                                if (!fullEntry) return null;
+                                const allocated = (fullEntry.allocations || []).reduce(
+                                  (sum, a) => sum + a.allocatedAmount,
+                                  0
+                                );
+                                const hasRemaining = fullEntry.amount - allocated > 0.005;
+                                if (fullEntry.settlementType !== 'ADVANCE' && !hasRemaining) {
+                                  return null;
+                                }
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setAdjustingEntry(fullEntry);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                                  >
+                                    {isRtl ? 'تسوية' : 'Adjust'}
+                                  </button>
+                                );
+                              })()}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openHistoryEntry(transaction.id);
+                              }}
+                              aria-label={isRtl ? 'عرض التفاصيل' : 'View details'}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              <Eye className="h-3 w-3" />
+                              <span>{isRtl ? 'تفاصيل' : 'View'}</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -1698,6 +1955,21 @@ export const CashbookView: React.FC<Omit<ReportsViewProps, 'mode'>> = ({
               )}
             </section>
           </div>
+        )}
+        {/* ADVANCE / VOUCHER ADJUSTMENT MODAL */}
+        {adjustingEntry && onAdjustCashbookAllocations && (
+          <AdvanceAdjustModal
+            entry={adjustingEntry}
+            customers={customers}
+            vendors={vendors}
+            sales={sales}
+            purchases={purchases}
+            purchaseReturnVouchers={purchaseReturnVouchers}
+            currency={currency}
+            isRtl={isRtl}
+            onSave={onAdjustCashbookAllocations}
+            onClose={() => setAdjustingEntry(null)}
+          />
         )}
       </div>
     </div>

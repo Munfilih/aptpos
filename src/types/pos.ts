@@ -380,6 +380,7 @@ export interface Sale {
   returnedTotal?: number;
   returnedTaxAmount?: number;
   returnPaymentMethods?: PaymentMethod[];
+  cashbookSettledAmount?: number;
   items: SaleItem[];
 }
 
@@ -645,6 +646,7 @@ export interface PurchaseEntry {
   shippingCost: number;
   total: number;
   paidAmount: number;
+  cashbookSettledAmount?: number;
   paymentStatus: 'PAID' | 'PENDING' | 'PARTIAL';
   notes: string;
   employeeName?: string;
@@ -689,6 +691,239 @@ export interface CreatePurchaseReturnInput {
   employeeName?: string;
 }
 
+export type GoodsReceiptStatus = 'draft' | 'received' | 'invoiced' | 'cancelled';
+
+export interface GoodsReceiptItem {
+  id: number;
+  goodsReceiptId: number;
+  productId: number;
+  sku: string;
+  barcode: string;
+  productName: string;
+  nameAr?: string;
+  unitId?: string;
+  unitName: string;
+  unitsPerBase: number;
+  orderedQty: number;
+  receivedQty: number;
+  damagedQty: number;
+  unitCost: number;
+  batchNumber?: string;
+  expiryDate?: string;
+  remarks?: string;
+}
+
+export interface GoodsReceipt {
+  id: number;
+  grnNumber: string;
+  receiptDate: string;
+  vendorId?: number | null;
+  vendorName: string;
+  deliveryNoteNumber: string;
+  referenceNumber: string;
+  receivedBy: string;
+  status: GoodsReceiptStatus;
+  notes: string;
+  linkedPurchaseId?: number | null;
+  linkedInvoiceNumber?: string;
+  createdAt: string;
+  updatedAt: string;
+  items: GoodsReceiptItem[];
+}
+
+export interface CreateGoodsReceiptItemInput {
+  productId: number;
+  sku?: string;
+  barcode?: string;
+  productName?: string;
+  nameAr?: string;
+  unitId?: string;
+  unitName?: string;
+  unitsPerBase?: number;
+  orderedQty?: number;
+  receivedQty: number;
+  damagedQty?: number;
+  unitCost?: number;
+  batchNumber?: string;
+  expiryDate?: string;
+  remarks?: string;
+}
+
+export interface CreateGoodsReceiptInput {
+  receiptDate: string;
+  vendorId?: number | null;
+  vendorName?: string;
+  deliveryNoteNumber?: string;
+  referenceNumber?: string;
+  receivedBy?: string;
+  status: 'draft' | 'received';
+  notes?: string;
+  items: CreateGoodsReceiptItemInput[];
+}
+
+export type RepackingStatus = 'completed' | 'cancelled';
+
+export interface RepackingOutputItem {
+  id: number;
+  repackingId: number;
+  productId: number;
+  sku: string;
+  barcode: string;
+  productName: string;
+  nameAr?: string;
+  unitId?: string;
+  unitName?: string;
+  unitsPerBase?: number;
+  packWeight: number;
+  packCount: number;
+  totalWeight: number;
+  allocatedUnitCost: number;
+  retailPrice: number;
+}
+
+export interface RepackingVoucher {
+  id: number;
+  voucherNumber: string;
+  repackDate: string;
+  sourceProductId: number;
+  sourceSku: string;
+  sourceProductName: string;
+  sourceUnit: string;
+  sourceQty: number;
+  measurePerUnit: number;
+  measureUnit: string;
+  sourceUnitCost: number;
+  wastageQty: number;
+  packingCost: number;
+  packingDate: string;
+  expiryDate: string;
+  batchNumber: string;
+  status: RepackingStatus;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+  items: RepackingOutputItem[];
+}
+
+export interface CreateRepackingOutputItemInput {
+  productId?: number;
+  unitId?: string;
+  unitName?: string;
+  barcode?: string;
+  packWeight: number;
+  packCount: number;
+  retailPrice?: number;
+}
+
+export interface CreateRepackingInput {
+  repackDate: string;
+  sourceProductId: number;
+  sourceQty: number;
+  measurePerUnit?: number;
+  measureUnit?: string;
+  wastageQty?: number;
+  packingCost?: number;
+  packingDate?: string;
+  expiryDate?: string;
+  batchNumber?: string;
+  notes?: string;
+  createdBy?: string;
+  updateOutputCostPrices?: boolean;
+  items: CreateRepackingOutputItemInput[];
+}
+
+export type ScrapBuyingStatus = 'temporary' | 'invoiced' | 'cancelled';
+
+export interface ScrapBuyingItem {
+  id: number;
+  voucherId: number;
+  productId: number;
+  sku: string;
+  productName: string;
+  nameAr?: string;
+  unit: string;
+  grossWeight: number;
+  deductionWeight: number;
+  deductionReason: string;
+  netWeight: number;
+  rate: number;
+  lineTotal: number;
+}
+
+export interface ScrapBuyingVoucher {
+  id: number;
+  voucherNumber: string;
+  buyingDate: string;
+  vendorId?: number | null;
+  vendorName: string;
+  sellerIdNumber: string;
+  sellerPhone: string;
+  vehiclePlate: string;
+  driverName: string;
+  subtotal: number;
+  paidAmount: number;
+  paymentType?: 'CASH' | 'BANK' | null;
+  linkedPaymentEntryId?: number | null;
+  linkedPaymentReference: string;
+  status: ScrapBuyingStatus;
+  linkedPurchaseId?: number | null;
+  linkedInvoiceNumber: string;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+  items: ScrapBuyingItem[];
+}
+
+export interface CreateScrapBuyingItemInput {
+  productId: number;
+  grossWeight: number;
+  deductionWeight?: number;
+  deductionReason?: string;
+  rate: number;
+}
+
+export interface CreateScrapBuyingInput {
+  buyingDate: string;
+  vendorId?: number | null;
+  vendorName?: string;
+  sellerIdNumber?: string;
+  sellerPhone?: string;
+  vehiclePlate?: string;
+  driverName?: string;
+  paidAmount?: number;
+  paymentType?: 'CASH' | 'BANK';
+  notes?: string;
+  createdBy?: string;
+  items: CreateScrapBuyingItemInput[];
+}
+
+export interface FinalizeScrapBuyingInput {
+  voucherIds: number[];
+  supplierInvoiceNumber: string;
+  invoiceDate?: string;
+  taxRate?: number;
+  notes?: string;
+}
+
+export type CashbookSettlementType = 'ON_ACCOUNT' | 'AGAINST_REF' | 'ADVANCE';
+
+export interface CashbookBillAllocation {
+  id: number;
+  cashbookEntryId: number;
+  voucherType: 'SALE' | 'PURCHASE';
+  voucherId: number;
+  voucherNumber: string;
+  allocatedAmount: number;
+  createdAt: string;
+}
+
+export interface CashbookBillAllocationInput {
+  voucherType: 'SALE' | 'PURCHASE';
+  voucherId: number;
+  voucherNumber: string;
+  allocatedAmount: number;
+}
+
 export interface CashbookEntry {
   id: number;
   entryDate: string;
@@ -700,6 +935,8 @@ export interface CashbookEntry {
   amount: number;
   reference: string;
   employeeName?: string;
+  settlementType?: CashbookSettlementType;
+  allocations?: CashbookBillAllocation[];
   createdBy: string;
   createdAt: string;
 }
@@ -900,6 +1137,8 @@ export interface CreateCashbookEntryInput {
   amount: number;
   reference?: string;
   employeeName?: string;
+  settlementType?: CashbookSettlementType;
+  allocations?: CashbookBillAllocationInput[];
   createdBy: string;
 }
 
@@ -913,6 +1152,7 @@ export type PrintDocumentType =
   | 'sales-return'
   | 'purchase-invoice'
   | 'purchase-return'
+  | 'goods-receipt'
   | 'kot'
   | 'ledger-statement'
   | 'shift-report'
@@ -993,6 +1233,9 @@ export type VoucherNumberType =
   | 'salesReturn'
   | 'purchase'
   | 'purchaseReturn'
+  | 'goodsReceipt'
+  | 'repacking'
+  | 'scrapBuying'
   | 'salesOrder'
   | 'salesQuotation'
   | 'warrantyClaim'

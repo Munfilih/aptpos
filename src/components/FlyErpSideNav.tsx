@@ -14,6 +14,7 @@ import {
   QrCode,
   Receipt,
   RotateCcw,
+  Scale,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -177,6 +178,20 @@ export const FlyErpSideNav: React.FC<FlyErpSideNavProps> = ({
           tab: 'purchase-history',
         },
         {
+          id: 'goods-receipt',
+          label: 'Goods Receipt (GRN)',
+          labelAr: 'استلام البضائع',
+          icon: Package,
+          tab: 'goods-receipt',
+        },
+        {
+          id: 'scrap-buying',
+          label: 'Temporary Buying',
+          labelAr: 'الشراء المؤقت',
+          icon: Scale,
+          tab: 'scrap-buying',
+        },
+        {
           id: 'purchase-return-register',
           label: 'Purchase Return',
           labelAr: 'مرتجع مشتريات',
@@ -204,6 +219,13 @@ export const FlyErpSideNav: React.FC<FlyErpSideNavProps> = ({
           labelAr: isFlyErp ? 'الخدمات' : 'المخزون',
           icon: Package,
           tab: 'inventory',
+        },
+        {
+          id: 'repacking',
+          label: 'Repacking',
+          labelAr: 'إعادة التعبئة',
+          icon: Package,
+          tab: 'repacking',
         },
         {
           id: 'barcode-print',

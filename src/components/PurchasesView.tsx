@@ -17,6 +17,7 @@ import {
   Save
 } from 'lucide-react';
 import type {
+  GoodsReceipt,
   PaperWidth,
   Product,
   PurchaseEntry,
@@ -30,6 +31,8 @@ import { createPrintTemplateJob, createVoucherTemplateJob, printTemplateJob } fr
 import { getPrintDocumentFormat } from '../printTemplates/catalog';
 import type { PrintDocumentData, PrintTemplateJob } from '../printTemplates/types';
 import { useLanguage } from '../i18n/LanguageContext';
+import { getPurchaseEffectiveStatus } from '../utils/saleBalances';
+import { PurchasePrintSummaryModal } from './PurchasePrintSummaryModal';
 import { AppDateInput } from './AppDateInput';
 import { resolveDateBounds, toLocalDateKey, type DateFilter } from '../utils/dateFilters';
 import { matchesSearchTerms, tokenizeSearchTerms as tokenizeProductSearch } from '../utils/searchTerms';
@@ -67,6 +70,10 @@ interface PurchasesViewProps {
   }) => Promise<unknown>;
   onEditProduct?: (product: Product) => void;
   onAddProduct?: (barcode: string) => void;
+  prefillGoodsReceipts?: GoodsReceipt[] | null;
+  onClearPrefillGoodsReceipts?: () => void;
+  onRefreshGoodsReceipts?: () => Promise<void>;
+  onPayPurchase?: (purchase: PurchaseEntry, balanceDue: number) => void;
 }
 
 interface NewPurchaseItemRow {
@@ -157,11 +164,16 @@ const getPurchaseBalance = (
   returnVouchers: PurchaseReturnVoucher[]
 ) => Math.max(
   0,
-  purchase.total -
-    purchase.paidAmount -
-    returnVouchers
-      .filter((voucher) => voucher.purchaseId === purchase.id)
-      .reduce((sum, voucher) => sum + voucher.total, 0)
+  Number(
+    (
+      purchase.total -
+      purchase.paidAmount -
+      (purchase.cashbookSettledAmount ?? 0) -
+      returnVouchers
+        .filter((voucher) => voucher.purchaseId === purchase.id)
+        .reduce((sum, voucher) => sum + voucher.total, 0)
+    ).toFixed(2)
+  )
 );
 const salesPartyKey = (sale?: Sale) =>
   `customer:${sale?.customerId ?? (sale?.customerName || 'walk-in')}`;
@@ -293,6 +305,10 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
   onCreatePurchaseReturn,
   onEditProduct,
   onAddProduct,
+  prefillGoodsReceipts,
+  onClearPrefillGoodsReceipts,
+  onRefreshGoodsReceipts,
+  onPayPurchase,
 }) => {
   const { t, isRtl } = useLanguage();
   const c = isRtl ? 'ر.س ' : (settings.currencySymbol || 'SAR ');
@@ -315,6 +331,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
   const createProductButtonRef = useRef<HTMLButtonElement>(null);
   const cancelUnknownBarcodeButtonRef = useRef<HTMLButtonElement>(null);
   const [selectedPurchase, setSelectedPurchase] = useState<PurchaseEntry | null>(null);
+  const [printSummaryPurchase, setPrintSummaryPurchase] = useState<PurchaseEntry | null>(null);
   const [productHistoryProduct, setProductHistoryProduct] = useState<Product | null>(null);
   const [historyPartyFilter, setHistoryPartyFilter] = useState('ALL');
   const [productHistoryTab, setProductHistoryTab] = useState<ProductHistoryTab>('purchases');
@@ -390,6 +407,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
   const [isPaid, setIsPaid] = useState(false);
   const [partialPaymentAmount, setPartialPaymentAmount] = useState('');
   const [notes, setNotes] = useState('');
+  const [sourceGoodsReceiptIds, setSourceGoodsReceiptIds] = useState<number[]>([]);
   const [items, setItems] = useState<NewPurchaseItemRow[]>(createPurchaseRows);
   const [productSearchOpenRowId, setProductSearchOpenRowId] = useState<number | null>(null);
   const [columnWidths, setColumnWidths] = useState<Record<PurchaseColumn, number>>(
@@ -470,6 +488,73 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
     if (!row) return;
     window.requestAnimationFrame(() => barcodeInputRefs.current.get(row.rowId)?.focus());
   };
+
+  useEffect(() => {
+    if (!prefillGoodsReceipts || prefillGoodsReceipts.length === 0) return;
+    const merged = new Map<
+      string,
+      { productId: number; unitId: string; quantity: number; unitCost: number; barcode: string; productName: string }
+    >();
+    for (const grn of prefillGoodsReceipts) {
+      for (const item of grn.items) {
+        if (item.receivedQty <= 0) continue;
+        const key = `${item.productId}:${item.unitId || ''}`;
+        const existing = merged.get(key);
+        if (existing) {
+          existing.quantity = Number((existing.quantity + item.receivedQty).toFixed(6));
+        } else {
+          merged.set(key, {
+            productId: item.productId,
+            unitId: item.unitId || '',
+            quantity: item.receivedQty,
+            unitCost: item.unitCost || 0,
+            barcode: item.barcode || item.sku || '',
+            productName: item.productName,
+          });
+        }
+      }
+    }
+    const nextRows = createPurchaseRows();
+    Array.from(merged.values())
+      .slice(0, MAX_PURCHASE_ROWS)
+      .forEach((entry, index) => {
+        const product = products.find((candidate) => candidate.id === entry.productId);
+        const unit = getPurchaseUnit(product, entry.unitId);
+        const cost = entry.unitCost > 0 ? entry.unitCost : getPurchaseUnitCost(product, entry.unitId) ?? 0;
+        nextRows[index] = {
+          rowId: nextRows[index].rowId,
+          productId: entry.productId,
+          unitId: entry.unitId,
+          barcodeSearch: entry.barcode || product?.barcode || '',
+          productSearch: (isRtl && product?.nameAr) || product?.name || entry.productName,
+          selectedProductIndex: 0,
+          quantity: entry.quantity,
+          unitCost: cost > 0 ? Number(cost.toFixed(decimalPlaces)) : '',
+          taxRate: product?.taxRate ?? settings.taxRate,
+        };
+        void unit;
+      });
+
+    const firstVendorId = prefillGoodsReceipts.find((g) => g.vendorId && g.vendorId > 0)?.vendorId || 0;
+    const grnRefs = prefillGoodsReceipts.map((g) => g.grnNumber).join(', ');
+    const doRefs = prefillGoodsReceipts
+      .map((g) => g.deliveryNoteNumber)
+      .filter(Boolean)
+      .join(', ');
+    setEditingPurchase(null);
+    setVendorId(firstVendorId);
+    setVendorSearch(vendors.find((v) => v.id === firstVendorId)?.name || '');
+    setNotes([`GRN: ${grnRefs}`, doRefs ? `DO: ${doRefs}` : ''].filter(Boolean).join(' · '));
+    setSourceGoodsReceiptIds(prefillGoodsReceipts.map((g) => g.id));
+    setItems(nextRows);
+    setFormError(null);
+    setFormSuccess(
+      isRtl
+        ? `تم تحميل ${prefillGoodsReceipts.length} سند استلام بضائع (لن يتم تكرار إضافة المخزون).`
+        : `Loaded ${prefillGoodsReceipts.length} Goods Receipt(s) — stock already added will not be duplicated.`
+    );
+    onClearPrefillGoodsReceipts?.();
+  }, [prefillGoodsReceipts]);
 
   useEffect(() => {
     if (!formSuccess) return;
@@ -1419,6 +1504,20 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
     const activeElement = event.target instanceof HTMLElement ? event.target : null;
     const activeCell = activeElement?.closest<HTMLElement>('[data-purchase-grid-cell]');
     if (!activeCell) return;
+
+    if (
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      activeElement instanceof HTMLInputElement &&
+      activeElement.type === 'text'
+    ) {
+      const { selectionStart, selectionEnd, value } = activeElement;
+      const selectionCoversValue = selectionStart === 0 && selectionEnd === value.length;
+      const caretAtEdge =
+        selectionStart === selectionEnd &&
+        (event.key === 'ArrowLeft' ? selectionStart === 0 : selectionEnd === value.length);
+      if (!selectionCoversValue && !caretAtEdge) return;
+    }
+
     const activeColumn = activeCell.closest<HTMLElement>('td[data-purchase-column]')?.dataset.purchaseColumn;
 
     const currentCells = Array.from(
@@ -1790,6 +1889,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
       notes: notes.trim(),
       employeeName: employeeName.trim() || undefined,
       updateCostPrices: !bypassHighCostWarning,
+      ...(sourceGoodsReceiptIds.length > 0 ? { sourceGoodsReceiptIds } : {}),
       items: selectedItems.map((item) => {
         const unitFactor = getPurchaseUnit(
           products.find((candidate) => candidate.id === item.productId),
@@ -1852,7 +1952,12 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
           items: returnItems,
           notes: notes.trim(),
         });
-        await Promise.all([onRefreshPurchases(), onRefreshProducts()]);
+        await Promise.all([
+        onRefreshPurchases(),
+        onRefreshProducts(),
+        ...(onRefreshGoodsReceipts ? [onRefreshGoodsReceipts()] : []),
+      ]);
+      setSourceGoodsReceiptIds([]);
         resetPurchaseDraft();
         setFormSuccess(isRtl ? 'تم تسجيل مرتجع المشتريات.' : 'Purchase return recorded.');
         setSaving(false);
@@ -1908,7 +2013,12 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
         });
       }
 
-      await Promise.all([onRefreshPurchases(), onRefreshProducts()]);
+      await Promise.all([
+        onRefreshPurchases(),
+        onRefreshProducts(),
+        ...(onRefreshGoodsReceipts ? [onRefreshGoodsReceipts()] : []),
+      ]);
+      setSourceGoodsReceiptIds([]);
       setInvoiceNumber('');
       setVendorId(0);
       setVendorSearch('');
@@ -2184,6 +2294,15 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                     </span>
                   </div>
                   <div className="flex justify-end gap-2 border-t border-slate-100 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setPrintSummaryPurchase(p)}
+                      className="rounded border border-slate-200 p-1.5 text-slate-600 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                      title={isRtl ? 'طباعة فاتورة المشتريات' : 'Print purchase invoice'}
+                      aria-label={isRtl ? 'طباعة فاتورة المشتريات' : 'Print purchase invoice'}
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                    </button>
                     {onEditPurchase && (
                       <button
                         type="button"
@@ -2228,6 +2347,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                 <th className={`py-2.5 px-4 ${isRtl ? 'text-left' : 'text-right'}`}>{isRtl ? 'مبلغ الفاتورة' : 'Bill amount'}</th>
                 <th className="py-2.5 px-4">{isRtl ? 'حالة الدفع' : 'Payment Status'}</th>
                 <th className={`py-2.5 px-4 ${isRtl ? 'text-left' : 'text-right'}`}>{isRtl ? 'المبلغ المتبقي' : 'Balance amount'}</th>
+                <th className="py-2.5 px-2 text-center">{isRtl ? 'طباعة' : 'Print'}</th>
                 <th className="py-2.5 px-2 text-center">{isRtl ? 'تعديل' : 'Edit'}</th>
                 <th className="py-2.5 px-2 text-center">{isRtl ? 'حذف' : 'Delete'}</th>
               </tr>
@@ -2235,7 +2355,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
             <tbody className="divide-y divide-slate-100 text-xs">
               {filteredPurchases.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-500">
+                  <td colSpan={10} className="py-12 text-center text-slate-500">
                     {isRtl ? 'لا توجد أوامر شراء. اضغط "العودة إلى الشراء" لإضافة.' : 'No purchase orders recorded yet. Click "Back to Purchase" to receive stock.'}
                   </td>
                 </tr>
@@ -2265,22 +2385,53 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                       {c}{p.total.toFixed(2)}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <span className={`font-medium ${
-                        p.paymentStatus === 'PAID'
-                          ? 'text-emerald-700'
-                          : p.paymentStatus === 'PARTIAL'
-                          ? 'text-amber-700'
-                          : 'text-red-700'
-                      }`}>
-                        {p.paymentStatus === 'PAID'
-                          ? (isRtl ? 'مدفوع بالكامل' : 'Paid in Full')
-                          : p.paymentStatus === 'PARTIAL'
-                          ? (isRtl ? 'مدفوع جزئياً' : 'Partially Paid')
-                          : (isRtl ? 'معلق' : 'Pending')}
-                      </span>
+                      {(() => {
+                        const retTotal = purchaseReturnVouchers
+                          .filter((v) => v.purchaseId === p.id)
+                          .reduce((s, v) => s + v.total, 0);
+                        const effStatus = getPurchaseEffectiveStatus(p, retTotal);
+                        return (
+                          <span className={`font-medium ${
+                            effStatus === 'PAID'
+                              ? 'text-emerald-700'
+                              : effStatus === 'PARTIAL'
+                              ? 'text-amber-700'
+                              : 'text-red-700'
+                          }`}>
+                            {effStatus === 'PAID'
+                              ? (isRtl ? 'مدفوع بالكامل' : 'Paid in Full')
+                              : effStatus === 'PARTIAL'
+                              ? (isRtl ? 'مدفوع جزئياً' : 'Partially Paid')
+                              : (isRtl ? 'معلق' : 'Pending')}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className={`py-3 px-4 ${isRtl ? 'text-left' : 'text-right'} font-mono text-slate-700 whitespace-nowrap tabular-nums`}>
-                      {c}{getPurchaseBalance(p, purchaseReturnVouchers).toFixed(2)}
+                      <div className="inline-flex items-center gap-1.5">
+                        <span>{c}{getPurchaseBalance(p, purchaseReturnVouchers).toFixed(2)}</span>
+                        {onPayPurchase && getPurchaseBalance(p, purchaseReturnVouchers) > 0.005 && (
+                          <button
+                            type="button"
+                            onClick={() => onPayPurchase(p, getPurchaseBalance(p, purchaseReturnVouchers))}
+                            className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                            title={isRtl ? 'دفع هذه الفاتورة' : 'Pay this bill'}
+                          >
+                            {isRtl ? 'دفع' : 'Pay'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-2 py-3 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setPrintSummaryPurchase(p)}
+                        className="rounded border border-slate-200 p-1.5 text-slate-600 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                        title={isRtl ? 'طباعة فاتورة المشتريات' : 'Print purchase invoice'}
+                        aria-label={isRtl ? 'طباعة فاتورة المشتريات' : 'Print purchase invoice'}
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                      </button>
                     </td>
                     <td className="px-2 py-3 text-center">
                       {onEditPurchase && (
@@ -2755,10 +2906,34 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                           lineSubtotal === null
                             ? null
                             : lineSubtotal * (1 + (Number(item.taxRate) || 0) / 100);
+                        const isEntryRowDisabled =
+                          !product &&
+                          !item.productId &&
+                          index !== firstEmptyPurchaseRowIndex &&
+                          !item.barcodeSearch.trim() &&
+                          !item.productSearch.trim();
                         return (
                           <tr
                             key={item.rowId}
                             onKeyDown={(event) => navigatePurchaseGrid(index, event)}
+                            onPointerDown={(event) => {
+                              if (!isEntryRowDisabled || firstEmptyPurchaseRowIndex < 0) return;
+                              const firstEmptyRow = items[firstEmptyPurchaseRowIndex];
+                              if (!firstEmptyRow) return;
+                              const clickedColumn =
+                                event.target instanceof Element
+                                  ? event.target.closest<HTMLElement>('td[data-purchase-column]')?.dataset.purchaseColumn
+                                  : undefined;
+                              event.preventDefault();
+                              window.requestAnimationFrame(() => {
+                                const targetInput =
+                                  clickedColumn === 'name'
+                                    ? productSearchInputRefs.current.get(firstEmptyRow.rowId)
+                                    : barcodeInputRefs.current.get(firstEmptyRow.rowId) ||
+                                      productSearchInputRefs.current.get(firstEmptyRow.rowId);
+                                targetInput?.focus();
+                              });
+                            }}
                             className="hover:bg-slate-50/60"
                           >
                             <td
@@ -2781,7 +2956,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                                     else barcodeInputRefs.current.delete(item.rowId);
                                   }}
                                   type="text"
-                                  disabled={!product && index !== firstEmptyPurchaseRowIndex}
+                                  disabled={isEntryRowDisabled}
                                   value={item.barcodeSearch}
                                   onFocus={(event) => event.currentTarget.select()}
                                   onChange={(event) =>
@@ -2831,7 +3006,7 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                                     else productSearchInputRefs.current.delete(item.rowId);
                                   }}
                                   type="text"
-                                  disabled={!product && index !== firstEmptyPurchaseRowIndex}
+                                  disabled={isEntryRowDisabled}
                                   value={item.productSearch}
                                   onFocus={(event) => {
                                     event.currentTarget.select();
@@ -3350,6 +3525,17 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
         </section>
       )}
 
+      {/* Purchase Print Summary & Template Selection Modal */}
+      {printSummaryPurchase && (
+        <PurchasePrintSummaryModal
+          purchase={printSummaryPurchase}
+          voucherNumber={formatPurchaseVoucherNumber(printSummaryPurchase.id)}
+          balanceDue={getPurchaseBalance(printSummaryPurchase, purchaseReturnVouchers)}
+          settings={settings}
+          onClose={() => setPrintSummaryPurchase(null)}
+        />
+      )}
+
       {/* View Detail Modal */}
       {selectedPurchase && (
         <div
@@ -3370,13 +3556,28 @@ const PurchasesViewInner: React.FC<PurchasesViewProps> = ({
                     : `Vendor: ${selectedPurchase.vendorName} · Received ${selectedPurchase.receivedDate}`}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedPurchase(null)}
-                className="p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedPurchase;
+                    setSelectedPurchase(null);
+                    setPrintSummaryPurchase(target);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                  title={isRtl ? 'طباعة فاتورة المشتريات' : 'Print purchase invoice'}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'طباعة' : 'Print'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPurchase(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="p-5 space-y-4 text-xs">
