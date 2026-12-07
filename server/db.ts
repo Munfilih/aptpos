@@ -9,8 +9,15 @@ import {
 } from './sqliteAdapter';
 
 type Database = CompatibleDatabase;
+import { DEFAULT_DELIVERY_PLATFORMS } from '../src/types/pos';
 import type {
   Customer,
+  DeliveryPlatform,
+  RestaurantFloor,
+  RestaurantTable,
+  RunningOrder,
+  RunningOrderItem,
+  RunningOrderStatus,
   CashbookBillAllocation,
   CashbookBillAllocationInput,
   CashbookEntry,
@@ -612,6 +619,7 @@ function initSchema(database: Database): void {
       product_name TEXT NOT NULL DEFAULT '',
       name_ar TEXT,
       unit TEXT NOT NULL DEFAULT 'Kg',
+      units_per_base REAL NOT NULL DEFAULT 1,
       gross_weight REAL NOT NULL,
       deduction_weight REAL NOT NULL DEFAULT 0,
       deduction_reason TEXT NOT NULL DEFAULT '',
@@ -1013,6 +1021,7 @@ function initSchema(database: Database): void {
     'ALTER TABLE sales_quotations ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE purchases ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE sales_return_vouchers ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE scrap_buying_items ADD COLUMN units_per_base REAL NOT NULL DEFAULT 1',
     'ALTER TABLE purchase_return_vouchers ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE cashbook_entries ADD COLUMN employee_name TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN name_ar TEXT DEFAULT ""',
@@ -1029,7 +1038,54 @@ function initSchema(database: Database): void {
     'ALTER TABLE sales ADD COLUMN invoice_date TEXT',
     'ALTER TABLE sales ADD COLUMN app_screen_mode TEXT NOT NULL DEFAULT "pos"',
     'ALTER TABLE sales ADD COLUMN order_type TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales ADD COLUMN delivery_platform_id TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales ADD COLUMN delivery_platform_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales ADD COLUMN delivery_order_ref TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales ADD COLUMN delivery_commission_percent REAL NOT NULL DEFAULT 0',
+    'ALTER TABLE sales ADD COLUMN delivery_commission_amount REAL NOT NULL DEFAULT 0',
+    'ALTER TABLE sales ADD COLUMN delivery_commission_vat_amount REAL NOT NULL DEFAULT 0',
+    'ALTER TABLE sales ADD COLUMN table_name TEXT NOT NULL DEFAULT ""',
+    'ALTER TABLE sales ADD COLUMN waiter_name TEXT NOT NULL DEFAULT ""',
+    `CREATE TABLE IF NOT EXISTS restaurant_floors (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      name_ar TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0
+    )`,
+    `CREATE TABLE IF NOT EXISTS restaurant_tables (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      floor_id INTEGER NOT NULL,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      seats INTEGER NOT NULL DEFAULT 4,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1
+    )`,
+    `CREATE TABLE IF NOT EXISTS running_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_number TEXT NOT NULL,
+      table_id INTEGER,
+      order_type TEXT NOT NULL DEFAULT 'dine_in',
+      delivery_platform_id TEXT NOT NULL DEFAULT '',
+      delivery_platform_name TEXT NOT NULL DEFAULT '',
+      delivery_order_ref TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      waiter_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'NEW',
+      notes TEXT NOT NULL DEFAULT '',
+      items_json TEXT NOT NULL DEFAULT '[]',
+      subtotal REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL DEFAULT 0,
+      bill_printed INTEGER NOT NULL DEFAULT 0,
+      kot_printed_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_sale_id INTEGER
+    )`,
     'ALTER TABLE inventory_options ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE inventory_options ADD COLUMN hide_from_catalogue INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE inventory_options ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE sale_returns ADD COLUMN voucher_id INTEGER',
     'ALTER TABLE sale_returns ADD COLUMN tax_refund_amount REAL NOT NULL DEFAULT 0',
     'ALTER TABLE cashbook_entries ADD COLUMN payment_type TEXT',
@@ -1054,6 +1110,9 @@ function initSchema(database: Database): void {
     'ALTER TABLE products ADD COLUMN default_report_unit_id TEXT NOT NULL DEFAULT ""',
     'ALTER TABLE products ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1',
     'ALTER TABLE products ADD COLUMN merged_into_product_id INTEGER',
+    'ALTER TABLE products ADD COLUMN show_in_sales INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE products ADD COLUMN show_in_purchase INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE products ADD COLUMN platform_prices TEXT NOT NULL DEFAULT "{}"',
     'ALTER TABLE sale_items ADD COLUMN warranty_duration INTEGER',
     'ALTER TABLE sale_items ADD COLUMN warranty_unit TEXT DEFAULT ""',
     'ALTER TABLE sale_items ADD COLUMN warranty_expires_at TEXT DEFAULT ""',
@@ -1876,8 +1935,42 @@ function mapProductRow(row: unknown[]): Product {
     defaultReportUnitId: row[27] ? String(row[27]) : '',
     isActive: row[28] === undefined || row[28] === null ? true : Number(row[28]) !== 0,
     mergedIntoProductId: row[29] !== undefined && row[29] !== null ? Number(row[29]) : null,
+    showInSales: row[30] === undefined || row[30] === null ? true : Number(row[30]) !== 0,
+    showInPurchase: row[31] === undefined || row[31] === null ? true : Number(row[31]) !== 0,
+    platformPrices: (() => {
+      if (!row[32] || typeof row[32] !== 'string') return undefined;
+      try {
+        const parsed = JSON.parse(row[32]);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const out: Record<string, number> = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            const num = Number(v);
+            if (k && Number.isFinite(num) && num >= 0) out[k] = Number(num.toFixed(2));
+          }
+          return Object.keys(out).length > 0 ? out : undefined;
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+      return undefined;
+    })(),
     additionalBarcodes: [],
   };
+}
+
+function normalizePlatformPrices(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (!cleanKey) continue;
+    if (raw === '' || raw === null || raw === undefined) continue;
+    const num = Number(raw);
+    if (Number.isFinite(num) && num >= 0) {
+      out[cleanKey] = Number(num.toFixed(2));
+    }
+  }
+  return out;
 }
 
 function normalizeDefaultUnitId(
@@ -1916,7 +2009,7 @@ export async function listProducts(filters?: {
 }): Promise<Product[]> {
   const database = await getDb();
   const res = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, is_active, merged_into_product_id
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, is_active, merged_into_product_id, show_in_sales, show_in_purchase, platform_prices
      FROM products ORDER BY name ASC`
   );
   if (!res[0]) return [];
@@ -2012,9 +2105,9 @@ export async function listInventoryOptions(): Promise<InventoryOption[]> {
   }
   insert.free();
   const result = database.exec(
-    `SELECT id, type, value, image_data, is_default
+    `SELECT id, type, value, image_data, is_default, hide_from_catalogue, sort_order
      FROM inventory_options
-     ORDER BY type, value COLLATE NOCASE`
+     ORDER BY type, CASE WHEN sort_order > 0 THEN 0 ELSE 1 END, sort_order ASC, value COLLATE NOCASE`
   );
   if (addedProductOption) saveDatabase();
   return (result[0]?.values || []).map((row) => ({
@@ -2023,13 +2116,43 @@ export async function listInventoryOptions(): Promise<InventoryOption[]> {
     value: String(row[2]),
     imageData: String(row[3] || ''),
     isDefault: Boolean(row[4]),
+    hideFromCatalogue: Boolean(row[5]),
+    sortOrder: Number(row[6] || 0),
   }));
+}
+
+export async function reorderInventoryOptions(
+  type: unknown,
+  orderedIds: unknown
+): Promise<InventoryOption[]> {
+  if (!isInventoryOptionType(type)) throw new Error('Invalid inventory option type.');
+  if (!Array.isArray(orderedIds)) throw new Error('orderedIds must be an array.');
+  const database = await getDb();
+  database.run('BEGIN TRANSACTION');
+  try {
+    orderedIds.forEach((rawId, idx) => {
+      const id = Number(rawId);
+      if (Number.isInteger(id) && id > 0) {
+        database.run(
+          'UPDATE inventory_options SET sort_order = ? WHERE id = ? AND type = ?',
+          [idx + 1, id, type]
+        );
+      }
+    });
+    database.run('COMMIT');
+  } catch (error) {
+    database.run('ROLLBACK');
+    throw error;
+  }
+  saveDatabase();
+  return listInventoryOptions();
 }
 
 export async function createInventoryOption(input: {
   type: unknown;
   value: unknown;
   imageData?: unknown;
+  hideFromCatalogue?: unknown;
 }): Promise<InventoryOption> {
   const database = await getDb();
   if (!isInventoryOptionType(input.type)) throw new Error('Invalid inventory option type.');
@@ -2037,6 +2160,7 @@ export async function createInventoryOption(input: {
   const imageData = input.type === 'category'
     ? normalizeCategoryImageData(input.imageData)
     : '';
+  const hideFromCatalogue = input.type === 'category' && input.hideFromCatalogue === true;
   const duplicate = database.exec(
     'SELECT id FROM inventory_options WHERE type = ? AND LOWER(value) = LOWER(?)',
     [input.type, value]
@@ -2045,21 +2169,21 @@ export async function createInventoryOption(input: {
     throw new Error('An option with this value already exists.');
   }
   database.run(
-    'INSERT INTO inventory_options (type, value, image_data) VALUES (?, ?, ?)',
-    [input.type, value, imageData]
+    'INSERT INTO inventory_options (type, value, image_data, hide_from_catalogue) VALUES (?, ?, ?, ?)',
+    [input.type, value, imageData, hideFromCatalogue ? 1 : 0]
   );
   const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
   saveDatabase();
-  return { id, type: input.type, value, imageData, isDefault: false };
+  return { id, type: input.type, value, imageData, isDefault: false, hideFromCatalogue };
 }
 
 export async function updateInventoryOption(
   id: number,
-  input: { value: unknown; imageData?: unknown; isDefault?: unknown }
+  input: { value: unknown; imageData?: unknown; isDefault?: unknown; hideFromCatalogue?: unknown }
 ): Promise<InventoryOption | null> {
   const database = await getDb();
   const result = database.exec(
-    'SELECT type, value, image_data, is_default FROM inventory_options WHERE id = ?',
+    'SELECT type, value, image_data, is_default, hide_from_catalogue FROM inventory_options WHERE id = ?',
     [id]
   );
   const row = result[0]?.values[0];
@@ -2071,6 +2195,9 @@ export async function updateInventoryOption(
   const imageData = type === 'category'
     ? normalizeCategoryImageData(input.imageData)
     : String(row[2] || '');
+  const hideFromCatalogue = type === 'category'
+    ? (input.hideFromCatalogue !== undefined ? Boolean(input.hideFromCatalogue) : Boolean(row[4]))
+    : false;
   const duplicate = database.exec(
     'SELECT id FROM inventory_options WHERE type = ? AND LOWER(value) = LOWER(?) AND id <> ?',
     [type, value, id]
@@ -2099,12 +2226,13 @@ export async function updateInventoryOption(
   }
   database.run(
     `UPDATE inventory_options
-     SET value = ?, image_data = ?, is_default = CASE
+     SET value = ?, image_data = ?, hide_from_catalogue = ?, is_default = CASE
        WHEN type IN ('taxRate', 'unit', 'category') AND ? = 1 THEN 1 ELSE is_default END
      WHERE id = ?`,
     [
       value,
       imageData,
+      hideFromCatalogue ? 1 : 0,
       supportsDefault && (input.isDefault === true || Boolean(row[3])) ? 1 : 0,
       id,
     ]
@@ -2116,6 +2244,7 @@ export async function updateInventoryOption(
     value,
     imageData,
     isDefault: supportsDefault && (input.isDefault === true || Boolean(row[3])),
+    hideFromCatalogue,
   };
 }
 
@@ -2191,8 +2320,8 @@ export async function createProduct(
   let newId: number;
   try {
     database.run(
-      `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, updated_at, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, updated_at, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, show_in_sales, show_in_purchase, platform_prices)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.sku.trim(),
         barcode,
@@ -2221,6 +2350,9 @@ export async function createProduct(
         normalizeDefaultUnitId(input.defaultSalesUnitId, multiUnits),
         normalizeDefaultUnitId(input.defaultPurchaseUnitId, multiUnits),
         normalizeDefaultUnitId(input.defaultReportUnitId, multiUnits),
+        input.showInSales === false ? 0 : 1,
+        input.showInPurchase === false ? 0 : 1,
+        JSON.stringify(normalizePlatformPrices(input.platformPrices)),
       ]
     );
     newId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
@@ -2233,7 +2365,7 @@ export async function createProduct(
   saveDatabase();
 
   const created = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, is_active, merged_into_product_id, show_in_sales, show_in_purchase, platform_prices
      FROM products WHERE id = ?`,
     [newId]
   );
@@ -2255,7 +2387,7 @@ export async function updateProduct(
   }
   const database = await getDb();
   const existingRes = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, is_active, merged_into_product_id, show_in_sales, show_in_purchase, platform_prices
      FROM products WHERE id = ?`,
     [id]
   );
@@ -2284,7 +2416,7 @@ export async function updateProduct(
   try {
     database.run(
       `UPDATE products
-       SET sku = ?, barcode = ?, name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, updated_at = ?, brand = ?, image_data = ?, image_path = ?, multi_units = ?, requires_itinerary = ?, enable_flavors = ?, flavors = ?, warranty_enabled = ?, warranty_duration = ?, warranty_unit = ?, warranty_terms = ?, fast_moving = ?, default_sales_unit_id = ?, default_purchase_unit_id = ?, default_report_unit_id = ?
+       SET sku = ?, barcode = ?, name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, updated_at = ?, brand = ?, image_data = ?, image_path = ?, multi_units = ?, requires_itinerary = ?, enable_flavors = ?, flavors = ?, warranty_enabled = ?, warranty_duration = ?, warranty_unit = ?, warranty_terms = ?, fast_moving = ?, default_sales_unit_id = ?, default_purchase_unit_id = ?, default_report_unit_id = ?, show_in_sales = ?, show_in_purchase = ?, platform_prices = ?
        WHERE id = ?`,
       [
         input.sku !== undefined ? input.sku.trim() : current.sku,
@@ -2343,6 +2475,17 @@ export async function updateProduct(
           input.defaultReportUnitId !== undefined ? input.defaultReportUnitId : current.defaultReportUnitId,
           multiUnits
         ),
+        input.showInSales !== undefined
+          ? (input.showInSales ? 1 : 0)
+          : (current.showInSales === false ? 0 : 1),
+        input.showInPurchase !== undefined
+          ? (input.showInPurchase ? 1 : 0)
+          : (current.showInPurchase === false ? 0 : 1),
+        JSON.stringify(
+          input.platformPrices !== undefined
+            ? normalizePlatformPrices(input.platformPrices)
+            : (current.platformPrices || {})
+        ),
         id,
       ]
     );
@@ -2356,7 +2499,7 @@ export async function updateProduct(
   saveDatabase();
 
   const updatedRes = database.exec(
-    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id
+    `SELECT id, sku, barcode, name, name_ar, category, cost_price, retail_price, stock, reorder_level, unit, updated_at, tax_rate, brand, image_data, image_path, multi_units, requires_itinerary, enable_flavors, flavors, warranty_enabled, warranty_duration, warranty_unit, warranty_terms, fast_moving, default_sales_unit_id, default_purchase_unit_id, default_report_unit_id, is_active, merged_into_product_id, show_in_sales, show_in_purchase, platform_prices
      FROM products WHERE id = ?`,
     [id]
   );
@@ -2869,7 +3012,33 @@ export async function getSettings(): Promise<StoreSettings> {
           ? 'sidebar-flyerp'
           : undefined
     ) as 'launcher' | 'sidebar-flyerp' | undefined,
-    allowNegativeStock: map.allowNegativeStock === 'true',
+    allowNegativeStock: map.allowNegativeStock !== 'false',
+    enableDeliveryPlatforms: map.enableDeliveryPlatforms === 'true',
+    enableTableManagement: map.enableTableManagement === 'true',
+    enableOrderManagement: map.enableOrderManagement === 'true',
+    deliveryPlatforms: (() => {
+      if (!map.deliveryPlatforms) return DEFAULT_DELIVERY_PLATFORMS;
+      try {
+        const parsed = JSON.parse(map.deliveryPlatforms);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter((item): item is DeliveryPlatform => Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string'))
+            .map((item) => ({
+              id: String(item.id).trim(),
+              name: String(item.name).trim(),
+              nameAr: item.nameAr ? String(item.nameAr).trim() : '',
+              color: typeof item.color === 'string' && item.color.trim() ? item.color.trim() : '#3b82f6',
+              commissionPercent: Math.max(0, Math.min(100, Number(item.commissionPercent) || 0)),
+              commissionVatPercent: Math.max(0, Math.min(100, Number(item.commissionVatPercent ?? 15) || 0)),
+              priceMarkupPercent: Math.max(0, Math.min(200, Number(item.priceMarkupPercent) || 0)),
+              enabled: item.enabled !== false,
+            }));
+        }
+      } catch {
+        // fallback to defaults
+      }
+      return DEFAULT_DELIVERY_PLATFORMS;
+    })(),
     roundTotalToFiveCents: map.roundTotalToFiveCents === 'true',
     autoPrintReceiptOnSale: map.autoPrintReceiptOnSale !== 'false',
     defaultReceiptAction: (map.defaultReceiptAction === 'done' ? 'done' : 'print') as 'print' | 'done',
@@ -2977,6 +3146,41 @@ export async function getSettings(): Promise<StoreSettings> {
   };
 }
 
+function ensureDeliveryPlatformCustomer(
+  database: Database,
+  platformName: string,
+  platformNameAr?: string
+): { id: number; name: string } | null {
+  const trimmedName = platformName.trim();
+  if (!trimmedName) return null;
+  const existing = database.exec(
+    'SELECT id, name FROM customers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1',
+    [trimmedName]
+  );
+  if (existing[0]?.values[0]) {
+    return {
+      id: Number(existing[0].values[0][0]),
+      name: String(existing[0].values[0][1]),
+    };
+  }
+  const now = new Date().toISOString();
+  database.run(
+    `INSERT INTO customers (
+      name, name_ar, phone, email, address,
+      building_no, street_name, district, city, postal_code, country,
+      vat_number, cr_number, credit_limit, credit_days, is_vendor, notes, created_at
+    ) VALUES (?, ?, '', '', '', '', '', '', '', '', 'Saudi Arabia', '', '', 0, 0, 0, ?, ?)`,
+    [
+      trimmedName,
+      (platformNameAr || '').trim(),
+      'Delivery Platform Receivable Ledger',
+      now,
+    ]
+  );
+  const newId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  return { id: newId, name: trimmedName };
+}
+
 export async function updateSettings(
   partial: Partial<StoreSettings>
 ): Promise<StoreSettings> {
@@ -3034,6 +3238,43 @@ export async function updateSettings(
     }
   }
   stmt.free();
+
+  if (partial.enableDeliveryPlatforms === true || partial.deliveryPlatforms !== undefined) {
+    const enabledRes = database.exec(
+      "SELECT value FROM settings WHERE key = 'enableDeliveryPlatforms'"
+    );
+    const isEnabled =
+      partial.enableDeliveryPlatforms !== undefined
+        ? partial.enableDeliveryPlatforms === true
+        : String(enabledRes[0]?.values[0]?.[0] || '') === 'true';
+    if (isEnabled) {
+      let platformsToEnsure: DeliveryPlatform[] = [];
+      if (Array.isArray(partial.deliveryPlatforms)) {
+        platformsToEnsure = partial.deliveryPlatforms;
+      } else {
+        const storedRes = database.exec(
+          "SELECT value FROM settings WHERE key = 'deliveryPlatforms'"
+        );
+        const raw = storedRes[0]?.values[0]?.[0];
+        if (typeof raw === 'string' && raw.trim()) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) platformsToEnsure = parsed as DeliveryPlatform[];
+          } catch {
+            platformsToEnsure = DEFAULT_DELIVERY_PLATFORMS;
+          }
+        } else {
+          platformsToEnsure = DEFAULT_DELIVERY_PLATFORMS;
+        }
+      }
+      for (const platform of platformsToEnsure) {
+        if (platform && typeof platform.name === 'string' && platform.name.trim()) {
+          ensureDeliveryPlatformCustomer(database, platform.name, platform.nameAr);
+        }
+      }
+    }
+  }
+
   saveDatabase();
   return getSettings();
 }
@@ -3231,7 +3472,10 @@ export async function listSales(): Promise<Sale[]> {
             subtotal, discount_type, discount_value, discount_amount,
             tax_rate, tax_amount, total, payment_method,
             amount_tendered, change_due, status, tax_type, customer_id, invoice_date,
-            app_screen_mode, employee_name, order_type
+            app_screen_mode, employee_name, order_type,
+            delivery_platform_id, delivery_platform_name, delivery_order_ref,
+            delivery_commission_percent, delivery_commission_amount, delivery_commission_vat_amount,
+            table_name, waiter_name
      FROM sales ORDER BY id DESC`
   );
 
@@ -3348,6 +3592,14 @@ export async function listSales(): Promise<Sale[]> {
         row[21] === 'dine_in' || row[21] === 'take_away' || row[21] === 'delivery'
           ? row[21]
           : undefined,
+      deliveryPlatformId: row[22] ? String(row[22]) : undefined,
+      deliveryPlatformName: row[23] ? String(row[23]) : undefined,
+      deliveryOrderRef: row[24] ? String(row[24]) : undefined,
+      deliveryCommissionPercent: row[25] ? Number(row[25]) : undefined,
+      deliveryCommissionAmount: row[26] ? Number(row[26]) : undefined,
+      deliveryCommissionVatAmount: row[27] ? Number(row[27]) : undefined,
+      tableName: row[28] ? String(row[28]) : undefined,
+      waiterName: row[29] ? String(row[29]) : undefined,
       customerName: String(row[4]),
       customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
       invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
@@ -3536,6 +3788,15 @@ export interface CreateSaleInput {
   invoiceNumber?: string;
   employeeName?: string;
   orderType?: 'dine_in' | 'take_away' | 'delivery' | '';
+  deliveryPlatformId?: string;
+  deliveryPlatformName?: string;
+  deliveryOrderRef?: string;
+  deliveryCommissionPercent?: number;
+  deliveryCommissionAmount?: number;
+  deliveryCommissionVatAmount?: number;
+  tableName?: string;
+  waiterName?: string;
+  runningOrderId?: number | null;
   discountType: 'percent' | 'fixed';
   discountValue: number;
   paymentMethod: PaymentMethod;
@@ -4045,7 +4306,29 @@ export async function createSale(input: CreateSaleInput): Promise<{
   }
   let customerId: number | null = null;
   let customerName = (input.customerName || '').trim() || 'Walk-in Customer';
-  if (input.customerId !== undefined && input.customerId !== null) {
+  const deliveryPlatformId = (input.deliveryPlatformId || '').trim();
+  const matchedPlatform = deliveryPlatformId
+    ? (settings.deliveryPlatforms || []).find((p) => p.id === deliveryPlatformId)
+    : undefined;
+  const deliveryPlatformName =
+    (input.deliveryPlatformName || '').trim() || matchedPlatform?.name || '';
+  const deliveryOrderRef = (input.deliveryOrderRef || '').trim();
+  const isDeliveryPlatformReceivable = Boolean(
+    deliveryPlatformName &&
+    input.paymentMethod.trim().toLowerCase() === deliveryPlatformName.trim().toLowerCase()
+  );
+
+  if (isDeliveryPlatformReceivable) {
+    const platformCustomer = ensureDeliveryPlatformCustomer(
+      database,
+      deliveryPlatformName,
+      matchedPlatform?.nameAr
+    );
+    if (platformCustomer) {
+      customerId = platformCustomer.id;
+      customerName = platformCustomer.name;
+    }
+  } else if (input.customerId !== undefined && input.customerId !== null) {
     if (!Number.isInteger(input.customerId) || input.customerId <= 0) {
       throw new Error('Selected customer is invalid.');
     }
@@ -4059,7 +4342,8 @@ export async function createSale(input: CreateSaleInput): Promise<{
     customerId = Number(customerRes[0].values[0][0]);
     customerName = String(customerRes[0].values[0][1]);
   }
-  const isCreditInvoice = input.paymentMethod.toUpperCase() === 'CREDIT';
+  const isCreditInvoice =
+    input.paymentMethod.toUpperCase() === 'CREDIT' || isDeliveryPlatformReceivable;
   if (isCreditInvoice && customerId === null) {
     throw new Error('Select a customer for a credit invoice.');
   }
@@ -4185,13 +4469,40 @@ export async function createSale(input: CreateSaleInput): Promise<{
       ? input.orderType
       : '';
 
+  const deliveryCommissionPercent = deliveryPlatformId
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          Number(
+            input.deliveryCommissionPercent !== undefined
+              ? input.deliveryCommissionPercent
+              : (matchedPlatform?.commissionPercent ?? 0)
+          ) || 0
+        )
+      )
+    : 0;
+  const deliveryCommissionVatPct = matchedPlatform?.commissionVatPercent ?? 15;
+  const deliveryCommissionAmount = deliveryPlatformId
+    ? Number(((total * deliveryCommissionPercent) / 100).toFixed(2))
+    : 0;
+  const deliveryCommissionVatAmount = deliveryPlatformId
+    ? Number(((deliveryCommissionAmount * deliveryCommissionVatPct) / 100).toFixed(2))
+    : 0;
+
+  const tableName = (input.tableName || '').trim();
+  const waiterName = (input.waiterName || '').trim();
+
   database.run(
     `INSERT INTO sales (
       receipt_number, created_at, cashier_name, customer_name, customer_id, invoice_date,
       subtotal, discount_type, discount_value, discount_amount,
       tax_rate, tax_type, tax_amount, total, payment_method,
-      amount_tendered, change_due, status, app_screen_mode, employee_name, order_type
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      amount_tendered, change_due, status, app_screen_mode, employee_name, order_type,
+      delivery_platform_id, delivery_platform_name, delivery_order_ref,
+      delivery_commission_percent, delivery_commission_amount, delivery_commission_vat_amount,
+      table_name, waiter_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       receiptNumber,
       now,
@@ -4214,11 +4525,25 @@ export async function createSale(input: CreateSaleInput): Promise<{
       appScreenMode,
       (input.employeeName || '').trim(),
       normalizedOrderType,
+      deliveryPlatformId,
+      deliveryPlatformName,
+      deliveryOrderRef,
+      deliveryCommissionPercent,
+      deliveryCommissionAmount,
+      deliveryCommissionVatAmount,
+      tableName,
+      waiterName,
     ]
   );
 
   const idRes = database.exec('SELECT last_insert_rowid()');
   const saleId = Number(idRes[0].values[0][0]);
+  if (input.runningOrderId && Number.isInteger(input.runningOrderId) && input.runningOrderId > 0) {
+    database.run(
+      `UPDATE running_orders SET completed_sale_id = ?, status = 'SERVED', updated_at = ? WHERE id = ?`,
+      [saleId, now, input.runningOrderId]
+    );
+  }
 
   const saleItems: SaleItem[] = [];
   const warrantyBaseDate = invoiceDate || now;
@@ -4313,6 +4638,14 @@ export async function createSale(input: CreateSaleInput): Promise<{
     createdAt: now,
     cashierName: settings.cashierName,
     orderType: normalizedOrderType || undefined,
+    deliveryPlatformId: deliveryPlatformId || undefined,
+    deliveryPlatformName: deliveryPlatformName || undefined,
+    deliveryOrderRef: deliveryOrderRef || undefined,
+    deliveryCommissionPercent: deliveryCommissionPercent || undefined,
+    deliveryCommissionAmount: deliveryCommissionAmount || undefined,
+    deliveryCommissionVatAmount: deliveryCommissionVatAmount || undefined,
+    tableName: tableName || undefined,
+    waiterName: waiterName || undefined,
     customerName,
     customerId,
     invoiceDate,
@@ -9666,6 +9999,8 @@ export interface ImportProductRow {
   stock: number;
   reorderLevel?: number;
   unit?: string;
+  enableFlavors?: boolean;
+  flavors?: ProductFlavor[];
 }
 
 export async function importProducts(
@@ -9718,6 +10053,10 @@ export async function importProducts(
         const stock = Number(row.stock) || 0;
         const reorderLevel = Math.max(0, Number(row.reorderLevel ?? 5));
         const unit = (row.unit || 'ea').trim();
+        const hasFlavorsField = Array.isArray(row.flavors) || row.enableFlavors !== undefined;
+        const normalizedFlavors = normalizeProductFlavors(row.flavors);
+        const importedEnableFlavors =
+          normalizedFlavors.length > 0 ? 1 : row.enableFlavors === true ? 1 : 0;
 
         const existing =
           skuMap.get(sku.toLowerCase()) || (barcode ? barcodeMap.get(barcode.toLowerCase()) : undefined);
@@ -9730,9 +10069,17 @@ export async function importProducts(
           existing?.additionalBarcodes || []
         );
         if (existing) {
-          // Update existing product (update Arabic name, prices, tax rate, and details)
+          // Update existing product (update Arabic name, prices, tax rate, flavors if provided, and details)
+          const nextEnableFlavors = hasFlavorsField
+            ? importedEnableFlavors
+            : existing.enableFlavors
+              ? 1
+              : 0;
+          const nextFlavorsJson = hasFlavorsField
+            ? JSON.stringify(normalizedFlavors)
+            : JSON.stringify(existing.flavors || []);
           database.run(
-            `UPDATE products SET name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, barcode = ?, updated_at = ? WHERE id = ?`,
+            `UPDATE products SET name = ?, name_ar = ?, category = ?, cost_price = ?, retail_price = ?, tax_rate = ?, stock = ?, reorder_level = ?, unit = ?, barcode = ?, enable_flavors = ?, flavors = ?, updated_at = ? WHERE id = ?`,
             [
               name,
               nameAr || existing.nameAr || '',
@@ -9744,6 +10091,8 @@ export async function importProducts(
               reorderLevel,
               unit,
               barcode,
+              nextEnableFlavors,
+              nextFlavorsJson,
               now,
               existing.id,
             ]
@@ -9752,9 +10101,24 @@ export async function importProducts(
         } else {
           // Insert new product
           database.run(
-            `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [sku, barcode, name, nameAr, category, costPrice, retailPrice, taxRate, stock, reorderLevel, unit, now]
+            `INSERT INTO products (sku, barcode, name, name_ar, category, cost_price, retail_price, tax_rate, stock, reorder_level, unit, enable_flavors, flavors, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              sku,
+              barcode,
+              name,
+              nameAr,
+              category,
+              costPrice,
+              retailPrice,
+              taxRate,
+              stock,
+              reorderLevel,
+              unit,
+              importedEnableFlavors,
+              JSON.stringify(normalizedFlavors),
+              now,
+            ]
           );
           imported++;
         }
@@ -10577,6 +10941,14 @@ export async function listSalesPage(options: ListSalesPageOptions): Promise<{
         row[21] === 'dine_in' || row[21] === 'take_away' || row[21] === 'delivery'
           ? row[21]
           : undefined,
+      deliveryPlatformId: row[22] ? String(row[22]) : undefined,
+      deliveryPlatformName: row[23] ? String(row[23]) : undefined,
+      deliveryOrderRef: row[24] ? String(row[24]) : undefined,
+      deliveryCommissionPercent: row[25] ? Number(row[25]) : undefined,
+      deliveryCommissionAmount: row[26] ? Number(row[26]) : undefined,
+      deliveryCommissionVatAmount: row[27] ? Number(row[27]) : undefined,
+      tableName: row[28] ? String(row[28]) : undefined,
+      waiterName: row[29] ? String(row[29]) : undefined,
       customerName: String(row[4]),
       customerId: row[17] === null || row[17] === undefined ? null : Number(row[17]),
       invoiceDate: String(row[18] || String(row[2]).slice(0, 10)),
@@ -12510,12 +12882,13 @@ function mapScrapBuyingItemRow(row: unknown[]): ScrapBuyingItem {
     productName: String(row[4] || ''),
     nameAr: row[5] ? String(row[5]) : undefined,
     unit: String(row[6] || 'Kg'),
-    grossWeight: Number(row[7] || 0),
-    deductionWeight: Number(row[8] || 0),
-    deductionReason: String(row[9] || ''),
-    netWeight: Number(row[10] || 0),
-    rate: Number(row[11] || 0),
-    lineTotal: Number(row[12] || 0),
+    unitsPerBase: Number(row[7] || 1) > 0 ? Number(row[7]) : 1,
+    grossWeight: Number(row[8] || 0),
+    deductionWeight: Number(row[9] || 0),
+    deductionReason: String(row[10] || ''),
+    netWeight: Number(row[11] || 0),
+    rate: Number(row[12] || 0),
+    lineTotal: Number(row[13] || 0),
   };
 }
 
@@ -12566,7 +12939,7 @@ export async function listScrapBuyings(): Promise<ScrapBuyingVoucher[]> {
   if (!headerRes[0]?.values.length) return [];
 
   const itemsRes = database.exec(
-    `SELECT id, scrap_buying_id, product_id, sku, product_name, name_ar, unit,
+    `SELECT id, scrap_buying_id, product_id, sku, product_name, name_ar, unit, units_per_base,
             gross_weight, deduction_weight, deduction_reason, net_weight, rate, line_total
      FROM scrap_buying_items
      ORDER BY id ASC`
@@ -12599,7 +12972,7 @@ export async function getScrapBuyingById(id: number): Promise<ScrapBuyingVoucher
   if (!headerRes[0]?.values.length) return null;
 
   const itemsRes = database.exec(
-    `SELECT id, scrap_buying_id, product_id, sku, product_name, name_ar, unit,
+    `SELECT id, scrap_buying_id, product_id, sku, product_name, name_ar, unit, units_per_base,
             gross_weight, deduction_weight, deduction_reason, net_weight, rate, line_total
      FROM scrap_buying_items
      WHERE scrap_buying_id = ?
@@ -12642,6 +13015,7 @@ export async function createScrapBuying(input: CreateScrapBuyingInput): Promise<
     productName: string;
     nameAr: string | null;
     unit: string;
+    unitsPerBase: number;
     grossWeight: number;
     deductionWeight: number;
     deductionReason: string;
@@ -12681,12 +13055,18 @@ export async function createScrapBuying(input: CreateScrapBuyingInput): Promise<
       throw new Error('Rate cannot be negative.');
     }
     const lineTotal = Number((netWeight * rate).toFixed(2));
+    const resolvedUnit = (rawItem.unit || '').trim() || String(pRes[0].values[0][3] || 'Kg');
+    const resolvedUnitsPerBase =
+      Number.isFinite(Number(rawItem.unitsPerBase)) && Number(rawItem.unitsPerBase) > 0
+        ? Number(Number(rawItem.unitsPerBase).toFixed(6))
+        : 1;
     resolvedItems.push({
       productId,
       sku: String(pRes[0].values[0][0] || ''),
       productName: String(pRes[0].values[0][1] || ''),
       nameAr: pRes[0].values[0][2] ? String(pRes[0].values[0][2]) : null,
-      unit: String(pRes[0].values[0][3] || 'Kg'),
+      unit: resolvedUnit,
+      unitsPerBase: resolvedUnitsPerBase,
       grossWeight,
       deductionWeight,
       deductionReason: (rawItem.deductionReason || '').trim(),
@@ -12764,9 +13144,9 @@ export async function createScrapBuying(input: CreateScrapBuyingInput): Promise<
   for (const it of resolvedItems) {
     database.run(
       `INSERT INTO scrap_buying_items (
-        scrap_buying_id, product_id, sku, product_name, name_ar, unit,
+        scrap_buying_id, product_id, sku, product_name, name_ar, unit, units_per_base,
         gross_weight, deduction_weight, deduction_reason, net_weight, rate, line_total
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         voucherId,
         it.productId,
@@ -12774,6 +13154,7 @@ export async function createScrapBuying(input: CreateScrapBuyingInput): Promise<
         it.productName,
         it.nameAr,
         it.unit,
+        it.unitsPerBase,
         it.grossWeight,
         it.deductionWeight,
         it.deductionReason,
@@ -12783,21 +13164,23 @@ export async function createScrapBuying(input: CreateScrapBuyingInput): Promise<
       ]
     );
 
-    // Stage 1: increment stock immediately by Net Weight and update weighted average cost if rate > 0
+    // Stage 1: increment stock in product's base unit (netWeight * unitsPerBase) and update weighted avg cost
+    const baseNetQty = Number((it.netWeight * it.unitsPerBase).toFixed(6));
+    const baseUnitRate = it.unitsPerBase > 0 ? it.rate / it.unitsPerBase : it.rate;
     const existingQty = Math.max(0, it.currentStock);
-    const newQty = existingQty + it.netWeight;
-    if (it.rate > 0 && newQty > 0) {
+    const newQty = existingQty + baseNetQty;
+    if (baseUnitRate > 0 && newQty > 0) {
       const avgCost = Number(
-        ((existingQty * it.currentCost + it.netWeight * it.rate) / newQty).toFixed(4)
+        ((existingQty * it.currentCost + baseNetQty * baseUnitRate) / newQty).toFixed(4)
       );
       database.run(
         'UPDATE products SET stock = stock + ?, cost_price = ?, updated_at = ? WHERE id = ?',
-        [it.netWeight, avgCost, now, it.productId]
+        [baseNetQty, avgCost, now, it.productId]
       );
     } else {
       database.run(
         'UPDATE products SET stock = stock + ?, updated_at = ? WHERE id = ?',
-        [it.netWeight, now, it.productId]
+        [baseNetQty, now, it.productId]
       );
     }
   }
@@ -12948,12 +13331,15 @@ export async function finalizeScrapBuyings(
 
   const purchaseId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
 
-  // Insert purchase_items WITHOUT incrementing products.stock (stock was already added in Stage 1)
+  // Insert purchase_items in base unit WITHOUT incrementing products.stock (stock was already added in Stage 1)
   for (const it of allItems) {
+    const upb = it.unitsPerBase > 0 ? it.unitsPerBase : 1;
+    const baseQty = Number((it.netWeight * upb).toFixed(6));
+    const baseCost = Number((it.rate / upb).toFixed(4));
     database.run(
       `INSERT INTO purchase_items (purchase_id, product_id, sku, product_name, quantity, unit_cost, line_total)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [purchaseId, it.productId, it.sku, it.productName, it.netWeight, it.rate, it.lineTotal]
+      [purchaseId, it.productId, it.sku, it.productName, baseQty, baseCost, it.lineTotal]
     );
   }
 
@@ -13019,11 +13405,13 @@ export async function cancelScrapBuying(id: number): Promise<ScrapBuyingVoucher>
 
   const now = new Date().toISOString();
 
-  // Reverse stock added in Stage 1
+  // Reverse stock added in Stage 1 (in product's base unit)
   for (const it of existing.items) {
+    const upb = it.unitsPerBase > 0 ? it.unitsPerBase : 1;
+    const baseNetQty = Number((it.netWeight * upb).toFixed(6));
     database.run(
       'UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ?',
-      [it.netWeight, now, it.productId]
+      [baseNetQty, now, it.productId]
     );
   }
 
@@ -13043,4 +13431,498 @@ export async function cancelScrapBuying(id: number): Promise<ScrapBuyingVoucher>
   const cancelled = await getScrapBuyingById(id);
   if (!cancelled) throw new Error('Failed to reload cancelled scrap buying voucher.');
   return cancelled;
+}
+
+// ============================================================
+// RESTAURANT TABLE MANAGEMENT & RUNNING ORDER MANAGEMENT
+// ============================================================
+
+function ensureDefaultRestaurantFloorAndTables(database: Database): void {
+  const floorRes = database.exec('SELECT COUNT(*) FROM restaurant_floors');
+  const floorCount = Number(floorRes[0]?.values[0]?.[0] || 0);
+  if (floorCount > 0) return;
+
+  database.run(
+    'INSERT INTO restaurant_floors (name, name_ar, sort_order) VALUES (?, ?, ?)',
+    ['Main Hall', 'الصالة الرئيسية', 1]
+  );
+  const floorId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  for (let i = 1; i <= 8; i++) {
+    database.run(
+      'INSERT INTO restaurant_tables (floor_id, code, name, seats, sort_order, is_active) VALUES (?, ?, ?, ?, ?, 1)',
+      [floorId, `T${i}`, `Table ${i}`, 4, i]
+    );
+  }
+  saveDatabase();
+}
+
+export async function listRestaurantFloors(): Promise<RestaurantFloor[]> {
+  const database = await getDb();
+  ensureDefaultRestaurantFloorAndTables(database);
+  const res = database.exec(
+    'SELECT id, name, name_ar, sort_order FROM restaurant_floors ORDER BY sort_order ASC, id ASC'
+  );
+  return (res[0]?.values || []).map((row) => ({
+    id: Number(row[0]),
+    name: String(row[1]),
+    nameAr: row[2] ? String(row[2]) : '',
+    sortOrder: Number(row[3] || 0),
+  }));
+}
+
+export async function createRestaurantFloor(input: {
+  name: unknown;
+  nameAr?: unknown;
+}): Promise<RestaurantFloor> {
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (!name) throw new Error('Floor / Zone name is required.');
+  const nameAr = typeof input.nameAr === 'string' ? input.nameAr.trim() : '';
+  const database = await getDb();
+  const maxRes = database.exec('SELECT COALESCE(MAX(sort_order), 0) FROM restaurant_floors');
+  const nextOrder = Number(maxRes[0]?.values[0]?.[0] || 0) + 1;
+  database.run(
+    'INSERT INTO restaurant_floors (name, name_ar, sort_order) VALUES (?, ?, ?)',
+    [name, nameAr, nextOrder]
+  );
+  const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  saveDatabase();
+  return { id, name, nameAr, sortOrder: nextOrder };
+}
+
+export async function updateRestaurantFloor(
+  id: number,
+  input: { name?: unknown; nameAr?: unknown }
+): Promise<RestaurantFloor | null> {
+  const database = await getDb();
+  const existing = database.exec(
+    'SELECT id, name, name_ar, sort_order FROM restaurant_floors WHERE id = ?',
+    [id]
+  );
+  const row = existing[0]?.values[0];
+  if (!row) return null;
+  const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : String(row[1]);
+  const nameAr = typeof input.nameAr === 'string' ? input.nameAr.trim() : String(row[2] || '');
+  database.run('UPDATE restaurant_floors SET name = ?, name_ar = ? WHERE id = ?', [name, nameAr, id]);
+  saveDatabase();
+  return { id, name, nameAr, sortOrder: Number(row[3] || 0) };
+}
+
+export async function deleteRestaurantFloor(id: number): Promise<void> {
+  const database = await getDb();
+  const activeOrders = database.exec(
+    `SELECT COUNT(*) FROM running_orders ro
+     JOIN restaurant_tables rt ON rt.id = ro.table_id
+     WHERE rt.floor_id = ? AND ro.completed_sale_id IS NULL`,
+    [id]
+  );
+  if (Number(activeOrders[0]?.values[0]?.[0] || 0) > 0) {
+    throw new Error('Cannot delete a floor that has active occupied tables.');
+  }
+  database.run('DELETE FROM restaurant_tables WHERE floor_id = ?', [id]);
+  database.run('DELETE FROM restaurant_floors WHERE id = ?', [id]);
+  saveDatabase();
+}
+
+export async function listRestaurantTables(): Promise<RestaurantTable[]> {
+  const database = await getDb();
+  ensureDefaultRestaurantFloorAndTables(database);
+  const res = database.exec(
+    'SELECT id, floor_id, code, name, seats, sort_order, is_active FROM restaurant_tables WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
+  );
+  return (res[0]?.values || []).map((row) => ({
+    id: Number(row[0]),
+    floorId: Number(row[1]),
+    code: String(row[2]),
+    name: String(row[3]),
+    seats: Number(row[4] || 4),
+    sortOrder: Number(row[5] || 0),
+    isActive: Number(row[6]) !== 0,
+  }));
+}
+
+export async function createRestaurantTable(input: {
+  floorId: unknown;
+  code: unknown;
+  name?: unknown;
+  seats?: unknown;
+}): Promise<RestaurantTable> {
+  const floorId = Number(input.floorId);
+  const code = typeof input.code === 'string' ? input.code.trim() : '';
+  if (!Number.isInteger(floorId) || floorId <= 0) throw new Error('Valid floor is required.');
+  if (!code) throw new Error('Table code is required.');
+  const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : code;
+  const seats = Math.max(1, Math.min(50, Math.round(Number(input.seats) || 4)));
+  const database = await getDb();
+  const maxRes = database.exec(
+    'SELECT COALESCE(MAX(sort_order), 0) FROM restaurant_tables WHERE floor_id = ?',
+    [floorId]
+  );
+  const nextOrder = Number(maxRes[0]?.values[0]?.[0] || 0) + 1;
+  database.run(
+    'INSERT INTO restaurant_tables (floor_id, code, name, seats, sort_order, is_active) VALUES (?, ?, ?, ?, ?, 1)',
+    [floorId, code, name, seats, nextOrder]
+  );
+  const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  saveDatabase();
+  return { id, floorId, code, name, seats, sortOrder: nextOrder, isActive: true };
+}
+
+export async function bulkCreateRestaurantTables(input: {
+  floorId: unknown;
+  prefix?: unknown;
+  startNumber?: unknown;
+  count?: unknown;
+  seats?: unknown;
+}): Promise<RestaurantTable[]> {
+  const floorId = Number(input.floorId);
+  if (!Number.isInteger(floorId) || floorId <= 0) throw new Error('Valid floor is required.');
+  const prefix = typeof input.prefix === 'string' && input.prefix.trim() ? input.prefix.trim() : 'T';
+  const start = Math.max(1, Math.round(Number(input.startNumber) || 1));
+  const count = Math.max(1, Math.min(50, Math.round(Number(input.count) || 5)));
+  const seats = Math.max(1, Math.min(50, Math.round(Number(input.seats) || 4)));
+  const database = await getDb();
+  const maxRes = database.exec(
+    'SELECT COALESCE(MAX(sort_order), 0) FROM restaurant_tables WHERE floor_id = ?',
+    [floorId]
+  );
+  let nextOrder = Number(maxRes[0]?.values[0]?.[0] || 0);
+  const created: RestaurantTable[] = [];
+  for (let i = 0; i < count; i++) {
+    const num = start + i;
+    const code = `${prefix}${num}`;
+    const name = `Table ${num}`;
+    nextOrder += 1;
+    database.run(
+      'INSERT INTO restaurant_tables (floor_id, code, name, seats, sort_order, is_active) VALUES (?, ?, ?, ?, ?, 1)',
+      [floorId, code, name, seats, nextOrder]
+    );
+    const id = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+    created.push({ id, floorId, code, name, seats, sortOrder: nextOrder, isActive: true });
+  }
+  saveDatabase();
+  return created;
+}
+
+export async function updateRestaurantTable(
+  id: number,
+  input: { floorId?: unknown; code?: unknown; name?: unknown; seats?: unknown }
+): Promise<RestaurantTable | null> {
+  const database = await getDb();
+  const res = database.exec(
+    'SELECT id, floor_id, code, name, seats, sort_order, is_active FROM restaurant_tables WHERE id = ?',
+    [id]
+  );
+  const row = res[0]?.values[0];
+  if (!row) return null;
+  const floorId = input.floorId !== undefined ? Number(input.floorId) : Number(row[1]);
+  const code = typeof input.code === 'string' && input.code.trim() ? input.code.trim() : String(row[2]);
+  const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : String(row[3]);
+  const seats = input.seats !== undefined ? Math.max(1, Math.min(50, Math.round(Number(input.seats) || 4))) : Number(row[4]);
+  database.run(
+    'UPDATE restaurant_tables SET floor_id = ?, code = ?, name = ?, seats = ? WHERE id = ?',
+    [floorId, code, name, seats, id]
+  );
+  saveDatabase();
+  return { id, floorId, code, name, seats, sortOrder: Number(row[5] || 0), isActive: Number(row[6]) !== 0 };
+}
+
+export async function deleteRestaurantTable(id: number): Promise<void> {
+  const database = await getDb();
+  const active = database.exec(
+    'SELECT COUNT(*) FROM running_orders WHERE table_id = ? AND completed_sale_id IS NULL',
+    [id]
+  );
+  if (Number(active[0]?.values[0]?.[0] || 0) > 0) {
+    throw new Error('Cannot delete a table that currently has an open order.');
+  }
+  database.run('DELETE FROM restaurant_tables WHERE id = ?', [id]);
+  saveDatabase();
+}
+
+function normalizeRunningOrderStatus(value: unknown): RunningOrderStatus {
+  if (value === 'PREPARING' || value === 'READY' || value === 'SERVED') return value;
+  return 'NEW';
+}
+
+function mapRunningOrderRow(row: unknown[]): RunningOrder {
+  let items: RunningOrderItem[] = [];
+  try {
+    const parsed = JSON.parse(String(row[11] || '[]'));
+    if (Array.isArray(parsed)) items = parsed as RunningOrderItem[];
+  } catch {
+    items = [];
+  }
+  return {
+    id: Number(row[0]),
+    orderNumber: String(row[1]),
+    tableId: row[2] === null || row[2] === undefined ? null : Number(row[2]),
+    orderType:
+      row[3] === 'take_away' || row[3] === 'delivery' ? row[3] : 'dine_in',
+    deliveryPlatformId: row[4] ? String(row[4]) : undefined,
+    deliveryPlatformName: row[5] ? String(row[5]) : undefined,
+    deliveryOrderRef: row[6] ? String(row[6]) : undefined,
+    customerName: String(row[7] || ''),
+    waiterName: String(row[8] || ''),
+    status: normalizeRunningOrderStatus(row[9]),
+    notes: row[10] ? String(row[10]) : undefined,
+    items,
+    subtotal: Number(row[12] || 0),
+    taxAmount: Number(row[13] || 0),
+    total: Number(row[14] || 0),
+    billPrinted: Number(row[15]) === 1,
+    kotPrintedAt: row[16] ? String(row[16]) : undefined,
+    createdAt: String(row[17]),
+    updatedAt: String(row[18]),
+    tableCode: row[19] ? String(row[19]) : undefined,
+    tableName: row[20] ? String(row[20]) : undefined,
+    floorName: row[21] ? String(row[21]) : undefined,
+  };
+}
+
+export async function listRunningOrders(): Promise<RunningOrder[]> {
+  const database = await getDb();
+  const res = database.exec(
+    `SELECT ro.id, ro.order_number, ro.table_id, ro.order_type,
+            ro.delivery_platform_id, ro.delivery_platform_name, ro.delivery_order_ref,
+            ro.customer_name, ro.waiter_name, ro.status, ro.notes, ro.items_json,
+            ro.subtotal, ro.tax_amount, ro.total, ro.bill_printed, ro.kot_printed_at,
+            ro.created_at, ro.updated_at,
+            rt.code, rt.name, rf.name
+     FROM running_orders ro
+     LEFT JOIN restaurant_tables rt ON rt.id = ro.table_id
+     LEFT JOIN restaurant_floors rf ON rf.id = rt.floor_id
+     WHERE ro.completed_sale_id IS NULL
+     ORDER BY ro.created_at ASC`
+  );
+  return (res[0]?.values || []).map(mapRunningOrderRow);
+}
+
+export async function saveRunningOrder(input: {
+  id?: number | null;
+  tableId?: number | null;
+  orderType?: 'dine_in' | 'take_away' | 'delivery';
+  deliveryPlatformId?: string;
+  deliveryPlatformName?: string;
+  deliveryOrderRef?: string;
+  customerName?: string;
+  waiterName?: string;
+  status?: RunningOrderStatus;
+  notes?: string;
+  items: RunningOrderItem[];
+  subtotal: number;
+  taxAmount: number;
+  total: number;
+  markKotSent?: boolean;
+}): Promise<RunningOrder> {
+  const database = await getDb();
+  const now = new Date().toISOString();
+  const items = Array.isArray(input.items) ? input.items : [];
+  if (items.length === 0) throw new Error('Order must contain at least one item.');
+
+  const finalItems: RunningOrderItem[] = input.markKotSent
+    ? items.map((it) => ({ ...it, kotSentQuantity: it.quantity }))
+    : items;
+
+  const tableId = input.tableId && Number.isInteger(Number(input.tableId)) && Number(input.tableId) > 0
+    ? Number(input.tableId)
+    : null;
+  const orderType =
+    input.orderType === 'take_away' || input.orderType === 'delivery'
+      ? input.orderType
+      : 'dine_in';
+
+  let existingId = input.id && Number.isInteger(Number(input.id)) && Number(input.id) > 0
+    ? Number(input.id)
+    : null;
+
+  // If saving to a table that already has an open order, update that open order instead of duplicating
+  if (!existingId && tableId) {
+    const existingForTable = database.exec(
+      'SELECT id FROM running_orders WHERE table_id = ? AND completed_sale_id IS NULL LIMIT 1',
+      [tableId]
+    );
+    if (existingForTable[0]?.values[0]) {
+      existingId = Number(existingForTable[0].values[0][0]);
+    }
+  }
+
+  if (existingId) {
+    database.run(
+      `UPDATE running_orders
+       SET table_id = ?, order_type = ?, delivery_platform_id = ?, delivery_platform_name = ?,
+           delivery_order_ref = ?, customer_name = ?, waiter_name = ?,
+           status = COALESCE(?, status), notes = ?, items_json = ?,
+           subtotal = ?, tax_amount = ?, total = ?,
+           kot_printed_at = CASE WHEN ? = 1 THEN ? ELSE kot_printed_at END,
+           updated_at = ?
+       WHERE id = ?`,
+      [
+        tableId,
+        orderType,
+        (input.deliveryPlatformId || '').trim(),
+        (input.deliveryPlatformName || '').trim(),
+        (input.deliveryOrderRef || '').trim(),
+        (input.customerName || '').trim(),
+        (input.waiterName || '').trim(),
+        input.status || null,
+        (input.notes || '').trim(),
+        JSON.stringify(finalItems),
+        Number(input.subtotal || 0),
+        Number(input.taxAmount || 0),
+        Number(input.total || 0),
+        input.markKotSent ? 1 : 0,
+        now,
+        now,
+        existingId,
+      ]
+    );
+  } else {
+    const countRes = database.exec('SELECT COALESCE(MAX(id), 0) FROM running_orders');
+    const seq = Number(countRes[0]?.values[0]?.[0] || 0) + 1;
+    const orderNumber = `ORD-${String(seq).padStart(4, '0')}`;
+    database.run(
+      `INSERT INTO running_orders (
+        order_number, table_id, order_type, delivery_platform_id, delivery_platform_name,
+        delivery_order_ref, customer_name, waiter_name, status, notes, items_json,
+        subtotal, tax_amount, total, bill_printed, kot_printed_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      [
+        orderNumber,
+        tableId,
+        orderType,
+        (input.deliveryPlatformId || '').trim(),
+        (input.deliveryPlatformName || '').trim(),
+        (input.deliveryOrderRef || '').trim(),
+        (input.customerName || '').trim(),
+        (input.waiterName || '').trim(),
+        normalizeRunningOrderStatus(input.status),
+        (input.notes || '').trim(),
+        JSON.stringify(finalItems),
+        Number(input.subtotal || 0),
+        Number(input.taxAmount || 0),
+        Number(input.total || 0),
+        input.markKotSent ? now : '',
+        now,
+        now,
+      ]
+    );
+    existingId = Number(database.exec('SELECT last_insert_rowid()')[0].values[0][0]);
+  }
+
+  saveDatabase();
+  const orders = await listRunningOrders();
+  const saved = orders.find((o) => o.id === existingId);
+  if (!saved) throw new Error('Failed to reload saved running order.');
+  return saved;
+}
+
+export async function updateRunningOrderStatus(
+  id: number,
+  status: RunningOrderStatus
+): Promise<RunningOrder | null> {
+  const database = await getDb();
+  const now = new Date().toISOString();
+  database.run(
+    'UPDATE running_orders SET status = ?, updated_at = ? WHERE id = ? AND completed_sale_id IS NULL',
+    [normalizeRunningOrderStatus(status), now, id]
+  );
+  saveDatabase();
+  const orders = await listRunningOrders();
+  return orders.find((o) => o.id === id) || null;
+}
+
+export async function markRunningOrderBillPrinted(id: number): Promise<RunningOrder | null> {
+  const database = await getDb();
+  const now = new Date().toISOString();
+  database.run(
+    'UPDATE running_orders SET bill_printed = 1, updated_at = ? WHERE id = ? AND completed_sale_id IS NULL',
+    [now, id]
+  );
+  saveDatabase();
+  const orders = await listRunningOrders();
+  return orders.find((o) => o.id === id) || null;
+}
+
+export async function transferRunningOrderTable(
+  orderId: number,
+  targetTableId: number
+): Promise<RunningOrder> {
+  const database = await getDb();
+  const occupied = database.exec(
+    'SELECT id FROM running_orders WHERE table_id = ? AND completed_sale_id IS NULL AND id <> ? LIMIT 1',
+    [targetTableId, orderId]
+  );
+  if (occupied[0]?.values[0]) {
+    throw new Error('Target table is already occupied. Use Merge Tables instead.');
+  }
+  const now = new Date().toISOString();
+  database.run(
+    `UPDATE running_orders SET table_id = ?, order_type = 'dine_in', updated_at = ? WHERE id = ? AND completed_sale_id IS NULL`,
+    [targetTableId, now, orderId]
+  );
+  saveDatabase();
+  const orders = await listRunningOrders();
+  const updated = orders.find((o) => o.id === orderId);
+  if (!updated) throw new Error('Running order not found.');
+  return updated;
+}
+
+export async function mergeRunningOrders(
+  sourceOrderId: number,
+  targetOrderId: number
+): Promise<RunningOrder> {
+  if (sourceOrderId === targetOrderId) {
+    throw new Error('Choose two different orders to merge.');
+  }
+  const orders = await listRunningOrders();
+  const source = orders.find((o) => o.id === sourceOrderId);
+  const target = orders.find((o) => o.id === targetOrderId);
+  if (!source || !target) throw new Error('One or both running orders were not found.');
+
+  const mergedMap = new Map<string, RunningOrderItem>();
+  for (const it of [...target.items, ...source.items]) {
+    const key = `${it.productId}::${it.unitId || ''}::${it.flavor || ''}::${it.unitPrice}`;
+    const existing = mergedMap.get(key);
+    if (existing) {
+      mergedMap.set(key, {
+        ...existing,
+        quantity: Number((existing.quantity + it.quantity).toFixed(4)),
+        kotSentQuantity: Number(((existing.kotSentQuantity || 0) + (it.kotSentQuantity || 0)).toFixed(4)),
+      });
+    } else {
+      mergedMap.set(key, { ...it });
+    }
+  }
+  const mergedItems = Array.from(mergedMap.values());
+  const subtotal = Number((target.subtotal + source.subtotal).toFixed(2));
+  const taxAmount = Number((target.taxAmount + source.taxAmount).toFixed(2));
+  const total = Number((target.total + source.total).toFixed(2));
+
+  const database = await getDb();
+  const now = new Date().toISOString();
+  database.run('BEGIN TRANSACTION');
+  try {
+    database.run(
+      `UPDATE running_orders
+       SET items_json = ?, subtotal = ?, tax_amount = ?, total = ?, updated_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(mergedItems), subtotal, taxAmount, total, now, targetOrderId]
+    );
+    database.run('DELETE FROM running_orders WHERE id = ?', [sourceOrderId]);
+    database.run('COMMIT');
+  } catch (error) {
+    database.run('ROLLBACK');
+    throw error;
+  }
+  saveDatabase();
+  const refreshed = await listRunningOrders();
+  const updated = refreshed.find((o) => o.id === targetOrderId);
+  if (!updated) throw new Error('Failed to reload merged order.');
+  return updated;
+}
+
+export async function deleteRunningOrder(id: number): Promise<void> {
+  const database = await getDb();
+  database.run('DELETE FROM running_orders WHERE id = ? AND completed_sale_id IS NULL', [id]);
+  saveDatabase();
 }

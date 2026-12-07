@@ -159,6 +159,7 @@ import {
   updateCashbookEntry,
   updateProduct,
   updateInventoryOption,
+  reorderInventoryOptions,
   updatePurchase,
   updateSale,
   updateSaleInvoice,
@@ -171,6 +172,22 @@ import {
   setCashbookOpeningBalance,
   setLedgerOpeningBalance,
   openCashierShift,
+  listRestaurantFloors,
+  createRestaurantFloor,
+  updateRestaurantFloor,
+  deleteRestaurantFloor,
+  listRestaurantTables,
+  createRestaurantTable,
+  bulkCreateRestaurantTables,
+  updateRestaurantTable,
+  deleteRestaurantTable,
+  listRunningOrders,
+  saveRunningOrder,
+  updateRunningOrderStatus,
+  markRunningOrderBillPrinted,
+  transferRunningOrderTable,
+  mergeRunningOrders,
+  deleteRunningOrder,
 } from './server/db';
 import { getLocalLanAddresses } from './server/systemIdentity';
 import {
@@ -1047,6 +1064,7 @@ async function startServer(): Promise<Server> {
     if (pathname.startsWith('/api/goods-receipts')) return 'purchases';
     if (pathname.startsWith('/api/repackings')) return 'inventory';
     if (pathname.startsWith('/api/scrap-buying')) return 'purchases';
+    if (pathname.startsWith('/api/restaurant')) return 'restaurant';
     if (pathname.startsWith('/api/purchases')) return 'purchases';
     if (pathname.startsWith('/api/customers')) return 'customers';
     if (pathname.startsWith('/api/vendors')) return 'vendors';
@@ -2461,6 +2479,15 @@ async function startServer(): Promise<Server> {
     }
   });
 
+  app.put('/api/inventory-options/reorder', async (req, res) => {
+    try {
+      const { type, orderedIds } = req.body || {};
+      res.json(await reorderInventoryOptions(type, orderedIds));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
   app.put('/api/inventory-options/:id', async (req, res) => {
     try {
       const option = await updateInventoryOption(Number(req.params.id), req.body || {});
@@ -3669,6 +3696,172 @@ async function startServer(): Promise<Server> {
     try {
       const cancelled = await cancelScrapBuying(Number(req.params.id));
       res.json(cancelled);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ============================================================
+  // RESTAURANT TABLE MANAGEMENT & RUNNING ORDERS API
+  // ============================================================
+
+  app.get('/api/restaurant/floors', async (_req, res) => {
+    try {
+      res.json(await listRestaurantFloors());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/restaurant/floors', async (req, res) => {
+    try {
+      res.status(201).json(await createRestaurantFloor(req.body || {}));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/restaurant/floors/:id', async (req, res) => {
+    try {
+      const updated = await updateRestaurantFloor(Number(req.params.id), req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Floor not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/restaurant/floors/:id', async (req, res) => {
+    try {
+      await deleteRestaurantFloor(Number(req.params.id));
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/restaurant/tables', async (_req, res) => {
+    try {
+      res.json(await listRestaurantTables());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/restaurant/tables', async (req, res) => {
+    try {
+      res.status(201).json(await createRestaurantTable(req.body || {}));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/restaurant/tables/bulk', async (req, res) => {
+    try {
+      res.status(201).json(await bulkCreateRestaurantTables(req.body || {}));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/restaurant/tables/:id', async (req, res) => {
+    try {
+      const updated = await updateRestaurantTable(Number(req.params.id), req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Table not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/restaurant/tables/:id', async (req, res) => {
+    try {
+      await deleteRestaurantTable(Number(req.params.id));
+      res.json({ deleted: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/restaurant/orders', async (_req, res) => {
+    try {
+      res.json(await listRunningOrders());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/restaurant/orders', async (req, res) => {
+    try {
+      res.status(201).json(await saveRunningOrder(req.body || {}));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/restaurant/orders/:id/status', async (req, res) => {
+    try {
+      const updated = await updateRunningOrderStatus(Number(req.params.id), req.body?.status);
+      if (!updated) {
+        res.status(404).json({ error: 'Running order not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/restaurant/orders/:id/bill-printed', async (req, res) => {
+    try {
+      const updated = await markRunningOrderBillPrinted(Number(req.params.id));
+      if (!updated) {
+        res.status(404).json({ error: 'Running order not found.' });
+        return;
+      }
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/restaurant/orders/:id/transfer', async (req, res) => {
+    try {
+      const targetTableId = Number(req.body?.targetTableId);
+      if (!Number.isInteger(targetTableId) || targetTableId <= 0) {
+        res.status(400).json({ error: 'Valid target table is required.' });
+        return;
+      }
+      res.json(await transferRunningOrderTable(Number(req.params.id), targetTableId));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/restaurant/orders/merge', async (req, res) => {
+    try {
+      const sourceOrderId = Number(req.body?.sourceOrderId);
+      const targetOrderId = Number(req.body?.targetOrderId);
+      if (!Number.isInteger(sourceOrderId) || !Number.isInteger(targetOrderId)) {
+        res.status(400).json({ error: 'Valid source and target order IDs are required.' });
+        return;
+      }
+      res.json(await mergeRunningOrders(sourceOrderId, targetOrderId));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/restaurant/orders/:id', async (req, res) => {
+    try {
+      await deleteRunningOrder(Number(req.params.id));
+      res.json({ deleted: true });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }

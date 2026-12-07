@@ -522,7 +522,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
     const cashierField = findField(/^(cashier|الكاشير)(\s*\/|$)/i);
     const paymentField = findField(/^(payment method|طريقة الدفع|payment|الدفع)(\s*\/|$)/i);
     const kotOrderTypeField = isKot
-      ? findField(/^(order type|نوع الطلب)(\s*\/|$)/i)
+      ? findField(/^(delivery app|منصة التوصيل|order type|نوع الطلب)(\s*\/|$)/i)
       : undefined;
     const customerDetailFields = data.fields.filter(
       (f) =>
@@ -578,8 +578,8 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
       .filter((idx) => idx !== itemColIndex && !(hasSerialColumn && idx === 0));
     const useTwoLineItems = !isKot && detailColIndices.length >= 2;
 
-    const dashedRule = '1px dashed #000000';
-    const dottedRule = '1px dotted #000000';
+    const dashedRule = '1px solid #000000';
+    const dottedRule = '1px solid #000000';
     const strongRule = '1.5px solid #000000';
 
     return (
@@ -598,7 +598,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           color: '#000000',
           fontFamily: RECEIPT_80MM_FONT,
           fontSize: '12px',
-          fontWeight: 400,
+          fontWeight: 600,
           lineHeight: 1.38,
           letterSpacing: '0',
           fontFeatureSettings: '"tnum" 1',
@@ -637,12 +637,12 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               </div>
             )}
             {fullCompanyAddress && (
-              <div style={{ fontSize: '0.86em', marginTop: '3px', lineHeight: 1.35, fontWeight: 400 }}>
+              <div style={{ fontSize: '0.88em', marginTop: '3px', lineHeight: 1.35, fontWeight: 600 }}>
                 {fullCompanyAddress}
               </div>
             )}
             {(data.companyPhone || data.companyEmail) && (
-              <div style={{ fontSize: '0.85em', marginTop: '2px', lineHeight: 1.3, fontWeight: 500 }}>
+              <div style={{ fontSize: '0.88em', marginTop: '2px', lineHeight: 1.3, fontWeight: 600 }}>
                 {[data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
               </div>
             )}
@@ -763,7 +763,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   gap: '4px',
                   padding: '5px 0',
                   borderBottom: strongRule,
-                  fontWeight: 400,
+                  fontWeight: 700,
                   fontSize: '0.88em',
                   textTransform: 'uppercase',
                   letterSpacing: '0.02em',
@@ -837,6 +837,12 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 borderBottom: strongRule,
               }}
             >
+              {isKot && data.columns.length === 2 && (
+                <colgroup>
+                  <col style={{ width: '82%' }} />
+                  <col style={{ width: '18%' }} />
+                </colgroup>
+              )}
               <thead>
                 <tr style={{ borderBottom: strongRule }}>
                   {data.columns.map((column, index) => (
@@ -845,7 +851,8 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       style={{
                         padding: '5px 2px',
                         textAlign: index === data.columns.length - 1 ? 'end' : 'start',
-                        fontWeight: 400,
+                        fontWeight: 700,
+                        whiteSpace: isKot && index === 1 ? 'nowrap' : undefined,
                       }}
                     >
                       <bdi dir="auto">{column}</bdi>
@@ -1110,21 +1117,45 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             {lbl('*** END OF KOT ***', '*** نهاية الطلب ***')}
           </footer>
         ) : (
-          data.footer && (
-            <footer
-              style={{
-                marginTop: '6px',
-                paddingTop: '6px',
-                borderTop: dashedRule,
-                textAlign: 'center',
-                fontSize: '0.88em',
-                fontWeight: 600,
-                whiteSpace: 'pre-line',
-              }}
-            >
-              {data.footer}
-            </footer>
-          )
+          <>
+            {data.footer && (
+              <footer
+                style={{
+                  marginTop: '6px',
+                  paddingTop: '6px',
+                  borderTop: dashedRule,
+                  textAlign: 'center',
+                  fontSize: '0.88em',
+                  fontWeight: 600,
+                  whiteSpace: 'pre-line',
+                }}
+              >
+                {data.footer}
+              </footer>
+            )}
+            {data.deliveryPlatformBanner && (
+              <div
+                style={{
+                  marginTop: '8px',
+                  padding: '7px 6px',
+                  backgroundColor: '#000000',
+                  color: '#ffffff',
+                  textAlign: 'center',
+                  fontSize: '1.35em',
+                  fontWeight: 900,
+                  letterSpacing: '0.06em',
+                  textTransform: 'uppercase',
+                  lineHeight: 1.25,
+                  WebkitPrintColorAdjust: 'exact',
+                  printColorAdjust: 'exact',
+                  breakInside: 'avoid',
+                  pageBreakInside: 'avoid',
+                }}
+              >
+                <bdi dir="auto">{data.deliveryPlatformBanner}</bdi>
+              </div>
+            )}
+          </>
         )}
       </article>
     );

@@ -26,6 +26,10 @@ import {
   SlidersHorizontal,
   Star,
   Scale,
+  BadgeCheck,
+  AlertTriangle,
+  UtensilsCrossed,
+  ClipboardList,
 } from 'lucide-react';
 import { APP_COMPONENTS } from '../types/pos';
 import type { AppComponentId, AppMenuType, AppScreenMode, SettingsSectionId, UserSession } from '../types/pos';
@@ -44,6 +48,8 @@ import { hasAnyModuleAccess, hasModuleAction } from '../utils/permissions';
 
 export type NavTab =
   | 'register'
+  | 'tables'
+  | 'orders-board'
   | 'sales-entry'
   | 'inventory'
   | 'barcode-print'
@@ -76,6 +82,7 @@ export interface LauncherSummaryData {
   currencySymbol: string;
   decimalPoints: number;
   storeName: string;
+  storeNameAr?: string;
   todaySalesTotal: number;
   todaySalesCount: number;
   todayCashSales: number;
@@ -162,6 +169,11 @@ interface TopBarProps {
   sideNavOpen?: boolean;
   onToggleSideNav?: () => void;
   billingInvoiceType?: 'B2B' | 'B2C';
+  billingInvoiceNumber?: string;
+  enableTableManagement?: boolean;
+  enableOrderManagement?: boolean;
+  occupiedTablesCount?: number;
+  activeRunningOrdersCount?: number;
   purchaseVoucherNumber?: string;
   purchaseVendor?: {
     name: string;
@@ -256,6 +268,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   sideNavOpen = true,
   onToggleSideNav,
   billingInvoiceType = 'B2C',
+  billingInvoiceNumber,
+  enableTableManagement = false,
+  enableOrderManagement = false,
+  occupiedTablesCount = 0,
+  activeRunningOrdersCount = 0,
   purchaseVoucherNumber,
   purchaseVendor,
   erpTickets,
@@ -264,6 +281,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCloseErpTicket,
 }) => {
   const { t, language, toggleLanguage } = useLanguage();
+  const businessDisplayName =
+    language === 'ar'
+      ? launcherSummary?.storeNameAr?.trim() || launcherSummary?.storeName?.trim() || appName
+      : launcherSummary?.storeName?.trim() || appName;
   const settingsSectionLabel: Record<SettingsSectionId, string> = {
     general: language === 'ar' ? 'عام' : 'General',
     business: language === 'ar' ? 'الأعمال' : 'Business',
@@ -1698,16 +1719,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span>apt<span className={appName === 'aptERP' ? 'text-violet-700' : appName === 'aptFlyERP' ? 'text-emerald-700' : 'text-blue-700'}>{appName.slice(3)}</span></span>
           </button>
           {activePageLabel && !(appScreenMode === 'erp' && activeTab === 'sales-entry' && !isLauncherVisible && erpTickets) && (
-            <span className="hidden truncate border-l border-slate-200 pl-2 text-xs font-medium text-slate-600 sm:inline sm:pl-3">
+            <span className="hidden truncate border-s border-slate-200 ps-2 text-xs font-medium leading-none text-slate-600 sm:inline-flex sm:items-center sm:ps-3">
               {activePageLabel}
             </span>
           )}
           {(activeTab === 'register' || activeTab === 'sales-entry' || activeTab === 'return-register') && (
             <span
-              className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide ${
-                billingInvoiceType === 'B2B'
-                  ? 'border-violet-200 bg-violet-50 text-violet-800'
-                  : 'border-sky-200 bg-sky-50 text-sky-800'
+              className={`inline-flex shrink-0 items-center border-s border-slate-200 ps-2 text-xs font-semibold leading-none tracking-wide sm:ps-3 ${
+                billingInvoiceType === 'B2B' ? 'text-violet-700' : 'text-slate-600'
               }`}
               title={
                 billingInvoiceType === 'B2B'
@@ -1723,6 +1742,59 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ? (language === 'ar' ? 'B2B · ضريبية' : 'B2B · Tax Invoice')
                   : (language === 'ar' ? 'B2C · مبسطة' : 'B2C · Simplified')}
             </span>
+          )}
+          {billingInvoiceNumber && (activeTab === 'register' || activeTab === 'sales-entry') && (
+            <span className="inline-flex shrink-0 items-center border-s border-slate-200 ps-2 font-mono text-xs font-extrabold leading-none text-slate-900 sm:ps-3">
+              {billingInvoiceNumber}
+            </span>
+          )}
+          {(enableTableManagement || enableOrderManagement) && (
+            <div className="flex shrink-0 items-center gap-1 border-s border-slate-200 ps-2 sm:ps-3">
+              {enableTableManagement && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeLauncher();
+                    onSelectTab('tables');
+                  }}
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors ${
+                    activeTab === 'tables'
+                      ? 'bg-blue-700 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <UtensilsCrossed className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{language === 'ar' ? 'الطاولات' : 'Tables'}</span>
+                  {occupiedTablesCount > 0 && (
+                    <span className={`rounded-full px-1.5 font-mono text-[10px] ${activeTab === 'tables' ? 'bg-white/25 text-white' : 'bg-amber-500 text-white'}`}>
+                      {occupiedTablesCount}
+                    </span>
+                  )}
+                </button>
+              )}
+              {enableOrderManagement && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeLauncher();
+                    onSelectTab('orders-board');
+                  }}
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors ${
+                    activeTab === 'orders-board'
+                      ? 'bg-blue-700 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <ClipboardList className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{language === 'ar' ? 'الطلبات' : 'Orders'}</span>
+                  {activeRunningOrdersCount > 0 && (
+                    <span className={`rounded-full px-1.5 font-mono text-[10px] ${activeTab === 'orders-board' ? 'bg-white/25 text-white' : 'bg-blue-700 text-white'}`}>
+                      {activeRunningOrdersCount}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
           )}
           {purchaseVoucherNumber && activeTab === 'purchases' && (
             <span className="border-l border-slate-200 pl-2 font-mono text-[10px] font-semibold text-slate-700 sm:pl-3">
@@ -1893,26 +1965,38 @@ export const TopBar: React.FC<TopBarProps> = ({
               </span>
             )}
             <div
-              className="hidden min-w-0 cursor-pointer text-right sm:block"
+              className="flex min-w-0 max-w-[240px] sm:max-w-[320px] cursor-pointer items-center gap-1.5 px-1"
               onDoubleClick={toggleLanguage}
-              title={language === 'ar' ? 'انقر مرتين لتغيير اللغة' : 'Double-click to switch language'}
+              title={
+                registeredSystem && !currentUser.demoMode
+                  ? (language === 'ar'
+                      ? `${businessDisplayName} — نظام مرخّص وموثّق (انقر مرتين لتغيير اللغة)`
+                      : `${businessDisplayName} — Verified Licensed Business (Double-click to switch language)`)
+                  : (language === 'ar'
+                      ? `${businessDisplayName} — وضع تجريبي (انقر مرتين لتغيير اللغة)`
+                      : `${businessDisplayName} — Demo Mode (Double-click to switch language)`)
+              }
             >
-              <div className="truncate text-xs font-semibold text-slate-800">
-                {currentUser.displayName || currentUser.username}
-              </div>
-              <div className="truncate text-[10px] text-slate-500">
-                {currentUser.username} · {currentUser.role}
-              </div>
+              <span className="truncate text-xs font-bold text-slate-900">
+                {businessDisplayName}
+              </span>
+              {registeredSystem && !currentUser.demoMode ? (
+                <span
+                  className="inline-flex shrink-0 items-center"
+                  aria-label={language === 'ar' ? 'موثّق' : 'Verified'}
+                >
+                  <BadgeCheck className="h-[18px] w-[18px] fill-emerald-600 text-white" strokeWidth={2.4} />
+                </span>
+              ) : (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-amber-600"
+                  aria-label={language === 'ar' ? 'تجريبي' : 'Demo'}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-500" strokeWidth={2.3} />
+                  <span>{language === 'ar' ? 'تجريبي' : 'Demo'}</span>
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 shadow-sm transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
-              aria-label={language === 'ar' ? 'تسجيل الخروج' : 'Log out'}
-              title={language === 'ar' ? 'تسجيل الخروج' : 'Log out'}
-            >
-              <LogOut className="h-4 w-4" strokeWidth={2} />
-            </button>
           </div>
         )}
 
@@ -2228,6 +2312,40 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {currentUser && (
+              <div className="mt-2 flex shrink-0 items-center justify-between gap-3 border-t border-slate-200/80 bg-white/85 px-3 py-2.5 backdrop-blur-sm rounded-b-2xl sm:rounded-b-3xl">
+                <div
+                  className="flex min-w-0 cursor-pointer items-center gap-2.5"
+                  onDoubleClick={toggleLanguage}
+                  title={language === 'ar' ? 'انقر مرتين لتغيير اللغة' : 'Double-click to switch language'}
+                >
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold uppercase text-white shadow-xs">
+                    {(currentUser.displayName || currentUser.username || 'U').slice(0, 2)}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-slate-900">
+                      {currentUser.displayName || currentUser.username}
+                    </div>
+                    <div className="truncate text-[11px] text-slate-500">
+                      {currentUser.username} · {currentUser.role}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeLauncher();
+                    onLogout();
+                  }}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 text-xs font-bold text-red-700 shadow-2xs transition-colors hover:bg-red-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+                  aria-label={language === 'ar' ? 'تسجيل الخروج' : 'Log out'}
+                >
+                  <LogOut className="h-3.5 w-3.5" strokeWidth={2.2} />
+                  <span>{language === 'ar' ? 'تسجيل الخروج' : 'Log Out'}</span>
+                </button>
               </div>
             )}
           </div>

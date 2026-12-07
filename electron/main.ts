@@ -1469,7 +1469,6 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
         ...(normalizedPrinterName ? { printer: normalizedPrinterName } : {}),
         ...(pdfOrientation ? { orientation: pdfOrientation } : {}),
         scale: scaling === 'fit-to-page' ? 'shrink' : 'noscale',
-        ...(isThermalJob ? { monochrome: true } : {}),
         copies,
         silent: isSilent,
         sumatraPdfPath,

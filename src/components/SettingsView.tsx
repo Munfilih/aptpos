@@ -58,6 +58,7 @@ import {
 import type {
   AppScreenMode,
   AppVersion,
+  DeliveryPlatform,
   PaperWidth,
   PrintDocumentType,
   ScreenSaverImageItem,
@@ -69,7 +70,7 @@ import type {
   UserAccount,
   VersionComponentPolicies,
 } from '../types/pos';
-import { APP_COMPONENTS, APP_VERSIONS } from '../types/pos';
+import { APP_COMPONENTS, APP_VERSIONS, DEFAULT_DELIVERY_PLATFORMS } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
 import { BUILT_IN_PAYMENT_METHODS, getPaymentMethods } from '../utils/paymentMethods';
 import { APP_SCREEN_MODE_STORAGE_KEY } from '../utils/appScreenMode';
@@ -3521,6 +3522,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-blue-600 peer-checked:after:translate-x-4 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-blue-600 rtl:peer-checked:after:-translate-x-4" />
                   </label>
                   )}
+
                   {activeSettingsSection === 'general' && (
                   <label className="settings-item-row cursor-pointer">
                     <span className="settings-item-copy">
@@ -4104,6 +4106,328 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }`}
                       />
                     </button>
+                  </div>
+                  )}
+
+                  {activeSettingsSection === 'billing' && (
+                  <div className="settings-item-row settings-toggle-row">
+                    <div className="settings-item-copy">
+                      <span className="font-semibold text-slate-900 block">
+                        {isRtl ? 'تفعيل إدارة الطاولات (المطاعم)' : 'Enable Table Management (Dine-In Floors & Tables)'}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {isRtl
+                          ? 'إدارة الصالات والطاولات، حفظ الطلبات المفتوحة على الطاولة، طباعة KOT للإضافات فقط، ونقل أو دمج الطاولات.'
+                          : 'Manage dining floors & tables, save running bills to tables, print add-on Delta KOTs, and transfer or merge tables.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Enable Table Management"
+                      aria-checked={Boolean(form.enableTableManagement)}
+                      onClick={() =>
+                        setForm((current) => ({
+                          ...current,
+                          enableTableManagement: !current.enableTableManagement,
+                        }))
+                      }
+                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                        form.enableTableManagement ? 'bg-blue-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                          isRtl ? 'right-0.5' : 'left-0.5'
+                        } ${
+                          form.enableTableManagement
+                            ? isRtl
+                              ? '-translate-x-4'
+                              : 'translate-x-4'
+                            : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  )}
+
+                  {activeSettingsSection === 'billing' && (
+                  <div className="settings-item-row settings-toggle-row">
+                    <div className="settings-item-copy">
+                      <span className="font-semibold text-slate-900 block">
+                        {isRtl ? 'تفعيل إدارة الطلبات وشاشة المطبخ (KDS)' : 'Enable Order Management & Kitchen Board'}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {isRtl
+                          ? 'متابعة الطلبات الحية (جديد ← قيد التحضير ← جاهز ← مكتمل) لجميع قنوات الطلب مع مؤقت زمني.'
+                          : 'Track live orders (New → Preparing → Ready → Served) across Dine-In, Take Away, and Delivery apps with live timers.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Enable Order Management"
+                      aria-checked={Boolean(form.enableOrderManagement)}
+                      onClick={() =>
+                        setForm((current) => ({
+                          ...current,
+                          enableOrderManagement: !current.enableOrderManagement,
+                        }))
+                      }
+                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                        form.enableOrderManagement ? 'bg-blue-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                          isRtl ? 'right-0.5' : 'left-0.5'
+                        } ${
+                          form.enableOrderManagement
+                            ? isRtl
+                              ? '-translate-x-4'
+                              : 'translate-x-4'
+                            : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  )}
+
+                  {activeSettingsSection === 'billing' && (
+                  <div className="space-y-3">
+                    <div className="settings-item-row settings-toggle-row">
+                      <div className="settings-item-copy">
+                        <span className="font-semibold text-slate-900 block">
+                          {isRtl
+                            ? 'تفعيل منصات التوصيل (هنقرستيشن، كيتا، جاهز...)'
+                            : 'Enable Delivery Platforms (HungerStation, Keeta, Jahez...)'}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {isRtl
+                            ? 'إدارة طلبات تطبيقات التوصيل بأسعار مخصصة، رقم الطلب، تسوية مستقلة عن النقد والبطاقة، وتقرير العمولات وصافي التحويل.'
+                            : 'Manage third-party delivery apps with dedicated channel buttons, platform order #, separate settlement from Cash/Card, custom pricing, and commission/payout tracking.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="Enable Delivery Platforms"
+                        aria-checked={Boolean(form.enableDeliveryPlatforms)}
+                        onClick={() =>
+                          setForm((current) => ({
+                            ...current,
+                            enableDeliveryPlatforms: !current.enableDeliveryPlatforms,
+                            deliveryPlatforms:
+                              current.deliveryPlatforms && current.deliveryPlatforms.length > 0
+                                ? current.deliveryPlatforms
+                                : DEFAULT_DELIVERY_PLATFORMS,
+                          }))
+                        }
+                        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                          form.enableDeliveryPlatforms ? 'bg-blue-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                            isRtl ? 'right-0.5' : 'left-0.5'
+                          } ${
+                            form.enableDeliveryPlatforms
+                              ? isRtl
+                                ? '-translate-x-4'
+                                : 'translate-x-4'
+                              : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {form.enableDeliveryPlatforms && (() => {
+                      const platforms: DeliveryPlatform[] =
+                        form.deliveryPlatforms && form.deliveryPlatforms.length > 0
+                          ? form.deliveryPlatforms
+                          : DEFAULT_DELIVERY_PLATFORMS;
+                      const updatePlatform = (
+                        index: number,
+                        patch: Partial<DeliveryPlatform>
+                      ) => {
+                        setForm((current) => {
+                          const list =
+                            current.deliveryPlatforms && current.deliveryPlatforms.length > 0
+                              ? [...current.deliveryPlatforms]
+                              : [...DEFAULT_DELIVERY_PLATFORMS];
+                          list[index] = { ...list[index], ...patch };
+                          return { ...current, deliveryPlatforms: list };
+                        });
+                      };
+                      const removePlatform = (index: number) => {
+                        setForm((current) => {
+                          const list =
+                            current.deliveryPlatforms && current.deliveryPlatforms.length > 0
+                              ? [...current.deliveryPlatforms]
+                              : [...DEFAULT_DELIVERY_PLATFORMS];
+                          list.splice(index, 1);
+                          return { ...current, deliveryPlatforms: list };
+                        });
+                      };
+                      const addPlatform = () => {
+                        const palette = ['#eab308', '#16a34a', '#dc2626', '#2563eb', '#9333ea', '#ea580c', '#0d9488'];
+                        const nextColor = palette[platforms.length % palette.length];
+                        const newPlatform: DeliveryPlatform = {
+                          id: `platform-${Date.now()}`,
+                          name: '',
+                          nameAr: '',
+                          color: nextColor,
+                          commissionPercent: 20,
+                          commissionVatPercent: 15,
+                          priceMarkupPercent: 0,
+                          enabled: true,
+                        };
+                        setForm((current) => ({
+                          ...current,
+                          deliveryPlatforms: [
+                            ...(current.deliveryPlatforms && current.deliveryPlatforms.length > 0
+                              ? current.deliveryPlatforms
+                              : DEFAULT_DELIVERY_PLATFORMS),
+                            newPlatform,
+                          ],
+                        }));
+                      };
+                      return (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h4 className="text-xs font-bold text-slate-900">
+                                {isRtl ? 'منصات التوصيل المفعّلة' : 'Configured Delivery Platforms'}
+                              </h4>
+                              <p className="text-[11px] text-slate-500">
+                                {isRtl
+                                  ? 'حدد نسبة العمولة والزيادة التلقائية للسعر لكل تطبيق. يمكنك أيضاً تحديد سعر مخصص لكل منتج من شاشة المخزون.'
+                                  : 'Set each app’s commission %, VAT on commission, and optional menu markup %. You can also override prices per product in Inventory.'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={addPlatform}
+                              className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 transition-colors"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>{isRtl ? 'إضافة منصة' : 'Add Platform'}</span>
+                            </button>
+                          </div>
+
+                          <div className="space-y-2">
+                            {platforms.map((platform, idx) => (
+                              <div
+                                key={platform.id}
+                                className={`grid grid-cols-1 gap-2 rounded-xl border bg-white p-2.5 sm:grid-cols-12 sm:items-center ${
+                                  platform.enabled ? 'border-slate-200' : 'border-slate-200/70 opacity-65'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 sm:col-span-3">
+                                  <input
+                                    type="checkbox"
+                                    checked={platform.enabled}
+                                    onChange={(e) => updatePlatform(idx, { enabled: e.target.checked })}
+                                    className="h-4 w-4 shrink-0 rounded accent-blue-700"
+                                    title={isRtl ? 'تفعيل / تعطيل' : 'Enable / Disable'}
+                                  />
+                                  <input
+                                    type="color"
+                                    value={platform.color || '#3b82f6'}
+                                    onChange={(e) => updatePlatform(idx, { color: e.target.value })}
+                                    className="h-7 w-7 shrink-0 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
+                                    title={isRtl ? 'لون الشارة' : 'Badge Color'}
+                                  />
+                                  <input
+                                    type="text"
+                                    value={platform.name}
+                                    onChange={(e) => updatePlatform(idx, { name: e.target.value })}
+                                    placeholder={isRtl ? 'الاسم (إنجليزي)' : 'Platform name'}
+                                    className="w-full min-w-0 rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <input
+                                    type="text"
+                                    dir="rtl"
+                                    value={platform.nameAr || ''}
+                                    onChange={(e) => updatePlatform(idx, { nameAr: e.target.value })}
+                                    placeholder="الاسم بالعربي"
+                                    className="w-full rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+                                  />
+                                </div>
+                                <div className="grid grid-cols-3 gap-1.5 sm:col-span-6">
+                                  <label className="block">
+                                    <span className="block text-[9px] font-medium text-slate-500">
+                                      {isRtl ? 'العمولة %' : 'Comm. %'}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={100}
+                                      step="0.5"
+                                      value={platform.commissionPercent}
+                                      onChange={(e) =>
+                                        updatePlatform(idx, {
+                                          commissionPercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                                    />
+                                  </label>
+                                  <label className="block">
+                                    <span className="block text-[9px] font-medium text-slate-500">
+                                      {isRtl ? 'ضريبة العمولة %' : 'Comm. VAT %'}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={100}
+                                      step="0.5"
+                                      value={platform.commissionVatPercent}
+                                      onChange={(e) =>
+                                        updatePlatform(idx, {
+                                          commissionVatPercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                                    />
+                                  </label>
+                                  <label className="block">
+                                    <span className="block text-[9px] font-medium text-slate-500">
+                                      {isRtl ? 'زيادة السعر %' : 'Markup %'}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={200}
+                                      step="0.5"
+                                      value={platform.priceMarkupPercent}
+                                      onChange={(e) =>
+                                        updatePlatform(idx, {
+                                          priceMarkupPercent: Math.max(0, Math.min(200, Number(e.target.value) || 0)),
+                                        })
+                                      }
+                                      className="w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                                    />
+                                  </label>
+                                </div>
+                                <div className="flex justify-end sm:col-span-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => removePlatform(idx)}
+                                    className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                    title={isRtl ? 'حذف المنصة' : 'Remove platform'}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                   )}
 

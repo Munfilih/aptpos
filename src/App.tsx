@@ -22,6 +22,8 @@ import { BarcodePrintView, type BarcodePrefillQueueItem } from './components/Bar
 import { GoodsReceiptView } from './components/GoodsReceiptView';
 import { RepackingView } from './components/RepackingView';
 import { ScrapBuyingView } from './components/ScrapBuyingView';
+import { TablesView } from './components/TablesView';
+import { OrdersBoardView } from './components/OrdersBoardView';
 import { AppLoadingSplash } from './components/AppLoadingSplash';
 import { PurchasesView } from './components/PurchasesView';
 import {
@@ -68,6 +70,8 @@ import {
   isRemoteLanBrowser,
 } from './utils/pwaClient';
 import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
+import { DEFAULT_DELIVERY_PLATFORMS } from './types/pos';
+import { formatVoucherNumber, resolveVoucherNumberRule } from './utils/voucherNumbering';
 import type {
   AppComponentId,
   AppMenuType,
@@ -85,7 +89,11 @@ import type {
   CreateCashbookEntryInput,
   CreatePurchaseReturnInput,
   CreateSalesReturnVoucherInput,
+  InventoryOption,
   Product,
+  RestaurantFloor,
+  RestaurantTable,
+  RunningOrder,
   PurchaseEntry,
   PurchaseReturnVoucher,
   GoodsReceipt,
@@ -172,7 +180,11 @@ const DEFAULT_SETTINGS: StoreSettings = {
   categoryCardWidthIn: 2,
   categoryCardHeightIn: 3,
   barcodeScanBeep: true,
-  allowNegativeStock: false,
+  allowNegativeStock: true,
+  enableDeliveryPlatforms: false,
+  deliveryPlatforms: DEFAULT_DELIVERY_PLATFORMS,
+  enableTableManagement: false,
+  enableOrderManagement: false,
   roundTotalToFiveCents: false,
   autoPrintReceiptOnSale: true,
   defaultReceiptAction: 'print',
@@ -422,9 +434,33 @@ export function App() {
   const [rposTicketWidth, setRposTicketWidth] = useState(loadRposTicketWidth);
   const handleLauncherOpened = useCallback(() => setOpenLauncherAfterLogin(false), []);
   const [products, setProducts] = useState<Product[]>([]);
+  const [inventoryOptions, setInventoryOptions] = useState<InventoryOption[]>([]);
+  const [inventoryOptionsVersion, setInventoryOptionsVersion] = useState(0);
   const activeProducts = useMemo(
     () => products.filter((p) => p.isActive !== false),
     [products]
+  );
+  const hiddenCatalogueCategories = useMemo(
+    () =>
+      new Set(
+        inventoryOptions
+          .filter((opt) => opt.type === 'category' && opt.hideFromCatalogue === true)
+          .map((opt) => opt.value.trim().toLowerCase())
+      ),
+    [inventoryOptions]
+  );
+  const salesProducts = useMemo(
+    () =>
+      activeProducts.filter(
+        (p) =>
+          p.showInSales !== false &&
+          !hiddenCatalogueCategories.has((p.category || '').trim().toLowerCase())
+      ),
+    [activeProducts, hiddenCatalogueCategories]
+  );
+  const purchaseProducts = useMemo(
+    () => activeProducts.filter((p) => p.showInPurchase !== false),
+    [activeProducts]
   );
   const [sales, setSales] = useState<Sale[]>([]);
   const [salesDrafts, setSalesDrafts] = useState<Sale[]>([]);
@@ -436,6 +472,14 @@ export function App() {
   const [goodsReceipts, setGoodsReceipts] = useState<GoodsReceipt[]>([]);
   const [repackings, setRepackings] = useState<RepackingVoucher[]>([]);
   const [scrapBuyings, setScrapBuyings] = useState<ScrapBuyingVoucher[]>([]);
+  const [restaurantFloors, setRestaurantFloors] = useState<RestaurantFloor[]>([]);
+  const [restaurantTables, setRestaurantTables] = useState<RestaurantTable[]>([]);
+  const [runningOrders, setRunningOrders] = useState<RunningOrder[]>([]);
+  const [activeTableContext, setActiveTableContext] = useState<{
+    table: RestaurantTable | null;
+    order: RunningOrder | null;
+    requestId: number;
+  } | null>(null);
   const [barcodePrefillItems, setBarcodePrefillItems] = useState<BarcodePrefillQueueItem[] | null>(null);
   const [prefillPurchaseGrns, setPrefillPurchaseGrns] = useState<GoodsReceipt[] | null>(null);
   const [salesQuotationTicket, setSalesQuotationTicket] = useState<ErpTicketTab>(() =>
@@ -1231,6 +1275,7 @@ export function App() {
         goodsReceiptsRes,
         repackingsRes,
         scrapBuyingsRes,
+        inventoryOptionsRes,
       ] = await Promise.all([
         fetch('/api/products'),
         fetch('/api/sales'),
@@ -1251,6 +1296,7 @@ export function App() {
         fetch('/api/goods-receipts'),
         fetch('/api/repackings'),
         fetch('/api/scrap-buying'),
+        fetch('/api/inventory-options'),
       ]);
 
       if (setRes.status === 403 || prodRes.status === 403) {
@@ -1318,6 +1364,13 @@ export function App() {
         throw new Error('Ledger opening balances API returned an invalid data format.');
       }
       setLedgerOpeningBalances(ledgerOpeningBalancesPayload);
+      if (inventoryOptionsRes.ok) {
+        const optsPayload = await inventoryOptionsRes.json().catch(() => null);
+        if (Array.isArray(optsPayload)) {
+          setInventoryOptions(optsPayload as InventoryOption[]);
+          setInventoryOptionsVersion((v) => v + 1);
+        }
+      }
       if (chartAccountsRes.ok) {
         const chartPayload = await readApiResponse(chartAccountsRes, 'Loading chart of accounts');
         if (Array.isArray(chartPayload)) {
@@ -1387,8 +1440,21 @@ export function App() {
 
       try {
         if (batch.has('products') || batch.has('inventory-options')) {
-          const r = await fetch('/api/products');
+          const [r, optR] = await Promise.all([
+            fetch('/api/products'),
+            fetch('/api/inventory-options'),
+          ]);
           if (r.ok) setProducts(await r.json());
+          if (optR.ok) {
+            const opts = await optR.json().catch(() => null);
+            if (Array.isArray(opts)) {
+              setInventoryOptions(opts as InventoryOption[]);
+              setInventoryOptionsVersion((v) => v + 1);
+            }
+          }
+        }
+        if (batch.has('restaurant')) {
+          await refreshRestaurantData();
         }
         if (batch.has('sales')) {
           const [sRes, srRes, soRes, pRes] = await Promise.all([
@@ -1806,6 +1872,43 @@ export function App() {
     setProducts(await res.json());
   }, []);
 
+  const refreshInventoryOptions = useCallback(async () => {
+    try {
+      const res = await fetch('/api/inventory-options');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          setInventoryOptions(data as InventoryOption[]);
+          setInventoryOptionsVersion((v) => v + 1);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to refresh inventory options:', error);
+    }
+  }, []);
+
+  const refreshRestaurantData = useCallback(async () => {
+    try {
+      const [floorsRes, tablesRes, ordersRes] = await Promise.all([
+        fetch('/api/restaurant/floors'),
+        fetch('/api/restaurant/tables'),
+        fetch('/api/restaurant/orders'),
+      ]);
+      if (floorsRes.ok) setRestaurantFloors(await floorsRes.json());
+      if (tablesRes.ok) setRestaurantTables(await tablesRes.json());
+      if (ordersRes.ok) setRunningOrders(await ordersRes.json());
+    } catch (error) {
+      console.error('Failed to refresh restaurant tables/orders:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (settings.enableTableManagement || settings.enableOrderManagement) {
+      void refreshRestaurantData();
+    }
+  }, [currentUser, settings.enableTableManagement, settings.enableOrderManagement, refreshRestaurantData]);
+
   const refreshCustomers = useCallback(async () => {
     const res = await fetch('/api/customers');
     if (res.ok) setCustomers(await res.json());
@@ -2187,6 +2290,12 @@ export function App() {
       isClientTerminal
     );
     setSettings(mergedSettings);
+    if (mergedSettings.enableDeliveryPlatforms) {
+      void refreshCustomers();
+    }
+    if (mergedSettings.enableTableManagement || mergedSettings.enableOrderManagement) {
+      void refreshRestaurantData();
+    }
     try {
       const displayChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
       displayChannel.postMessage({
@@ -2474,6 +2583,23 @@ export function App() {
     ? purchases.reduce((latest, purchase) => purchase.id > latest.id ? purchase : latest).id + 1
     : 1;
   const nextPurchaseVoucherNumber = `PV-${String(nextPurchaseVoucherId).padStart(6, '0')}`;
+  const nextSalesInvoiceNumber = useMemo(() => {
+    const rule = resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice');
+    const year = new Date().getFullYear();
+    const expectedPrefix = `${rule.prefix}${rule.includeYear ? `${year}-` : ''}`;
+    let maxSeq = 0;
+    for (const s of sales) {
+      if (s.status === 'DRAFT' || !s.receiptNumber) continue;
+      if (!s.receiptNumber.startsWith(expectedPrefix)) continue;
+      const tail = s.receiptNumber.slice(expectedPrefix.length);
+      if (/^\d+$/.test(tail)) {
+        const n = Number(tail);
+        if (n > maxSeq) maxSeq = n;
+      }
+    }
+    const nextSeq = Math.max(rule.nextNumber, maxSeq + 1);
+    return formatVoucherNumber(rule, nextSeq, year);
+  }, [settings.voucherNumbering, sales]);
   const settingsViewProps = {
     settings,
     appScreenMode: effectiveScreenMode,
@@ -2654,6 +2780,7 @@ export function App() {
       currencySymbol: settings.currencySymbol || 'SAR',
       decimalPoints: settings.decimalPoints ?? 2,
       storeName: settings.storeName || appName,
+      storeNameAr: settings.storeNameAr || '',
       todaySalesTotal,
       todaySalesCount,
       todayCashSales,
@@ -2809,6 +2936,15 @@ export function App() {
             sideNavOpen={flyErpSideNavOpen}
             onToggleSideNav={() => setFlyErpSideNavOpen((open) => !open)}
             billingInvoiceType={billingInvoiceType}
+            billingInvoiceNumber={
+              effectiveTab === 'register' || effectiveTab === 'sales-entry'
+                ? nextSalesInvoiceNumber
+                : undefined
+            }
+            enableTableManagement={Boolean(settings.enableTableManagement)}
+            enableOrderManagement={Boolean(settings.enableOrderManagement)}
+            occupiedTablesCount={runningOrders.filter((o) => Boolean(o.tableId)).length}
+            activeRunningOrdersCount={runningOrders.length}
             demoExpiresAt={currentUser.demoMode ? currentUser.demoExpiresAt : undefined}
             registeredSystem={settings.registeredSystem === true}
             amcStartDate={settings.registrationDetails?.amcStartDate}
@@ -2864,7 +3000,7 @@ export function App() {
           {effectiveTab === 'sales-entry' && (
             isFlyErpMode || flyErpInvoiceToEdit ? (
               <FlyErpSalesView
-                products={activeProducts}
+                products={salesProducts}
                 customers={customers}
                 sales={sales}
                 salesDrafts={salesDrafts}
@@ -2912,7 +3048,7 @@ export function App() {
               />
             ) : (
               <ErpSalesView
-                products={activeProducts}
+                products={salesProducts}
                 customers={customers}
                 sales={sales}
                 salesDrafts={salesDrafts}
@@ -3075,7 +3211,13 @@ export function App() {
             >
               <div className="flex-1 min-w-0 min-h-0 flex">
                 <RegisterView
-                  products={activeProducts}
+                  products={salesProducts}
+                  inventoryOptionsVersion={inventoryOptionsVersion}
+                  activeTableContext={activeTableContext}
+                  onClearTableContext={() => setActiveTableContext(null)}
+                  onRunningOrdersChanged={refreshRestaurantData}
+                  onOpenTables={() => setActiveTab('tables')}
+                  currentUserName={currentUser.displayName || currentUser.username}
                   customers={customers}
                   onRefreshCustomers={refreshCustomers}
                   sales={sales}
@@ -3167,6 +3309,7 @@ export function App() {
                 onSaveFastMovingMode={handleSaveFastMovingMode}
                 onRefreshProducts={refreshProducts}
                 onProductMerged={fetchAll}
+                onInventoryOptionsChanged={() => void refreshInventoryOptions()}
                 createProductRequest={productCreateRequest}
                 createProductBarcode={productCreateBarcode}
                 createServiceRequest={productCreateReturnTab === 'sales-entry'}
@@ -3221,7 +3364,11 @@ export function App() {
                 sales={sales}
                 salesReturnVouchers={salesReturnVouchers}
                 vendors={vendors}
-                products={activeProducts}
+                products={
+                  effectiveTab === 'purchase-return-register'
+                    ? activeProducts
+                    : purchaseProducts
+                }
                 settings={settings}
                 onRefreshPurchases={refreshPurchases}
                 onRefreshProducts={refreshProducts}
@@ -3366,7 +3513,7 @@ export function App() {
             <ErpSalesView
               documentMode="sales-order"
               cashierName={currentUser.displayName}
-              products={activeProducts}
+              products={salesProducts}
               customers={customers}
               sales={sales}
               purchases={purchases}
@@ -3459,7 +3606,7 @@ export function App() {
             <ErpSalesView
               documentMode="sales-quotation"
               cashierName={currentUser.displayName}
-              products={activeProducts}
+              products={salesProducts}
               customers={customers}
               sales={sales}
               purchases={purchases}
@@ -3691,9 +3838,48 @@ export function App() {
             />
           )}
 
+          {effectiveTab === 'tables' && (
+            <TablesView
+              floors={restaurantFloors}
+              tables={restaurantTables}
+              runningOrders={runningOrders}
+              settings={settings}
+              onRefresh={refreshRestaurantData}
+              onSelectTable={(table, existingOrder) => {
+                setActiveTableContext((prev) => ({
+                  table,
+                  order: existingOrder,
+                  requestId: (prev?.requestId || 0) + 1,
+                }));
+                setActiveTab('register');
+              }}
+              onOpenOrdersBoard={() => setActiveTab('orders-board')}
+            />
+          )}
+
+          {effectiveTab === 'orders-board' && (
+            <OrdersBoardView
+              runningOrders={runningOrders}
+              settings={settings}
+              onRefresh={refreshRestaurantData}
+              onOpenOrderInRegister={(order) => {
+                const matchedTable = order.tableId
+                  ? restaurantTables.find((t) => t.id === order.tableId) || null
+                  : null;
+                setActiveTableContext((prev) => ({
+                  table: matchedTable,
+                  order,
+                  requestId: (prev?.requestId || 0) + 1,
+                }));
+                setActiveTab('register');
+              }}
+              onOpenTables={() => setActiveTab('tables')}
+            />
+          )}
+
           {effectiveTab === 'scrap-buying' && hasPermission('scrap-buying') && (
             <ScrapBuyingView
-              products={products}
+              products={purchaseProducts}
               vendors={vendors}
               scrapBuyings={scrapBuyings}
               settings={settings}
@@ -3704,7 +3890,7 @@ export function App() {
 
           {effectiveTab === 'goods-receipt' && (
             <GoodsReceiptView
-              products={activeProducts}
+              products={purchaseProducts}
               vendors={vendors}
               goodsReceipts={goodsReceipts}
               settings={settings}

@@ -422,7 +422,8 @@ export function computeStockMovement(params: {
         item.productId === product.id ||
         (normalizedSku !== '' && (item.sku || '').trim().toLocaleLowerCase() === normalizedSku);
       if (!matches) continue;
-      const qtyIn = Number(item.netWeight || 0);
+      const upb = item.unitsPerBase && item.unitsPerBase > 0 ? item.unitsPerBase : 1;
+      const qtyIn = Number(item.netWeight || 0) * upb;
       if (qtyIn <= 0) continue;
       allMovements.push({
         id: `scrap-${sb.id}-${item.id}`,
@@ -433,7 +434,7 @@ export function computeStockMovement(params: {
         party: sb.vendorName || '—',
         qtyIn,
         qtyOut: 0,
-        unitCost: Number(item.rate || 0),
+        unitCost: Number(item.rate || 0) / upb,
       });
     }
   }

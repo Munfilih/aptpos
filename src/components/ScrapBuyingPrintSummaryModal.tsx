@@ -50,9 +50,29 @@ export const ScrapBuyingPrintSummaryModal: React.FC<ScrapBuyingPrintSummaryModal
   const decimals = settings.decimalPoints ?? 2;
   const fmtMoney = (v: number) => `${currency} ${Number(v || 0).toFixed(decimals)}`;
 
-  const totalGross = voucher.items.reduce((s, i) => s + Number(i.grossWeight || 0), 0);
+  const summarizeByUnit = (entries: Array<{ qty: number; unit: string }>): string => {
+    const map = new Map<string, number>();
+    for (const e of entries) {
+      if (!e.qty) continue;
+      const u = (e.unit || 'Kg').trim() || 'Kg';
+      map.set(u, (map.get(u) || 0) + e.qty);
+    }
+    if (map.size === 0) return '0';
+    return Array.from(map.entries())
+      .map(([u, q]) => `${Number(q.toFixed(3))} ${u}`)
+      .join(' · ');
+  };
+
+  const grossSummary = summarizeByUnit(
+    voucher.items.map((i) => ({ qty: Number(i.grossWeight || 0), unit: i.unit || 'Kg' }))
+  );
+  const deductionSummary = summarizeByUnit(
+    voucher.items.map((i) => ({ qty: Number(i.deductionWeight || 0), unit: i.unit || 'Kg' }))
+  );
+  const netSummary = summarizeByUnit(
+    voucher.items.map((i) => ({ qty: Number(i.netWeight || 0), unit: i.unit || 'Kg' }))
+  );
   const totalDeduction = voucher.items.reduce((s, i) => s + Number(i.deductionWeight || 0), 0);
-  const totalNet = voucher.items.reduce((s, i) => s + Number(i.netWeight || 0), 0);
   const balanceDue = Math.max(0, Number((voucher.subtotal - voucher.paidAmount).toFixed(2)));
 
   useEffect(() => {
@@ -154,9 +174,9 @@ export const ScrapBuyingPrintSummaryModal: React.FC<ScrapBuyingPrintSummaryModal
       columns: [
         '#',
         loc('Item', 'الصنف'),
-        loc('Gross (Kg)', 'الوزن القائم'),
-        loc('Deduct (Kg)', 'الخصم'),
-        loc('Net (Kg)', 'الوزن الصافي'),
+        loc('Gross Qty', 'الكمية القائمة'),
+        loc('Deduct', 'الخصم'),
+        loc('Net Qty', 'الصافي'),
         loc('Rate', 'السعر'),
         loc('Total', 'الإجمالي'),
       ],
@@ -179,9 +199,11 @@ export const ScrapBuyingPrintSummaryModal: React.FC<ScrapBuyingPrintSummaryModal
         ],
       })),
       totals: [
-        { label: loc('Total Gross Weight', 'إجمالي الوزن القائم'), value: `${Number(totalGross.toFixed(3))} Kg` },
-        { label: loc('Total Deduction', 'إجمالي الخصم'), value: `-${Number(totalDeduction.toFixed(3))} Kg` },
-        { label: loc('Total Net Weight', 'إجمالي الوزن الصافي'), value: `${Number(totalNet.toFixed(3))} Kg` },
+        { label: loc('Total Gross', 'إجمالي القائم'), value: grossSummary },
+        ...(totalDeduction > 0
+          ? [{ label: loc('Total Deduction', 'إجمالي الخصم'), value: `-${deductionSummary}` }]
+          : []),
+        { label: loc('Total Net', 'إجمالي الصافي'), value: netSummary },
         { label: loc('Subtotal', 'الإجمالي'), value: fmtMoney(voucher.subtotal) },
         ...(voucher.paidAmount > 0
           ? [
@@ -259,7 +281,7 @@ export const ScrapBuyingPrintSummaryModal: React.FC<ScrapBuyingPrintSummaryModal
           ? [{ label: loc('Vehicle Plate', 'رقم اللوحة'), value: voucher.vehiclePlate }]
           : []),
       ],
-      columns: ['#', loc('Particulars / Description', 'البيان'), loc('Net Weight', 'الوزن الصافي'), loc('Amount', 'المبلغ')],
+      columns: ['#', loc('Particulars / Description', 'البيان'), loc('Net Qty', 'الصافي'), loc('Amount', 'المبلغ')],
       numericColumns: [0, 2, 3],
       rows: [
         {
@@ -269,7 +291,7 @@ export const ScrapBuyingPrintSummaryModal: React.FC<ScrapBuyingPrintSummaryModal
               `Advance / Payment against Temporary Buying Invoice ${voucher.voucherNumber} (${voucher.items.map((i) => i.productName).join(', ')})`,
               `دفعة / صرف مقابل فاتورة الشراء المؤقتة ${voucher.voucherNumber} (${voucher.items.map((i) => i.nameAr || i.productName).join('، ')})`
             ),
-            `${Number(totalNet.toFixed(3))} Kg`,
+            netSummary,
             fmtMoney(voucher.paidAmount),
           ],
         },
@@ -422,15 +444,16 @@ export const ScrapBuyingPrintSummaryModal: React.FC<ScrapBuyingPrintSummaryModal
                 {text('Gross / Deduct', 'القائم / الخصم')}
               </div>
               <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                {Number(totalGross.toFixed(2))} / -{Number(totalDeduction.toFixed(2))} Kg
+                {grossSummary}
+                {totalDeduction > 0 ? ` / -${deductionSummary}` : ''}
               </div>
             </div>
             <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-3">
               <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                {text('Net Weight', 'الوزن الصافي')}
+                {text('Net Qty', 'الصافي')}
               </div>
               <div className="text-sm font-bold text-amber-900 dark:text-amber-100 mt-0.5 tabular-nums">
-                {Number(totalNet.toFixed(3))} Kg
+                {netSummary}
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3">

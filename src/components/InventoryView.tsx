@@ -23,6 +23,9 @@ import {
   Wrench,
   Zap,
   GitMerge,
+  ArrowUp,
+  ArrowDown,
+  GripVertical,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type {
@@ -78,6 +81,7 @@ interface InventoryViewProps {
   onSaveFastMovingShowImages?: (enabled: boolean) => Promise<void>;
   onSaveFastMovingMode?: (mode: 'frequent' | 'manual') => Promise<void>;
   onProductMerged?: () => Promise<void>;
+  onInventoryOptionsChanged?: () => void;
   warrantyClaims?: WarrantyClaim[];
   onRefreshWarrantyClaims?: () => Promise<void>;
 }
@@ -105,7 +109,8 @@ function isInventoryOption(value: unknown): value is InventoryOption {
     'value' in value &&
     typeof value.value === 'string' &&
     (!('imageData' in value) || typeof value.imageData === 'string') &&
-    (!('isDefault' in value) || typeof value.isDefault === 'boolean')
+    (!('isDefault' in value) || typeof value.isDefault === 'boolean') &&
+    (!('hideFromCatalogue' in value) || typeof value.hideFromCatalogue === 'boolean')
   );
 }
 
@@ -136,6 +141,8 @@ interface ProductFormState {
   taxRate: string;
   requiresItinerary: boolean;
   fastMoving: boolean;
+  showInSales: boolean;
+  showInPurchase: boolean;
   stock: string;
   reorderLevel: string;
   unit: string;
@@ -153,6 +160,8 @@ const EMPTY_FORM: ProductFormState = {
   taxRate: '15',
   requiresItinerary: false,
   fastMoving: false,
+  showInSales: true,
+  showInPurchase: true,
   stock: '0',
   reorderLevel: '5',
   unit: 'ea',
@@ -274,6 +283,8 @@ interface ParsedImportRow {
   stock: number;
   reorderLevel: number;
   unit: string;
+  enableFlavors?: boolean;
+  flavors?: ProductFlavor[];
   isExisting?: boolean;
 }
 
@@ -393,6 +404,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onSaveFastMovingShowImages,
   onSaveFastMovingMode,
   onProductMerged,
+  onInventoryOptionsChanged,
   warrantyClaims = [],
   onRefreshWarrantyClaims,
 }) => {
@@ -435,6 +447,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [warrantyDuration, setWarrantyDuration] = useState('12');
   const [warrantyUnit, setWarrantyUnit] = useState<WarrantyUnit>('months');
   const [warrantyTerms, setWarrantyTerms] = useState('');
+  const [platformPriceDrafts, setPlatformPriceDrafts] = useState<Record<string, string>>({});
+  const enabledDeliveryPlatforms = useMemo(
+    () =>
+      settings.enableDeliveryPlatforms
+        ? (settings.deliveryPlatforms || []).filter((p) => p.enabled && p.name.trim())
+        : [],
+    [settings.enableDeliveryPlatforms, settings.deliveryPlatforms]
+  );
   const [flavorInput, setFlavorInput] = useState('');
   const [flavorPriceInput, setFlavorPriceInput] = useState('');
   const flavorNameInputRef = useRef<HTMLInputElement>(null);
@@ -471,10 +491,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [editingOption, setEditingOption] = useState<InventoryOption | null>(null);
   const [optionValue, setOptionValue] = useState('');
   const [optionImageData, setOptionImageData] = useState('');
+  const [optionHideFromCatalogue, setOptionHideFromCatalogue] = useState(false);
   const [optionReturnToProductField, setOptionReturnToProductField] =
     useState<ProductOptionField | null>(null);
   const [optionSaving, setOptionSaving] = useState(false);
   const [optionFormError, setOptionFormError] = useState<string | null>(null);
+  const [draggingCategoryId, setDraggingCategoryId] = useState<number | null>(null);
+  const [reorderingCategories, setReorderingCategories] = useState(false);
+  const [quickImageProduct, setQuickImageProduct] = useState<Product | null>(null);
+  const [quickImageData, setQuickImageData] = useState('');
+  const [quickImagePath, setQuickImagePath] = useState('');
+  const [quickImageSaving, setQuickImageSaving] = useState(false);
+  const [quickImageError, setQuickImageError] = useState<string | null>(null);
+  const quickImageInputRef = useRef<HTMLInputElement>(null);
   const optionImageInputRef = useRef<HTMLInputElement>(null);
   const productImageInputRef = useRef<HTMLInputElement>(null);
   const productNameInputRef = useRef<HTMLInputElement>(null);
@@ -818,6 +847,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setEditingOption(option || null);
     setOptionValue(option?.value || '');
     setOptionImageData(option?.imageData || '');
+    setOptionHideFromCatalogue(Boolean(option?.hideFromCatalogue));
     setOptionFormError(null);
     setOptionReturnToProductField(null);
     setOptionDialogOpen(true);
@@ -866,7 +896,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           body: JSON.stringify({
             type: managementType,
             value: optionValue,
-            ...(managementType === 'category' ? { imageData: optionImageData } : {}),
+            ...(managementType === 'category'
+              ? { imageData: optionImageData, hideFromCatalogue: optionHideFromCatalogue }
+              : {}),
           }),
         }
       );
@@ -897,12 +929,59 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       if (editingOption && editingOption.value !== payload.value) {
         await onRefreshProducts();
       }
+      onInventoryOptionsChanged?.();
       setOptionDialogOpen(false);
     } catch (error) {
       setOptionFormError((error as Error).message);
     } finally {
       setOptionSaving(false);
     }
+  };
+
+  const reorderCategories = async (orderedCategoryIds: number[]) => {
+    setReorderingCategories(true);
+    setOptionsError(null);
+    // Optimistically update local list immediately for instant visual feedback
+    setInventoryOptions((current) => {
+      const catById = new Map(
+        current.filter((o) => o.type === 'category').map((o) => [o.id, o])
+      );
+      const reorderedCats: InventoryOption[] = [];
+      orderedCategoryIds.forEach((id, idx) => {
+        const item = catById.get(id);
+        if (item) reorderedCats.push({ ...item, sortOrder: idx + 1 });
+      });
+      const others = current.filter((o) => o.type !== 'category');
+      return [...reorderedCats, ...others];
+    });
+    try {
+      const response = await fetch('/api/inventory-options/reorder', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'category', orderedIds: orderedCategoryIds }),
+      });
+      const payload: unknown = await response.json();
+      if (!response.ok || !Array.isArray(payload)) {
+        throw new Error('Could not save category order.');
+      }
+      setInventoryOptions(payload as InventoryOption[]);
+      onInventoryOptionsChanged?.();
+    } catch (error) {
+      setOptionsError((error as Error).message);
+    } finally {
+      setReorderingCategories(false);
+    }
+  };
+
+  const moveCategoryByOffset = (categoryId: number, offset: -1 | 1) => {
+    const categoryList = inventoryOptions.filter((o) => o.type === 'category');
+    const currentIndex = categoryList.findIndex((o) => o.id === categoryId);
+    const targetIndex = currentIndex + offset;
+    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= categoryList.length) return;
+    const ids = categoryList.map((o) => o.id);
+    const [moved] = ids.splice(currentIndex, 1);
+    ids.splice(targetIndex, 0, moved);
+    void reorderCategories(ids);
   };
 
   const removeManagedOption = async (option: InventoryOption) => {
@@ -987,6 +1066,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setWarrantyDuration('12');
     setWarrantyUnit('months');
     setWarrantyTerms('');
+    setPlatformPriceDrafts({});
     setFlavorInput('');
     setFlavorPriceInput('');
     setProductImagePath('');
@@ -1059,6 +1139,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       taxRate: String(product.taxRate ?? 15),
       requiresItinerary: product.requiresItinerary === true,
       fastMoving: product.fastMoving === true,
+      showInSales: product.showInSales !== false,
+      showInPurchase: product.showInPurchase !== false,
       stock: '',
       reorderLevel: String(product.reorderLevel),
       unit: product.unit,
@@ -1074,6 +1156,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     );
     setWarrantyUnit(product.warrantyUnit || 'months');
     setWarrantyTerms(product.warrantyTerms || '');
+    setPlatformPriceDrafts(
+      Object.fromEntries(
+        Object.entries(product.platformPrices || {}).map(([k, v]) => [k, Number(v).toFixed(2)])
+      )
+    );
     setFlavorList(
       (product.flavors || []).map((entry) => ({
         name: entry.name,
@@ -1142,6 +1229,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setWarrantyDuration('12');
     setWarrantyUnit('months');
     setWarrantyTerms('');
+    setPlatformPriceDrafts({});
     setFlavorInput('');
     setFlavorPriceInput('');
     setForm({
@@ -1165,12 +1253,63 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setProductLookupCode('');
   };
 
+  const openQuickImageModal = (product: Product) => {
+    setQuickImageProduct(product);
+    setQuickImageData(product.imageData || '');
+    setQuickImagePath(product.imagePath || '');
+    setQuickImageError(null);
+  };
+
+  const handleQuickImageFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    void readSupportedImageFile(file)
+      .then((imageData) => {
+        setQuickImageData(imageData);
+        setQuickImagePath('');
+        setQuickImageError(null);
+      })
+      .catch((error: unknown) => setQuickImageError((error as Error).message));
+  };
+
+  const handleSaveQuickImage = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!quickImageProduct) return;
+    setQuickImageSaving(true);
+    setQuickImageError(null);
+    try {
+      const response = await fetch(`/api/products/${quickImageProduct.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageData: quickImageData,
+          imagePath: quickImagePath,
+        }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message =
+          payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+            ? payload.error
+            : 'Failed to update product image.';
+        throw new Error(message);
+      }
+      await onRefreshProducts();
+      setQuickImageProduct(null);
+    } catch (error) {
+      setQuickImageError((error as Error).message);
+    } finally {
+      setQuickImageSaving(false);
+    }
+  };
+
   const handleProductRowDoubleClick = (
     event: React.MouseEvent<HTMLElement>,
     product: Product
   ) => {
     if (event.target instanceof Element && event.target.closest('button, input, select, a')) return;
-    setSelectedProductDetails(product);
+    openQuickImageModal(product);
   };
 
   const handleEditProductDetails = () => {
@@ -1328,6 +1467,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           : 15,
         requiresItinerary: isServiceInventory && form.requiresItinerary,
         fastMoving: !isServiceInventory && form.fastMoving,
+        showInSales: form.showInSales,
+        showInPurchase: form.showInPurchase,
+        platformPrices: Object.fromEntries(
+          Object.entries(platformPriceDrafts)
+            .filter(([, raw]) => raw.trim() !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0)
+            .map(([k, raw]) => [k, Number(Number(raw).toFixed(2))])
+        ),
         enableFlavors: !isServiceInventory && enableFlavors,
         flavors: !isServiceInventory && enableFlavors ? flavorList : [],
         warrantyEnabled: !isServiceInventory && warrantyEnabled,
@@ -1487,21 +1633,36 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       'Stock',
       'Reorder Level',
       'Unit',
+      'Flavor 1',
+      'Flavor 1 Rate',
+      'Flavor 2',
+      'Flavor 2 Rate',
+      'Flavor 3',
+      'Flavor 3 Rate',
     ];
 
-    const rows = filteredProducts.map((p) => [
-      p.sku,
-      p.barcode,
-      p.name,
-      p.nameAr || '',
-      p.category,
-      p.costPrice,
-      p.retailPrice,
-      p.taxRate !== undefined ? p.taxRate : 15,
-      p.stock,
-      p.reorderLevel,
-      p.unit,
-    ]);
+    const rows = filteredProducts.map((p) => {
+      const fl = p.enableFlavors && Array.isArray(p.flavors) ? p.flavors : [];
+      return [
+        p.sku,
+        p.barcode,
+        p.name,
+        p.nameAr || '',
+        p.category,
+        p.costPrice,
+        p.retailPrice,
+        p.taxRate !== undefined ? p.taxRate : 15,
+        p.stock,
+        p.reorderLevel,
+        p.unit,
+        fl[0]?.name || '',
+        fl[0]?.price != null ? fl[0].price : '',
+        fl[1]?.name || '',
+        fl[1]?.price != null ? fl[1].price : '',
+        fl[2]?.name || '',
+        fl[2]?.price != null ? fl[2].price : '',
+      ];
+    });
 
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
     ws['!cols'] = [
@@ -1516,6 +1677,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       { wch: 10 }, // Stock
       { wch: 14 }, // Reorder Level
       { wch: 8 },  // Unit
+      { wch: 14 }, // Flavor 1
+      { wch: 13 }, // Flavor 1 Rate
+      { wch: 14 }, // Flavor 2
+      { wch: 13 }, // Flavor 2 Rate
+      { wch: 14 }, // Flavor 3
+      { wch: 13 }, // Flavor 3 Rate
     ];
 
     const wb = XLSX.utils.book_new();
@@ -1536,15 +1703,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       'Stock',
       'Reorder Level',
       'Unit',
+      'Flavor 1',
+      'Flavor 1 Rate',
+      'Flavor 2',
+      'Flavor 2 Rate',
+      'Flavor 3',
+      'Flavor 3 Rate',
     ];
 
     const sampleRows = [
-      ['WAT-101', '6281000101010', 'Al Qassim Water 24*200ml', 'ماء القصيم 24*200 مل', 'Beverages', 10.50, 15.00, 15, 100, 20, 'box'],
-      ['BEV-106', '7891234567990', 'Organic Green Tea 330ml', 'شاي أخضر عضوي 330 مل', 'Beverages', 1.20, 2.95, 15, 45, 10, 'can'],
-      ['SNK-305', '7891234567991', 'Roasted Salted Almonds 150g', 'لوز محمص ومملح 150 جم', 'Snacks', 2.40, 4.99, 15, 30, 8, 'bag'],
-      ['BAK-208', '7891234567992', 'Sourdough Rye Loaf', 'خبز الجاودار العجين المخمر', 'Bakery & Pantry', 2.10, 4.50, 15, 15, 5, 'loaf'],
-      ['HOU-404', '7891234567993', 'Bamboo Fiber Dish Towels 3pk', 'مناشف ألياف الخيزران 3 حبات', 'Household', 3.50, 7.99, 15, 25, 6, 'pkg'],
-      ['STA-504', '7891234567994', 'Recycled Sticky Notes 4pk', 'أوراق ملاحظات لاصقة معاد تدويرها', 'Stationery', 1.50, 3.50, 15, 50, 15, 'pkg'],
+      ['WAT-101', '6281000101010', 'Al Qassim Water 24*200ml', 'ماء القصيم 24*200 مل', 'Beverages', 10.50, 15.00, 15, 100, 20, 'box', '', '', '', '', '', ''],
+      ['BEV-106', '7891234567990', 'Karak Tea', 'شاي كرك', 'Beverages', 0.50, 2.00, 15, 45, 10, 'pcs', 'Small', 2, 'Medium', 3, 'Large', 4],
+      ['SNK-305', '7891234567991', 'Roasted Salted Almonds 150g', 'لوز محمص ومملح 150 جم', 'Snacks', 2.40, 4.99, 15, 30, 8, 'bag', '', '', '', '', '', ''],
+      ['BAK-208', '7891234567992', 'Sourdough Rye Loaf', 'خبز الجاودار العجين المخمر', 'Bakery & Pantry', 2.10, 4.50, 15, 15, 5, 'loaf', '', '', '', '', '', ''],
+      ['HOU-404', '7891234567993', 'Bamboo Fiber Dish Towels 3pk', 'مناشف ألياف الخيزران 3 حبات', 'Household', 3.50, 7.99, 15, 25, 6, 'pkg', '', '', '', '', '', ''],
+      ['STA-504', '7891234567994', 'Recycled Sticky Notes 4pk', 'أوراق ملاحظات لاصقة معاد تدويرها', 'Stationery', 1.50, 3.50, 15, 50, 15, 'pkg', '', '', '', '', '', ''],
     ];
     sampleRows.forEach((row, index) => {
       row[4] = categories[index % Math.max(categories.length, 1)] || '';
@@ -1563,6 +1736,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       { wch: 10 },
       { wch: 14 },
       { wch: 8 },
+      { wch: 14 },
+      { wch: 13 },
+      { wch: 14 },
+      { wch: 13 },
+      { wch: 14 },
+      { wch: 13 },
     ];
 
     const wb = XLSX.utils.book_new();
@@ -1720,6 +1899,34 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         h.includes('وحدة')
       );
 
+      // Optional Flavor 1/2/3 & Rate columns (supports "Flavor 1" + "Flavor 1 Rate" OR "Flavor 1" + "Rate")
+      const findFlavorPair = (num: 1 | 2 | 3) => {
+        const nameCol = cleanHeaders.findIndex(
+          (h) =>
+            h === `flavor${num}` ||
+            h === `flavour${num}` ||
+            h === `flavorname${num}` ||
+            h === `flavor${num}name`
+        );
+        let rateCol = cleanHeaders.findIndex(
+          (h) =>
+            h === `flavor${num}rate` ||
+            h === `flavor${num}price` ||
+            h === `flavour${num}rate` ||
+            h === `flavour${num}price` ||
+            h === `rate${num}`
+        );
+        if (rateCol === -1 && nameCol !== -1) {
+          const nextH = cleanHeaders[nameCol + 1] || '';
+          if (nextH === 'rate' || nextH === 'price' || nextH.includes('rate') || nextH.includes('price')) {
+            rateCol = nameCol + 1;
+          }
+        }
+        return { nameCol, rateCol };
+      };
+      const flavorPairs = [findFlavorPair(1), findFlavorPair(2), findFlavorPair(3)];
+      const hasAnyFlavorColumn = flavorPairs.some((fp) => fp.nameCol !== -1);
+
       if (skuIdx === -1 && nameIdx === -1 && nameArIdx === -1) {
         throw new Error('Could not identify SKU or Product Name columns in the header row. Please check the template format.');
       }
@@ -1770,6 +1977,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ? String(row[unitIdx]).trim() || defaultUnit
           : defaultUnit;
 
+        const importedFlavors: ProductFlavor[] = [];
+        if (hasAnyFlavorColumn) {
+          for (const { nameCol, rateCol } of flavorPairs) {
+            if (nameCol === -1) continue;
+            const fName = row[nameCol] !== undefined ? String(row[nameCol]).trim() : '';
+            if (!fName) continue;
+            const rawRate = rateCol !== -1 && row[rateCol] !== undefined ? String(row[rateCol]).trim() : '';
+            const parsedRate = rawRate !== '' ? parseFloat(rawRate) : NaN;
+            importedFlavors.push({
+              name: fName,
+              price: Number.isFinite(parsedRate) && parsedRate >= 0 ? parsedRate : null,
+            });
+          }
+        }
+
         const isExisting = Boolean(
           skuMap.get(sku.toLowerCase()) || (barcode ? barcodeMap.get(barcode.toLowerCase()) : false)
         );
@@ -1786,6 +2008,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           stock,
           reorderLevel,
           unit,
+          ...(hasAnyFlavorColumn
+            ? {
+                enableFlavors: importedFlavors.length > 0,
+                flavors: importedFlavors,
+              }
+            : {}),
           isExisting,
         });
       }
@@ -2110,6 +2338,173 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         </div>
 
+        {isRposMode && !isServiceInventory ? (
+          /* RPOS Card-Type Inventory List (Vertical ticket-style row cards with image & full details) */
+          <div className="p-3 sm:p-4 bg-slate-50/70">
+            {paginatedProducts.length === 0 ? (
+              <div className="py-12 text-center text-slate-500 text-xs">
+                {isRtl ? 'لا توجد أصناف مطابقة للبحث الحالي.' : 'No inventory items match the current filter.'}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {paginatedProducts.map((p) => (
+                  <article
+                    key={p.id}
+                    onDoubleClick={(event) => handleProductRowDoubleClick(event, p)}
+                    title={isRtl ? 'انقر مرتين لتحديث صورة المنتج' : 'Double-click to upload / update product image'}
+                    className={`group flex flex-col gap-2.5 rounded-2xl border bg-white p-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-3.5 sm:py-2.5 shadow-xs transition-all hover:border-blue-400 hover:shadow-md select-none cursor-pointer ${
+                      p.isActive === false ? 'opacity-65 border-amber-200 bg-slate-50' : 'border-slate-200'
+                    }`}
+                  >
+                    {/* Left: Image + Name / SKU / Category / Badges */}
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <div className="product-image-surface flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white">
+                        {p.imagePath || p.imageData ? (
+                          <ProductImage
+                            imagePath={p.imagePath}
+                            imageData={p.imageData}
+                            alt={p.name}
+                            className="h-full w-full object-contain p-0.5"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full flex-col items-center justify-center rounded-xl bg-slate-50 text-slate-300">
+                            <Upload className="h-4 w-4" />
+                            <span className="mt-0.5 text-[8px] font-medium text-slate-400">
+                              {isRtl ? 'بلا صورة' : 'No image'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
+                            {isRtl && p.nameAr ? p.nameAr : p.name}
+                          </h3>
+                          {isRtl && p.name && (
+                            <span className="text-[11px] text-slate-500">{p.name}</span>
+                          )}
+                          {!isRtl && p.nameAr && (
+                            <span className="text-[11px] font-semibold text-blue-700 font-arabic" dir="rtl">
+                              {p.nameAr}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
+                            {p.sku}
+                          </span>
+                          {p.barcode && p.barcode !== p.sku && (
+                            <span className="font-mono text-slate-400">{p.barcode}</span>
+                          )}
+                          {p.category && (
+                            <span className="rounded-full bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">
+                              {p.category}
+                            </span>
+                          )}
+                          {p.brand && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-600">
+                              {p.brand}
+                            </span>
+                          )}
+                          {p.enableFlavors && p.flavors && p.flavors.length > 0 && (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                              {p.flavors.length} {isRtl ? 'نكهات' : 'flavors'}
+                            </span>
+                          )}
+                          {p.showInSales === false && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
+                              {isRtl ? 'مخفي من المبيعات' : 'Hidden in Sales'}
+                            </span>
+                          )}
+                          {p.showInPurchase === false && (
+                            <span className="rounded-full bg-purple-100 px-2 py-0.5 font-semibold text-purple-800">
+                              {isRtl ? 'مخفي من المشتريات' : 'Hidden in Purchase'}
+                            </span>
+                          )}
+                          {p.isActive === false && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">
+                              {p.mergedIntoProductId
+                                ? `${isRtl ? 'مُدمج في' : 'Merged →'} ${
+                                    productsByIdLookup.get(p.mergedIntoProductId)?.name || `#${p.mergedIntoProductId}`
+                                  }`
+                                : (isRtl ? 'غير نشط' : 'Inactive')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: Metrics Strip + Actions */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2 sm:flex-nowrap sm:border-t-0 sm:pt-0 shrink-0">
+                      <div className="flex flex-wrap items-center gap-3 sm:gap-4 rounded-xl bg-slate-50 px-3 py-1.5 text-[10px]">
+                        <div>
+                          <span className="block text-slate-400">{isRtl ? 'البيع' : 'Retail'}</span>
+                          <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                            {c}{p.retailPrice.toFixed(2)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-slate-400">{isRtl ? 'التكلفة' : 'Cost'}</span>
+                          <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                            {c}{p.costPrice.toFixed(2)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-slate-400">{isRtl ? 'المتوفر' : 'On Hand'}</span>
+                          <span
+                            className={`font-mono text-xs font-bold tabular-nums ${
+                              p.stock <= 0
+                                ? 'text-rose-700'
+                                : p.stock <= p.reorderLevel
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                            }`}
+                          >
+                            {p.stock} {p.unit}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-slate-400">{isRtl ? 'الضريبة' : 'Tax'}</span>
+                          <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                            {p.taxRate ?? 15}%
+                          </span>
+                        </div>
+                        <div>
+                          <span className="block text-slate-400">{isRtl ? 'حد الطلب' : 'Reorder'}</span>
+                          <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                            {p.reorderLevel}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openQuickImageModal(p)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
+                          title={isRtl ? 'تحديث الصورة' : 'Update image'}
+                          aria-label={`${isRtl ? 'تحديث صورة' : 'Update image for'} ${p.name}`}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(p)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
+                          title={isRtl ? 'تعديل المنتج' : 'Edit product'}
+                          aria-label={`Edit ${p.name}`}
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+        <>
         {/* Mobile Inventory Cards View (< md) */}
         <div className="md:hidden divide-y divide-slate-100">
           {paginatedProducts.length === 0 ? (
@@ -2122,7 +2517,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div
                   key={p.id}
                   className="p-3.5 space-y-2.5"
-                  title={isRtl ? 'انقر مرتين لعرض تفاصيل المنتج' : 'Double-click to view product details'}
+                  title={isRtl ? 'انقر مرتين لتحديث صورة المنتج' : 'Double-click to upload / update product image'}
                   onDoubleClick={(event) => handleProductRowDoubleClick(event, p)}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -2283,6 +2678,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </tbody>
           </table>
         </div>
+        </>
+        )}
 
         {/* Pagination Toolbar */}
         {filteredProducts.length > 0 && (
@@ -3030,73 +3427,131 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           {optionsLoading ? (
             <div className="p-10 text-center text-sm text-slate-500">{isRtl ? 'جارٍ تحميل الخيارات...' : 'Loading options...'}</div>
           ) : managementType === 'category' ? (
-            <div className="grid grid-cols-2 gap-2.5 p-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 sm:p-4">
-              {inventoryOptions.filter((option) => option.type === 'category').map((option) => {
-                const productCount = products.filter((product) => product.category === option.value).length;
-                return (
-                  <article
-                    key={option.id}
-                    className={`overflow-hidden rounded-xl border bg-white shadow-xs transition-shadow hover:shadow-sm ${
-                      option.isDefault ? 'border-blue-400 ring-1 ring-blue-200' : 'border-slate-200'
-                    }`}
-                  >
-                    <div className="relative flex h-20 items-center justify-center overflow-hidden bg-gradient-to-br from-slate-50 via-white to-blue-50">
-                      {option.imageData ? (
-                        <img src={option.imageData} alt={option.value} className="h-full w-full object-contain p-1.5" />
-                      ) : (
-                        <div className="flex flex-col items-center justify-center gap-0.5 text-slate-300">
-                          <Upload className="h-5 w-5" />
-                          <span className="text-[9px] font-medium text-slate-400">{isRtl ? 'لا توجد صورة' : 'No image'}</span>
-                        </div>
-                      )}
-                      {option.isDefault && (
-                        <span className="absolute start-1.5 top-1.5 rounded-full bg-blue-700 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs">
-                          {isRtl ? 'افتراضي' : 'Default'}
+            <div className="divide-y divide-slate-100 p-2 sm:p-3">
+              {(() => {
+                const categoryList = inventoryOptions.filter((option) => option.type === 'category');
+                if (categoryList.length === 0) {
+                  return (
+                    <p className="py-8 text-center text-sm text-slate-500">
+                      {isRtl ? 'لا توجد تصنيفات بعد.' : 'No categories yet.'}
+                    </p>
+                  );
+                }
+                return categoryList.map((option, index) => {
+                  const productCount = products.filter((product) => product.category === option.value).length;
+                  const isDragging = draggingCategoryId === option.id;
+                  return (
+                    <article
+                      key={option.id}
+                      draggable
+                      onDragStart={() => setDraggingCategoryId(option.id)}
+                      onDragEnd={() => setDraggingCategoryId(null)}
+                      onDragOver={(event) => event.preventDefault()}
+                      onDrop={() => {
+                        if (draggingCategoryId === null || draggingCategoryId === option.id) return;
+                        const ids = categoryList.map((c) => c.id);
+                        const fromIdx = ids.indexOf(draggingCategoryId);
+                        const toIdx = ids.indexOf(option.id);
+                        if (fromIdx < 0 || toIdx < 0) return;
+                        const [moved] = ids.splice(fromIdx, 1);
+                        ids.splice(toIdx, 0, moved);
+                        setDraggingCategoryId(null);
+                        void reorderCategories(ids);
+                      }}
+                      className={`flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 transition-colors hover:bg-slate-50 ${
+                        isDragging ? 'opacity-50 bg-blue-50' : 'bg-white'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <span
+                          className="cursor-grab text-slate-300 hover:text-slate-500 active:cursor-grabbing"
+                          title={isRtl ? 'اسحب لإعادة الترتيب' : 'Drag to reorder'}
+                        >
+                          <GripVertical className="h-4 w-4" />
                         </span>
-                      )}
-                    </div>
-                    <div className="space-y-1.5 px-2.5 py-2">
-                      <div className="min-w-0">
-                        <h3 className="truncate text-xs font-bold text-slate-900" title={option.value}>{option.value}</h3>
-                        <p className="text-[10px] text-slate-500">{productCount} {isRtl ? 'منتج' : 'products'}</p>
+                        <span className="w-6 shrink-0 text-center font-mono text-[11px] font-bold text-slate-400">
+                          {index + 1}
+                        </span>
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-50">
+                          {option.imageData ? (
+                            <img src={option.imageData} alt={option.value} className="h-full w-full object-contain p-0.5" />
+                          ) : (
+                            <Upload className="h-4 w-4 text-slate-300" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="truncate text-sm font-bold text-slate-900" title={option.value}>
+                              {option.value}
+                            </h3>
+                            {option.isDefault && (
+                              <span className="rounded-full bg-blue-700 px-2 py-0.5 text-[10px] font-bold text-white">
+                                {isRtl ? 'افتراضي' : 'Default'}
+                              </span>
+                            )}
+                            {option.hideFromCatalogue && (
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                {isRtl ? 'مخفي من الكتالوج' : 'Hidden'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            {productCount} {isRtl ? 'منتج' : 'products'}
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between gap-1 border-t border-slate-100 pt-1.5">
-                        {!option.isDefault ? (
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {!option.isDefault && (
                           <button
                             type="button"
                             onClick={() => void setDefaultInventoryOption(option)}
-                            className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-50"
+                            className="hidden sm:inline-flex rounded-lg px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
                           >
                             {isRtl ? 'تعيين كافتراضي' : 'Set default'}
                           </button>
-                        ) : (
-                          <span className="text-[10px] font-semibold text-emerald-700">
-                            {isRtl ? 'الافتراضي' : 'Default'}
-                          </span>
                         )}
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => openOptionDialog('category', option)}
-                            className="rounded p-1 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
-                            aria-label={`${isRtl ? 'تعديل' : 'Edit'} ${option.value}`}
-                          >
-                            <Edit2 className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void removeManagedOption(option)}
-                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700"
-                            aria-label={`${isRtl ? 'حذف' : 'Delete'} ${option.value}`}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          disabled={index === 0 || reorderingCategories}
+                          onClick={() => moveCategoryByOffset(option.id, -1)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                          title={isRtl ? 'تحريك لأعلى' : 'Move up'}
+                          aria-label={isRtl ? 'تحريك لأعلى' : 'Move up'}
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === categoryList.length - 1 || reorderingCategories}
+                          onClick={() => moveCategoryByOffset(option.id, 1)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                          title={isRtl ? 'تحريك لأسفل' : 'Move down'}
+                          aria-label={isRtl ? 'تحريك لأسفل' : 'Move down'}
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openOptionDialog('category', option)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
+                          aria-label={`${isRtl ? 'تعديل' : 'Edit'} ${option.value}`}
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void removeManagedOption(option)}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                          aria-label={`${isRtl ? 'حذف' : 'Delete'} ${option.value}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
+                    </article>
+                  );
+                });
+              })()}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3 sm:gap-4 sm:p-5">
@@ -3206,44 +3661,77 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               </div>
 
               {managementType === 'category' && (
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">{isRtl ? 'صورة التصنيف' : 'Category image'}</label>
-                  <input
-                    ref={optionImageInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={handleOptionImageChange}
-                  />
-                  <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                    <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-300">
-                      {optionImageData ? (
-                        <img src={optionImageData} alt={optionValue || 'Category preview'} className="h-auto w-auto max-h-full max-w-full object-contain" />
-                      ) : (
-                        <Upload className="h-6 w-6" />
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => optionImageInputRef.current?.click()}
-                        className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
-                      >
-                        {isRtl ? 'اختيار صورة' : 'Choose image'}
-                      </button>
-                      {optionImageData && (
+                <>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">{isRtl ? 'صورة التصنيف' : 'Category image'}</label>
+                    <input
+                      ref={optionImageInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={handleOptionImageChange}
+                    />
+                    <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-300">
+                        {optionImageData ? (
+                          <img src={optionImageData} alt={optionValue || 'Category preview'} className="h-auto w-auto max-h-full max-w-full object-contain" />
+                        ) : (
+                          <Upload className="h-6 w-6" />
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => setOptionImageData('')}
-                          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                          onClick={() => optionImageInputRef.current?.click()}
+                          className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
                         >
-                          {isRtl ? 'إزالة' : 'Remove'}
+                          {isRtl ? 'اختيار صورة' : 'Choose image'}
                         </button>
-                      )}
-                      <p className="w-full text-[10px] text-slate-500">JPEG, PNG, WebP · max 1.5 MB</p>
+                        {optionImageData && (
+                          <button
+                            type="button"
+                            onClick={() => setOptionImageData('')}
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                          >
+                            {isRtl ? 'إزالة' : 'Remove'}
+                          </button>
+                        )}
+                        <p className="w-full text-[10px] text-slate-500">JPEG, PNG, WebP · max 1.5 MB</p>
+                      </div>
                     </div>
                   </div>
-                </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-800">
+                        {isRtl ? 'إخفاء من الكتالوج' : 'Hide from Catalogue'}
+                      </span>
+                      <span className="mt-0.5 block text-[10px] text-slate-500">
+                        {isRtl
+                          ? 'عند التفعيل، سيتم إخفاء هذا التصنيف ومنتجاته من الكتالوج ونافذة المبيعات.'
+                          : 'When enabled, this category will be hidden from the Catalogue and Sales window.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={optionHideFromCatalogue}
+                      aria-label={isRtl ? 'إخفاء من الكتالوج' : 'Hide from Catalogue'}
+                      onClick={() => setOptionHideFromCatalogue((prev) => !prev)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                        optionHideFromCatalogue ? 'bg-amber-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                          optionHideFromCatalogue
+                            ? (isRtl ? '-translate-x-6' : 'translate-x-6')
+                            : (isRtl ? '-translate-x-1' : 'translate-x-1')
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </>
               )}
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
@@ -3261,6 +3749,122 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
               >
                 {optionSaving ? (isRtl ? 'جارٍ الحفظ...' : 'Saving...') : (isRtl ? 'حفظ' : 'Save')}
+              </button>
+            </div>
+          </form>
+        </div>,
+        document.body
+      )}
+
+      {quickImageProduct && createPortal(
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !quickImageSaving) {
+              setQuickImageProduct(null);
+            }
+          }}
+        >
+          <form
+            onSubmit={handleSaveQuickImage}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-bold text-slate-900">
+                  {isRtl ? 'تحديث صورة المنتج' : 'Update Product Image'}
+                </h3>
+                <p className="truncate text-[11px] text-slate-500">
+                  {isRtl && quickImageProduct.nameAr ? quickImageProduct.nameAr : quickImageProduct.name} · {quickImageProduct.sku}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickImageProduct(null)}
+                disabled={quickImageSaving}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                aria-label={isRtl ? 'إغلاق' : 'Close'}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-4 p-4">
+              {quickImageError && (
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                  {quickImageError}
+                </div>
+              )}
+              <input
+                ref={quickImageInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={handleQuickImageFileChange}
+              />
+              <div className="flex flex-col items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <button
+                  type="button"
+                  onClick={() => quickImageInputRef.current?.click()}
+                  className="flex h-44 w-44 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-300 hover:border-blue-400 transition-colors"
+                  title={isRtl ? 'انقر لاختيار صورة' : 'Click to choose an image'}
+                >
+                  {quickImageData || quickImagePath ? (
+                    <ProductImage
+                      imagePath={quickImagePath}
+                      imageData={quickImageData}
+                      alt={quickImageProduct.name}
+                      className="h-full w-full object-contain p-1"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center gap-1.5 text-slate-400">
+                      <Upload className="h-8 w-8" />
+                      <span className="text-xs font-medium">
+                        {isRtl ? 'انقر لاختيار صورة' : 'Click to choose image'}
+                      </span>
+                    </div>
+                  )}
+                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => quickImageInputRef.current?.click()}
+                    disabled={quickImageSaving}
+                    className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                  >
+                    {isRtl ? 'اختيار صورة' : 'Choose image'}
+                  </button>
+                  {(quickImageData || quickImagePath) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickImageData('');
+                        setQuickImagePath('');
+                      }}
+                      disabled={quickImageSaving}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      {isRtl ? 'إزالة الصورة' : 'Remove image'}
+                    </button>
+                  )}
+                </div>
+                <p className="text-[10px] text-slate-500">JPEG, PNG, WebP · max 1.5 MB</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setQuickImageProduct(null)}
+                disabled={quickImageSaving}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {isRtl ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={quickImageSaving}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+              >
+                {quickImageSaving ? (isRtl ? 'جارٍ الحفظ...' : 'Saving...') : (isRtl ? 'حفظ' : 'Save')}
               </button>
             </div>
           </form>
@@ -4517,6 +5121,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
                   />
                 </div>
+                <div className="col-span-2 grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={form.showInSales}
+                      onChange={(e) => setForm({ ...form, showInSales: e.target.checked })}
+                      className="h-4 w-4 shrink-0 rounded accent-blue-700"
+                    />
+                    <span>{isRtl ? 'إظهار في المبيعات' : 'Show in Sales'}</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={form.showInPurchase}
+                      onChange={(e) => setForm({ ...form, showInPurchase: e.target.checked })}
+                      className="h-4 w-4 shrink-0 rounded accent-blue-700"
+                    />
+                    <span>{isRtl ? 'إظهار في المشتريات' : 'Show in Purchase'}</span>
+                  </label>
+                </div>
                 <div className="col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
                   <div>
                     <span className="block text-xs font-semibold text-slate-800">
@@ -4537,6 +5161,58 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     className="h-4 w-4 shrink-0 accent-emerald-700"
                   />
                 </div>
+                {enabledDeliveryPlatforms.length > 0 && (
+                  <div className="col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 space-y-2">
+                    <div>
+                      <span className="block text-xs font-semibold text-slate-800">
+                        {isRtl ? 'أسعار منصات التوصيل (اختياري)' : 'Delivery Platform Prices (Optional)'}
+                      </span>
+                      <span className="block text-[10px] text-slate-500">
+                        {isRtl
+                          ? 'اتركه فارغاً لاستخدام السعر الأساسي أو نسبة الزيادة التلقائية للمنصة.'
+                          : 'Leave blank to use the standard selling price or the platform’s default markup %.'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {enabledDeliveryPlatforms.map((platform) => {
+                        const basePrice = Number(form.retailPrice) || 0;
+                        const autoPrice =
+                          basePrice > 0 && platform.priceMarkupPercent > 0
+                            ? (basePrice * (1 + platform.priceMarkupPercent / 100)).toFixed(2)
+                            : basePrice > 0
+                              ? basePrice.toFixed(2)
+                              : '0.00';
+                        return (
+                          <label key={platform.id} className="block">
+                            <span className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                              <span
+                                className="h-2 w-2 rounded-full shrink-0"
+                                style={{ backgroundColor: platform.color }}
+                              />
+                              <span className="truncate">
+                                {isRtl && platform.nameAr ? platform.nameAr : platform.name}
+                              </span>
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={platformPriceDrafts[platform.id] ?? ''}
+                              onChange={(e) =>
+                                setPlatformPriceDrafts((prev) => ({
+                                  ...prev,
+                                  [platform.id]: e.target.value,
+                                }))
+                              }
+                              placeholder={autoPrice}
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-700 focus:outline-none"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
               )}
 

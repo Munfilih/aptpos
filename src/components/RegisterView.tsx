@@ -33,16 +33,19 @@ import { CustomerFormModal } from './CustomerFormModal';
 import type {
   CartItem,
   Customer,
+  DeliveryPlatform,
   InventoryOption,
   PaymentMethod,
   PaperWidth,
   Product,
   ProductCategory,
+  RestaurantTable,
+  RunningOrder,
+  RunningOrderItem,
   Sale,
   StoreSettings,
 } from '../types/pos';
 import { useLanguage } from '../i18n/LanguageContext';
-import { formatVoucherNumber, resolveVoucherNumberRule } from '../utils/voucherNumbering';
 import { ProductImage } from './ProductImage';
 import { getPaymentMethods } from '../utils/paymentMethods';
 import { getKotNumberFromInvoice } from '../utils/documentNumbers';
@@ -109,6 +112,12 @@ interface RegisterViewProps {
   productEditorOpen?: boolean;
   productCreateModalOpen?: boolean;
   onInvoiceTypeChange?: (type: 'B2B' | 'B2C') => void;
+  inventoryOptionsVersion?: number;
+  activeTableContext?: { table: RestaurantTable | null; order: RunningOrder | null; requestId: number } | null;
+  onClearTableContext?: () => void;
+  onRunningOrdersChanged?: () => Promise<void>;
+  onOpenTables?: () => void;
+  currentUserName?: string;
 }
 
 function isInventoryOption(value: unknown): value is InventoryOption {
@@ -121,7 +130,8 @@ function isInventoryOption(value: unknown): value is InventoryOption {
     (value.type === 'category' || value.type === 'brand' || value.type === 'taxRate' || value.type === 'unit') &&
     'value' in value &&
     typeof value.value === 'string' &&
-    (!('imageData' in value) || typeof value.imageData === 'string')
+    (!('imageData' in value) || typeof value.imageData === 'string') &&
+    (!('hideFromCatalogue' in value) || typeof value.hideFromCatalogue === 'boolean')
   );
 }
 
@@ -313,6 +323,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   productCreateModalOpen = false,
   onInvoiceTypeChange,
   onRefreshCustomers,
+  inventoryOptionsVersion = 0,
+  activeTableContext = null,
+  onClearTableContext,
+  onRunningOrdersChanged,
+  onOpenTables,
+  currentUserName = '',
 }) => {
   const { t, isRtl } = useLanguage();
   const isRpos = settings.posScreenLayout === 'rpos';
@@ -371,6 +387,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   );
   const [catalogCategory, setCatalogCategory] = useState<string>('All');
   const [rposCategories, setRposCategories] = useState<Array<{ value: string; imageData: string }>>([]);
+  const [hiddenCategoryNames, setHiddenCategoryNames] = useState<Set<string>>(() => new Set());
   const [rposCategoriesLoaded, setRposCategoriesLoaded] = useState(false);
   const [rposCategoryError, setRposCategoryError] = useState<string | null>(null);
   const [editingTicketItemId, setEditingTicketItemId] = useState<string | null>(null);
@@ -385,11 +402,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [customerSearch, setCustomerSearch] = useState('');
   const [isCustomerPickerOpen, setIsCustomerPickerOpen] = useState(false);
 
+  const flavorModalRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!flavorPickerRequest) return;
     setFlavorPickerIndex(0);
     const frame = window.requestAnimationFrame(() => {
-      flavorButtonRefs.current[0]?.focus();
+      flavorModalRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [flavorPickerRequest]);
@@ -412,10 +431,18 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         if (!Array.isArray(payload) || !payload.every(isInventoryOption)) {
           throw new Error('RPOS categories response has an invalid format.');
         }
+        const hidden = new Set(
+          payload
+            .filter((option) => option.type === 'category' && option.hideFromCatalogue === true)
+            .map((option) => option.value.trim().toLowerCase())
+        );
         const categories = payload
-          .filter((option) => option.type === 'category')
+          .filter((option) => option.type === 'category' && !option.hideFromCatalogue)
           .map((option) => ({ value: option.value, imageData: option.imageData || '' }));
-        if (active) setRposCategories(categories);
+        if (active) {
+          setHiddenCategoryNames(hidden);
+          setRposCategories(categories);
+        }
       } catch (error) {
         if (active) setRposCategoryError((error as Error).message);
       } finally {
@@ -426,7 +453,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     return () => {
       active = false;
     };
-  }, []);
+  }, [inventoryOptionsVersion]);
 
   // Wrong Barcode Alert Dialog state - when active, scanning next product is locked
   const [wrongBarcodeModal, setWrongBarcodeModal] = useState<{
@@ -702,6 +729,246 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [isTenderModalOpen, setIsTenderModalOpen] = useState(false);
   const [isOrderTypeModalOpen, setIsOrderTypeModalOpen] = useState(false);
   const [selectedOrderType, setSelectedOrderType] = useState<'dine_in' | 'take_away' | 'delivery' | null>(null);
+  const [selectedDeliveryPlatformId, setSelectedDeliveryPlatformId] = useState<string | null>(null);
+  const [deliveryOrderRef, setDeliveryOrderRef] = useState('');
+  const [linkedTable, setLinkedTable] = useState<RestaurantTable | null>(null);
+  const [linkedRunningOrder, setLinkedRunningOrder] = useState<RunningOrder | null>(null);
+  const [waiterName, setWaiterName] = useState(() => currentUserName || settings.cashierName || '');
+  const [isSavingRunningOrder, setIsSavingRunningOrder] = useState(false);
+  const handledTableContextRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!activeTableContext) return;
+    if (handledTableContextRef.current === activeTableContext.requestId) return;
+    handledTableContextRef.current = activeTableContext.requestId;
+
+    const { table, order } = activeTableContext;
+    setLinkedTable(table);
+    setLinkedRunningOrder(order);
+    setWaiterName(order?.waiterName || currentUserName || settings.cashierName || '');
+    if (order) {
+      setSelectedOrderType(order.orderType);
+      setCustomerName(order.customerName || settings.defaultCustomer || 'Walk-in Customer / عميل نقدي');
+      setSelectedDeliveryPlatformId(order.deliveryPlatformId || null);
+      setDeliveryOrderRef(order.deliveryOrderRef || '');
+      const restoredItems: CartItem[] = order.items.map((it) => {
+        const matchedProd = products.find((p) => p.id === it.productId);
+        const prod: Product = matchedProd
+          ? { ...matchedProd, retailPrice: it.unitPrice, name: it.name, nameAr: it.nameAr ?? matchedProd.nameAr }
+          : {
+              id: it.productId,
+              sku: it.sku,
+              barcode: it.sku,
+              name: it.name,
+              nameAr: it.nameAr,
+              category: '',
+              costPrice: 0,
+              retailPrice: it.unitPrice,
+              stock: 999,
+              reorderLevel: 0,
+              unit: it.unitName || 'ea',
+              updatedAt: order.updatedAt,
+            };
+        return {
+          product: prod,
+          quantity: it.quantity,
+          unitId: it.unitId,
+          unitName: it.unitName,
+          unitsPerBase: it.unitsPerBase || 1,
+          flavor: it.flavor,
+          description: it.description,
+          lineId: it.lineId,
+        };
+      });
+      setCart(restoredItems);
+    } else if (table) {
+      setSelectedOrderType('dine_in');
+      setSelectedDeliveryPlatformId(null);
+      setDeliveryOrderRef('');
+      setCart([]);
+    }
+  }, [activeTableContext, products, currentUserName, settings.cashierName, settings.defaultCustomer, setCart, setCustomerName]);
+
+  const handleSaveToRunningOrder = async (printDeltaKot: boolean) => {
+    if (cart.length === 0 || isSavingRunningOrder) return;
+    setIsSavingRunningOrder(true);
+    setFeedback(null);
+    try {
+      const prevSentByKey = new Map<string, number>();
+      if (linkedRunningOrder) {
+        for (const prevItem of linkedRunningOrder.items) {
+          const key = `${prevItem.productId}::${prevItem.unitId || ''}::${prevItem.flavor || ''}`;
+          prevSentByKey.set(key, (prevSentByKey.get(key) || 0) + (prevItem.kotSentQuantity || 0));
+        }
+      }
+      const orderItems: RunningOrderItem[] = cart.map((ci) => {
+        const key = `${ci.product.id}::${ci.unitId || ''}::${ci.flavor || ''}`;
+        return {
+          lineId: getCartItemLineId(ci),
+          productId: ci.product.id,
+          sku: ci.product.sku,
+          name: ci.product.name,
+          nameAr: ci.product.nameAr,
+          quantity: ci.quantity,
+          unitPrice: ci.product.retailPrice,
+          unitId: ci.unitId,
+          unitName: ci.unitName || ci.product.unit,
+          unitsPerBase: ci.unitsPerBase || 1,
+          flavor: ci.flavor,
+          description: ci.description,
+          kotSentQuantity: prevSentByKey.get(key) || 0,
+        };
+      });
+
+      // Print Delta KOT if requested (only newly added items if previous KOT was already sent!)
+      if (printDeltaKot && settings.enableKot) {
+        const hasPrevSent = Array.from(prevSentByKey.values()).some((qty) => qty > 0);
+        const deltaRows = orderItems
+          .map((it) => {
+            const deltaQty = Number((it.quantity - (it.kotSentQuantity || 0)).toFixed(4));
+            return { item: it, deltaQty };
+          })
+          .filter((entry) => entry.deltaQty > 0);
+        const rowsToPrint = hasPrevSent && deltaRows.length > 0
+          ? deltaRows.map((entry) => ({
+              values: [
+                `${isRtl && entry.item.nameAr ? entry.item.nameAr : entry.item.name}${entry.item.description ? `\n${entry.item.description}` : ''}`,
+                String(entry.deltaQty),
+              ],
+            }))
+          : orderItems.map((it) => ({
+              values: [
+                `${isRtl && it.nameAr ? it.nameAr : it.name}${it.description ? `\n${it.description}` : ''}`,
+                String(it.quantity),
+              ],
+            }));
+
+        const kotData: PrintDocumentData = {
+          ...getKotPrintData(linkedRunningOrder?.orderNumber || (linkedTable ? linkedTable.code : 'KOT')),
+          title:
+            hasPrevSent && deltaRows.length > 0
+              ? isRtl
+                ? 'إضافات للمطبخ (ADD-ON KOT)'
+                : 'ADD-ON KOT'
+              : isRtl
+                ? 'طلب المطبخ'
+                : 'Kitchen Order',
+          rows: rowsToPrint,
+        };
+        try {
+          const job = await createPrintTemplateJob(
+            kotData,
+            settings,
+            kotFormat,
+            settings.printDocumentProfiles?.kot?.[kotFormat]?.templateId
+          );
+          await printTemplateJob(job);
+        } catch (kotErr) {
+          console.error('Delta KOT print failed:', kotErr);
+        }
+      }
+
+      const res = await fetch('/api/restaurant/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: linkedRunningOrder?.id || null,
+          tableId: linkedTable?.id || linkedRunningOrder?.tableId || null,
+          orderType: selectedDeliveryPlatform
+            ? 'delivery'
+            : linkedTable
+              ? 'dine_in'
+              : selectedOrderType || 'take_away',
+          deliveryPlatformId: selectedDeliveryPlatform?.id || '',
+          deliveryPlatformName: selectedDeliveryPlatform?.name || '',
+          deliveryOrderRef: deliveryOrderRef.trim(),
+          customerName: customerName.trim() || settings.defaultCustomer || 'Walk-in Customer',
+          waiterName: waiterName.trim() || currentUserName || settings.cashierName || '',
+          items: orderItems,
+          subtotal,
+          taxAmount,
+          total,
+          markKotSent: printDeltaKot,
+        }),
+      });
+      const saved = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(saved?.error || 'Failed to save running order.');
+      await onRunningOrdersChanged?.();
+      clearCart();
+      setLinkedTable(null);
+      setLinkedRunningOrder(null);
+      setSelectedDeliveryPlatformId(null);
+      setDeliveryOrderRef('');
+      onClearTableContext?.();
+      setFeedback({
+        type: 'info',
+        text: isRtl
+          ? `تم حفظ الطلب ${saved.tableCode ? `للطاولة ${saved.tableCode}` : saved.orderNumber} بنجاح.`
+          : `Saved order ${saved.tableCode ? `to Table ${saved.tableCode}` : saved.orderNumber}.`,
+      });
+      if (linkedTable && onOpenTables) {
+        onOpenTables();
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: (err as Error).message });
+    } finally {
+      setIsSavingRunningOrder(false);
+    }
+  };
+  const enabledDeliveryPlatforms = useMemo<DeliveryPlatform[]>(
+    () =>
+      settings.enableDeliveryPlatforms
+        ? (settings.deliveryPlatforms || []).filter((p) => p.enabled && p.name.trim())
+        : [],
+    [settings.enableDeliveryPlatforms, settings.deliveryPlatforms]
+  );
+  const selectedDeliveryPlatform = useMemo(
+    () => enabledDeliveryPlatforms.find((p) => p.id === selectedDeliveryPlatformId) || null,
+    [enabledDeliveryPlatforms, selectedDeliveryPlatformId]
+  );
+  const resolvePlatformUnitPrice = useCallback(
+    (product: Product, basePrice: number, platform: DeliveryPlatform | null): number => {
+      if (!platform) return basePrice;
+      const override = product.platformPrices?.[platform.id];
+      if (typeof override === 'number' && Number.isFinite(override) && override >= 0) {
+        return Number(override.toFixed(2));
+      }
+      if (platform.priceMarkupPercent > 0 && basePrice > 0) {
+        return Number((basePrice * (1 + platform.priceMarkupPercent / 100)).toFixed(2));
+      }
+      return basePrice;
+    },
+    []
+  );
+  const handleSelectDeliveryPlatform = useCallback(
+    (platform: DeliveryPlatform | null) => {
+      setSelectedDeliveryPlatformId(platform ? platform.id : null);
+      if (platform) {
+        setSelectedOrderType('delivery');
+        setPaymentMethod(platform.name as PaymentMethod);
+      } else {
+        setDeliveryOrderRef('');
+        setPaymentMethod('Cash');
+      }
+      setCart((prev) =>
+        prev.map((item) => {
+          const sourceProduct = products.find((p) => p.id === item.product.id) || item.product;
+          const unitBasePrice = item.unitId
+            ? (sourceProduct.multiUnits?.find((u) => u.id === item.unitId)?.price ?? sourceProduct.retailPrice)
+            : sourceProduct.retailPrice;
+          const nextPrice = resolvePlatformUnitPrice(sourceProduct, unitBasePrice, platform);
+          return {
+            ...item,
+            product: {
+              ...item.product,
+              retailPrice: nextPrice,
+            },
+          };
+        })
+      );
+    },
+    [products, resolvePlatformUnitPrice, setCart, setPaymentMethod]
+  );
   const [isCreateCustomerModalOpen, setIsCreateCustomerModalOpen] = useState(false);
   const tenderCompleteButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -756,7 +1023,42 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     companyName: '',
     companyLogo: settings.storeLogoDataUrl,
     fields: [
-      ...(selectedOrderType
+      ...(linkedTable || linkedRunningOrder?.tableCode
+        ? [
+            {
+              label: isRtl ? 'الطاولة' : 'Table',
+              value: linkedTable ? linkedTable.code : (linkedRunningOrder?.tableCode || ''),
+            },
+          ]
+        : []),
+      ...(waiterName.trim() && (linkedTable || linkedRunningOrder)
+        ? [
+            {
+              label: isRtl ? 'النادل' : 'Waiter',
+              value: waiterName.trim(),
+            },
+          ]
+        : []),
+      ...(selectedDeliveryPlatform
+        ? [
+            {
+              label: isRtl ? 'منصة التوصيل' : 'Delivery App',
+              value:
+                isRtl && selectedDeliveryPlatform.nameAr
+                  ? `${selectedDeliveryPlatform.name} / ${selectedDeliveryPlatform.nameAr}`
+                  : selectedDeliveryPlatform.name,
+            },
+            ...(deliveryOrderRef.trim()
+              ? [
+                  {
+                    label: isRtl ? 'رقم طلب المنصة' : 'Platform Order #',
+                    value: deliveryOrderRef.trim(),
+                  },
+                ]
+              : []),
+          ]
+        : []),
+      ...(!selectedDeliveryPlatform && selectedOrderType
         ? [{
             label: settings.multiLanguageInvoices
               ? 'Order Type / نوع الطلب'
@@ -1490,13 +1792,16 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     const originalItem = activeTab.editingOriginalItems?.find(
       (item) => item.productId === product.id && (item.unitId || '') === (unit.unitId || '')
     );
-    const itemUnitPrice =
+    const baseResolvedPrice =
       existing?.product.retailPrice ??
       (isZeroPriced
         ? effectiveUnitPrice
         : customFlavorPrice !== undefined
           ? effectiveUnitPrice
           : originalItem?.unitPrice ?? effectiveUnitPrice);
+    const itemUnitPrice = existing
+      ? baseResolvedPrice
+      : resolvePlatformUnitPrice(product, baseResolvedPrice, selectedDeliveryPlatform);
     const productForCart: Product = {
       ...product,
       name: chosenFlavor ? `${product.name} ${chosenFlavor}` : product.name,
@@ -2037,11 +2342,27 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     const set = new Set<string>();
     products.forEach((p) => {
       if (p.category && p.category.trim()) {
-        set.add(p.category.trim());
+        const trimmed = p.category.trim();
+        if (!hiddenCategoryNames.has(trimmed.toLowerCase())) {
+          set.add(trimmed);
+        }
       }
     });
-    return Array.from(set).filter((group) => group !== 'All');
-  }, [products]);
+    const orderIndex = new Map<string, number>();
+    rposCategories.forEach((cat, idx) => {
+      orderIndex.set(cat.value.trim().toLowerCase(), idx);
+    });
+    return Array.from(set)
+      .filter((group) => group !== 'All')
+      .sort((a, b) => {
+        const idxA = orderIndex.get(a.toLowerCase());
+        const idxB = orderIndex.get(b.toLowerCase());
+        if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+        if (idxA !== undefined) return -1;
+        if (idxB !== undefined) return 1;
+        return a.localeCompare(b);
+      });
+  }, [products, hiddenCategoryNames, rposCategories]);
   const catalogCategoryFilters = useMemo(
     () => ['All', ...availableGroups],
     [availableGroups]
@@ -2359,7 +2680,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setCustomerSearch('');
     setIsCustomerPickerOpen(false);
     setFeedback(null);
-    if (isRpos && settings.enableRposOrderTypePrompt) {
+    if (isRpos && settings.enableRposOrderTypePrompt && !selectedDeliveryPlatform) {
       setIsOrderTypeModalOpen(true);
       return;
     }
@@ -2426,6 +2747,21 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         body: JSON.stringify({
           appScreenMode: isRpos ? 'rpos' : 'pos',
           ...(selectedOrderType ? { orderType: selectedOrderType } : {}),
+          ...(selectedDeliveryPlatform
+            ? {
+                deliveryPlatformId: selectedDeliveryPlatform.id,
+                deliveryPlatformName: selectedDeliveryPlatform.name,
+                deliveryOrderRef: deliveryOrderRef.trim(),
+                deliveryCommissionPercent: selectedDeliveryPlatform.commissionPercent,
+              }
+            : {}),
+          ...(linkedTable || linkedRunningOrder?.tableCode
+            ? {
+                tableName: linkedTable ? linkedTable.code : (linkedRunningOrder?.tableCode || ''),
+                waiterName: waiterName.trim() || currentUserName || settings.cashierName || '',
+              }
+            : {}),
+          ...(linkedRunningOrder ? { runningOrderId: linkedRunningOrder.id } : {}),
           customerId: matchedCustomer ? matchedCustomer.id : null,
           customerName: customerName.trim() || settings.defaultCustomer || 'Walk-in Customer / عميل نقدي',
           invoiceNumber,
@@ -2518,6 +2854,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
       setIsTenderModalOpen(false);
       setSelectedOrderType(null);
+      setSelectedDeliveryPlatformId(null);
+      setDeliveryOrderRef('');
+      if (linkedRunningOrder || linkedTable) {
+        setLinkedRunningOrder(null);
+        setLinkedTable(null);
+        onClearTableContext?.();
+        void onRunningOrdersChanged?.();
+      }
       if (isRpos) setIsBrowsingCategories(rposStartWithCategories);
       onSaleCompleted(data.sale, Boolean(data.queuedOfflinePrint));
     } catch (err) {
@@ -2656,13 +3000,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       : undefined
   );
 
-  const ongoingInvoiceNumber =
-    activeTab.invoiceNumber ||
-    formatVoucherNumber(
-      resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice'),
-      resolveVoucherNumberRule(settings.voucherNumbering, 'salesInvoice').nextNumber
-    );
-
   const kotPrintData = getKotPrintData(
     activeTab.invoiceNumber ? getKotNumberFromInvoice(activeTab.invoiceNumber) : ''
   );
@@ -2756,13 +3093,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
         </div>
 
-        <span
-          className="inline-flex shrink-0 items-center rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-800"
-          title={isRtl ? 'رقم الفاتورة الحالية' : 'Ongoing Invoice Number'}
-        >
-          {isRtl ? `فاتورة ${ongoingInvoiceNumber}` : `Invoice ${ongoingInvoiceNumber}`}
-        </span>
-
       </header>
 
       {/* Universal Register Feedback Banner (Always visible in both POS and RPOS) */}
@@ -2840,32 +3170,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               mobileTab === 'table' ? 'flex' : 'hidden min-[900px]:flex'
             }`}
           >
-            {/* 1. RPOS Category Selector & Colored Block Toolbar */}
+            {/* 1. RPOS Search & Toolbar */}
             <div className="shrink-0 border-b border-slate-200 bg-slate-100/80 p-2.5 sm:p-3">
               <div className="flex min-w-0 flex-row items-stretch gap-1.5 min-[900px]:gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCatalogSearch('');
-                    if (isBrowsingCategories) {
-                      setCatalogCategory('All');
-                      setCatalogPage(1);
-                      setIsBrowsingCategories(false);
-                    } else {
-                      setIsBrowsingCategories(true);
-                    }
-                  }}
-                  aria-label={isRtl ? 'عرض الفئات' : 'Browse categories'}
-                  aria-pressed={isBrowsingCategories}
-                  className={`inline-flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-xl border p-0 text-xs font-bold shadow-xs transition-colors min-[900px]:h-auto min-[900px]:w-auto min-[900px]:px-3.5 min-[900px]:py-2.5 ${
-                    isBrowsingCategories
-                      ? 'border-blue-800 bg-blue-800 text-white ring-2 ring-blue-300'
-                      : 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                  }`}
-                >
-                  <LayoutGrid className="h-4 w-4 text-white" />
-                  <span className="hidden min-[900px]:inline">{getGroupDisplayName('All')}</span>
-                </button>
                 <div className="flex min-w-0 flex-1 items-stretch gap-1.5 min-[900px]:gap-2">
                   <div className="relative min-w-0 flex-1">
                     {rposSearchMode === 'barcode' ? (
@@ -2971,7 +3278,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             </div>
 
             {/* 3. Product Cards Grid */}
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-24 sm:p-4 sm:pb-24 min-[900px]:pb-4 bg-slate-100/60">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 pb-24 sm:p-2.5 sm:pb-24 min-[900px]:pb-2.5 bg-slate-100/60">
               {isBrowsingCategories ? (
                 <>
                   {rposCategoryError && (
@@ -2986,6 +3293,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                     {availableGroups.map((group) => {
                       const imageData = categoryImageByName.get(group) || '';
                       const selected = group === catalogCategory;
+                      const cartCount = cart.reduce(
+                        (sum, ci) =>
+                          (ci.product.category || '').trim() === group ? sum + ci.quantity : sum,
+                        0
+                      );
                       return (
                         <button
                           key={group}
@@ -3006,7 +3318,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                             height: `${categoryCardHeightIn}in`,
                           }}
                         >
-                          <div className="product-image-surface relative mb-1.5 flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl border border-slate-100 bg-white">
+                          {cartCount > 0 && (
+                            <span
+                              className="absolute end-2 top-2 z-10 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1.5 font-mono text-[10px] font-extrabold text-white ring-2 ring-white shadow-xs"
+                              aria-label={`${cartCount} ${isRtl ? 'مختار' : 'selected'}`}
+                            >
+                              {cartCount}
+                            </span>
+                          )}
+                          <div className="product-image-surface relative mb-1.5 flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-white">
                             {imageData ? (
                               <img
                                 src={imageData}
@@ -3061,18 +3381,86 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        {isRtl ? 'اختر منتجاً لإضافته إلى الطلب' : 'Select a product to add it to the ticket'}
-                      </p>
-                    </div>
-                    <span className="shrink-0 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-slate-600 shadow-sm ring-1 ring-slate-200">
-                      {catalogFilteredProducts.length} {isRtl ? 'منتج' : 'products'}
-                    </span>
+                  <div className="mb-2 flex items-stretch gap-1.5 overflow-x-auto pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatalogCategory('All');
+                        setCatalogPage(1);
+                        setCatalogSearch('');
+                        setIsBrowsingCategories(false);
+                      }}
+                      className={`group flex w-28 sm:w-32 shrink-0 items-center gap-2 rounded-xl border bg-white px-2 py-1.5 text-start shadow-xs transition-all active:scale-[0.98] ${
+                        catalogCategory === 'All'
+                          ? 'border-blue-600 bg-blue-50/50 text-blue-800 ring-2 ring-blue-500/20 shadow-sm'
+                          : 'border-slate-200 text-slate-700 hover:border-blue-300 hover:shadow-sm'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                          catalogCategory === 'All'
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-100 text-slate-500 group-hover:bg-blue-50 group-hover:text-blue-700'
+                        }`}
+                      >
+                        <LayoutGrid className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1 text-[11px] font-bold leading-tight line-clamp-2">
+                        {isRtl ? 'الكل' : 'All'}
+                      </span>
+                    </button>
+                    {availableGroups.map((group) => {
+                      const active = catalogCategory === group;
+                      const imageData = categoryImageByName.get(group) || '';
+                      const cartCount = cart.reduce(
+                        (sum, ci) =>
+                          (ci.product.category || '').trim() === group ? sum + ci.quantity : sum,
+                        0
+                      );
+                      return (
+                        <button
+                          key={group}
+                          type="button"
+                          onClick={() => {
+                            setCatalogCategory(group);
+                            setCatalogPage(1);
+                            setCatalogSearch('');
+                            setIsBrowsingCategories(false);
+                          }}
+                          className={`group relative flex w-36 sm:w-40 shrink-0 items-center gap-2 rounded-xl border bg-white px-2 py-1.5 text-start shadow-xs transition-all active:scale-[0.98] ${
+                            active
+                              ? 'border-blue-600 bg-blue-50/50 text-blue-800 ring-2 ring-blue-500/20 shadow-sm'
+                              : 'border-slate-200 text-slate-700 hover:border-blue-300 hover:shadow-sm'
+                          }`}
+                        >
+                          {cartCount > 0 && (
+                            <span
+                              className="absolute end-1.5 top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1 font-mono text-[10px] font-extrabold text-white ring-2 ring-white shadow-xs"
+                              aria-label={`${cartCount} ${isRtl ? 'مختار' : 'selected'}`}
+                            >
+                              {cartCount}
+                            </span>
+                          )}
+                          <span className="product-image-surface flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white">
+                            {imageData ? (
+                              <img
+                                src={imageData}
+                                alt={getGroupDisplayName(group)}
+                                className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-105"
+                              />
+                            ) : (
+                              <LayoutGrid className="h-4 w-4 text-slate-300" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1 text-[11px] font-bold leading-tight line-clamp-2 break-words" title={getGroupDisplayName(group)}>
+                            {getGroupDisplayName(group)}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                   <div
-                    className="grid gap-3"
+                    className="grid gap-2"
                     style={productCardGridStyle}
                   >
                   {paginatedCatalogProducts.map((prod) => {
@@ -3634,9 +4022,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           }`}
         >
           {/* Header */}
-          <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0 gap-2">
+          <div className={`px-3 ${isRpos ? 'py-1' : 'py-2'} border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0 gap-2`}>
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+              <h2 className={`${isRpos ? 'text-xs' : 'text-sm'} font-bold text-slate-900 flex items-center gap-1.5`}>
                 {!isRpos && <Zap className="h-4 w-4 text-amber-600 shrink-0" />}
                 <span>
                   {isRpos
@@ -3659,6 +4047,132 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               </span>
             )}
           </div>
+
+          {(linkedTable || linkedRunningOrder || (settings.enableOrderManagement && cart.length > 0)) && (
+            <div className="border-b border-blue-200 bg-blue-50/80 px-2.5 py-1.5 shrink-0 flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {(linkedTable || linkedRunningOrder?.tableCode) && (
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2 py-0.5 text-[11px] font-extrabold text-white">
+                    <UtensilsCrossed className="h-3 w-3" />
+                    {linkedTable ? linkedTable.code : linkedRunningOrder?.tableCode}
+                  </span>
+                )}
+                {linkedRunningOrder && (
+                  <span className="font-mono text-[11px] font-bold text-blue-900">
+                    {linkedRunningOrder.orderNumber}
+                  </span>
+                )}
+                {(linkedTable || linkedRunningOrder) && (
+                  <input
+                    type="text"
+                    value={waiterName}
+                    onChange={(e) => setWaiterName(e.target.value)}
+                    placeholder={isRtl ? 'النادل' : 'Waiter'}
+                    className="h-6 w-24 rounded-md border border-blue-200 bg-white px-1.5 text-[11px] font-semibold text-slate-800 focus:border-blue-600 focus:outline-none"
+                  />
+                )}
+              </div>
+              <div className="flex items-center gap-1">
+                {cart.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isSavingRunningOrder}
+                    onClick={() => void handleSaveToRunningOrder(Boolean(settings.enableKot))}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <Printer className="h-3 w-3" />
+                    <span>
+                      {linkedTable || linkedRunningOrder?.tableCode
+                        ? isRtl
+                          ? 'حفظ للطاولة + KOT'
+                          : 'Save Table + KOT'
+                        : isRtl
+                          ? 'إرسال للمطبخ'
+                          : 'Send to Kitchen'}
+                    </span>
+                  </button>
+                )}
+                {(linkedTable || linkedRunningOrder) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLinkedTable(null);
+                      setLinkedRunningOrder(null);
+                      onClearTableContext?.();
+                    }}
+                    className="rounded-lg p-1 text-blue-700 hover:bg-blue-100"
+                    title={isRtl ? 'إلغاء ربط الطاولة' : 'Unlink table'}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {enabledDeliveryPlatforms.length > 0 && (
+            <div className="border-b border-slate-200 bg-white px-2.5 py-2 shrink-0 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectDeliveryPlatform(null)}
+                  className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all active:scale-[0.98] ${
+                    !selectedDeliveryPlatform
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <span>{isRtl ? 'عادي' : 'Standard'}</span>
+                </button>
+                {enabledDeliveryPlatforms.map((platform) => {
+                  const isActive = selectedDeliveryPlatform?.id === platform.id;
+                  return (
+                    <button
+                      key={platform.id}
+                      type="button"
+                      onClick={() => handleSelectDeliveryPlatform(platform)}
+                      style={
+                        isActive
+                          ? { backgroundColor: platform.color, borderColor: platform.color }
+                          : undefined
+                      }
+                      className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-all active:scale-[0.98] ${
+                        isActive
+                          ? 'text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: isActive ? '#ffffff' : platform.color }}
+                      />
+                      <span>{isRtl && platform.nameAr ? platform.nameAr : platform.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedDeliveryPlatform && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={deliveryOrderRef}
+                    onChange={(e) => setDeliveryOrderRef(e.target.value)}
+                    placeholder={
+                      isRtl
+                        ? `رقم طلب ${selectedDeliveryPlatform.nameAr || selectedDeliveryPlatform.name} (مثال: #4821)`
+                        : `${selectedDeliveryPlatform.name} Order # (e.g. #4821)`
+                    }
+                    className="h-7 flex-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-xs font-mono font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                  />
+                  {selectedDeliveryPlatform.priceMarkupPercent > 0 && (
+                    <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                      +{selectedDeliveryPlatform.priceMarkupPercent}%
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {!isRpos && fastMovingMode === 'manual' && (
             <div className="grid grid-cols-5 gap-1 border-b border-slate-200 bg-slate-100/80 p-1.5 shrink-0">
@@ -4498,17 +5012,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       ? (isRtl ? 'فاتورة ضريبية قياسية (B2B)' : 'Standard Tax Invoice (B2B)')
                       : (isRtl ? 'فاتورة ضريبية مبسطة (B2C)' : 'Simplified Tax Invoice (B2C)')
                   }
-                  className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold tracking-wide ring-1 ${
-                    currentInvoiceType === 'B2B'
-                      ? 'bg-indigo-50 text-indigo-800 ring-indigo-200'
-                      : 'bg-sky-50 text-sky-800 ring-sky-200'
+                  className={`shrink-0 text-[11px] font-semibold tracking-wide ${
+                    currentInvoiceType === 'B2B' ? 'text-indigo-700' : 'text-slate-600'
                   }`}
                 >
                   {currentInvoiceType === 'B2B'
                     ? (isRtl ? 'B2B · فاتورة ضريبية' : 'B2B · Tax Invoice')
                     : (isRtl ? 'B2C · مبسطة' : 'B2C · Simplified')}
                 </span>
-                {isRpos && selectedOrderType && (
+                {isRpos && selectedOrderType && !selectedDeliveryPlatform && (
                   <button
                     type="button"
                     onClick={() => {
@@ -4721,6 +5233,46 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
                   {isRtl ? 'طريقة الدفع' : 'Payment Method'}
                 </label>
+                {selectedDeliveryPlatform && (
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold text-white shadow-xs"
+                        style={{ backgroundColor: selectedDeliveryPlatform.color }}
+                      >
+                        <Truck className="h-3.5 w-3.5" />
+                        <span>
+                          {isRtl && selectedDeliveryPlatform.nameAr
+                            ? selectedDeliveryPlatform.nameAr
+                            : selectedDeliveryPlatform.name}
+                        </span>
+                      </span>
+                      <input
+                        type="text"
+                        value={deliveryOrderRef}
+                        onChange={(e) => setDeliveryOrderRef(e.target.value)}
+                        placeholder={isRtl ? 'رقم الطلب #' : 'Order #'}
+                        className="h-7 w-28 rounded-lg border border-slate-300 bg-white px-2 font-mono text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handlePaymentMethodSelection(selectedDeliveryPlatform.name as PaymentMethod);
+                        window.requestAnimationFrame(() => tenderCompleteButtonRef.current?.focus());
+                      }}
+                      className={`h-8 rounded-lg border px-3 text-xs font-bold transition-colors ${
+                        paymentMethod === selectedDeliveryPlatform.name
+                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isRtl
+                        ? `ذمم ${selectedDeliveryPlatform.nameAr || selectedDeliveryPlatform.name}`
+                        : `${selectedDeliveryPlatform.name} Receivable`}
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-3 gap-2">
                   {paymentMethods.map((method) => {
                     const selected = paymentMethod === method;
@@ -4900,7 +5452,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
       {flavorPickerRequest && (
         <div
-          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          ref={flavorModalRef}
+          tabIndex={-1}
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs focus:outline-none"
           role="dialog"
           aria-modal="true"
           onClick={(event) => {
@@ -4945,77 +5499,129 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               setFlavorPickerRequest(null);
               addToCart(req.product, req.unitId, req.scannedBarcode, chosen.name);
               window.requestAnimationFrame(() => focusBarcodeInput());
+              return;
+            }
+            if (/^[1-9]$/.test(event.key)) {
+              const quickIndex = Number(event.key) - 1;
+              if (quickIndex >= 0 && quickIndex < flavors.length) {
+                event.preventDefault();
+                event.stopPropagation();
+                const chosen = flavors[quickIndex];
+                const req = flavorPickerRequest;
+                setFlavorPickerRequest(null);
+                addToCart(req.product, req.unitId, req.scannedBarcode, chosen.name);
+                window.requestAnimationFrame(() => focusBarcodeInput());
+              }
             }
           }}
         >
           <div
             dir={isRtl ? 'rtl' : 'ltr'}
-            className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+            className="relative w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-200/80"
           >
-            <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-emerald-50/50 px-5 py-3.5">
-              <div className="min-w-0">
-                <h3 className="truncate text-sm font-bold text-slate-900">
-                  {isRtl ? 'اختر النكهة' : 'Choose Flavor'}
-                </h3>
-                <p className="mt-0.5 truncate text-xs text-slate-500">
-                  {isRtl && flavorPickerRequest.product.nameAr
-                    ? flavorPickerRequest.product.nameAr
-                    : flavorPickerRequest.product.name}
+            {/* Floating Close Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setFlavorPickerRequest(null);
+                window.requestAnimationFrame(() => focusBarcodeInput());
+              }}
+              className="absolute end-3.5 top-3.5 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-900"
+              aria-label={isRtl ? 'إغلاق' : 'Close'}
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            {/* Visual Hero: Centered Product Photo + Name */}
+            <div className="flex flex-col items-center px-6 pb-4 pt-6 text-center">
+              {(flavorPickerRequest.product.imagePath || flavorPickerRequest.product.imageData) && (
+                <div className="mb-3 flex h-28 w-28 items-center justify-center overflow-hidden bg-white">
+                  <ProductImage
+                    imagePath={flavorPickerRequest.product.imagePath}
+                    imageData={flavorPickerRequest.product.imageData}
+                    alt={flavorPickerRequest.product.name}
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+              )}
+              {flavorPickerRequest.product.category && (
+                <span className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  {flavorPickerRequest.product.category}
+                </span>
+              )}
+              <h3 className="text-lg font-extrabold leading-tight text-slate-900">
+                {isRtl && flavorPickerRequest.product.nameAr
+                  ? flavorPickerRequest.product.nameAr
+                  : flavorPickerRequest.product.name}
+              </h3>
+              {!isRtl && flavorPickerRequest.product.nameAr && (
+                <p className="mt-0.5 text-sm font-medium text-slate-500 font-arabic" dir="rtl">
+                  {flavorPickerRequest.product.nameAr}
                 </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setFlavorPickerRequest(null);
-                  window.requestAnimationFrame(() => focusBarcodeInput());
-                }}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-slate-800"
-                aria-label={isRtl ? 'إغلاق' : 'Close'}
+              )}
+            </div>
+
+            {/* Large Centered Touch Tiles */}
+            <div className="max-h-[48vh] overflow-y-auto border-t border-slate-100 bg-slate-50/70 p-4">
+              <div
+                className={`grid gap-2.5 ${
+                  (flavorPickerRequest.product.flavors || []).length === 1
+                    ? 'grid-cols-1'
+                    : (flavorPickerRequest.product.flavors || []).length === 2 ||
+                        (flavorPickerRequest.product.flavors || []).length === 4
+                      ? 'grid-cols-2'
+                      : 'grid-cols-3'
+                }`}
               >
-                <X className="h-4 w-4" />
-              </button>
-            </header>
-            <div className="grid max-h-[60vh] grid-cols-2 gap-2.5 overflow-y-auto p-4 sm:grid-cols-3">
-              {(flavorPickerRequest.product.flavors || []).map((flavor, idx) => {
-                const isSelected = idx === flavorPickerIndex;
-                const hasCustomPrice =
-                  flavor.price !== null &&
-                  flavor.price !== undefined &&
-                  Number.isFinite(flavor.price);
-                return (
-                  <button
-                    key={flavor.name}
-                    ref={(el) => {
-                      flavorButtonRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    onMouseEnter={() => setFlavorPickerIndex(idx)}
-                    onFocus={() => setFlavorPickerIndex(idx)}
-                    onClick={() => {
-                      const req = flavorPickerRequest;
-                      setFlavorPickerRequest(null);
-                      addToCart(req.product, req.unitId, req.scannedBarcode, flavor.name);
-                      window.requestAnimationFrame(() => focusBarcodeInput());
-                    }}
-                    className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 rounded-lg border px-3 py-2 text-center text-xs font-bold transition-colors focus:outline-none ${
-                      isSelected
-                        ? 'border-emerald-700 bg-emerald-700 text-white shadow-md ring-2 ring-emerald-300'
-                        : 'border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:border-emerald-500 hover:bg-emerald-600 hover:text-white'
-                    }`}
-                  >
-                    <span>{flavor.name}</span>
-                    {hasCustomPrice && (
+                {(flavorPickerRequest.product.flavors || []).map((flavor, idx) => {
+                  const isSelected = idx === flavorPickerIndex;
+                  const hasCustomPrice =
+                    flavor.price !== null &&
+                    flavor.price !== undefined &&
+                    Number.isFinite(flavor.price);
+                  const rawPrice = hasCustomPrice
+                    ? (flavor.price as number)
+                    : flavorPickerRequest.product.retailPrice;
+                  const displayPrice = resolvePlatformUnitPrice(
+                    flavorPickerRequest.product,
+                    rawPrice,
+                    selectedDeliveryPlatform
+                  );
+                  return (
+                    <button
+                      key={flavor.name}
+                      ref={(el) => {
+                        flavorButtonRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      onMouseEnter={() => setFlavorPickerIndex(idx)}
+                      onFocus={() => setFlavorPickerIndex(idx)}
+                      onClick={() => {
+                        const req = flavorPickerRequest;
+                        setFlavorPickerRequest(null);
+                        addToCart(req.product, req.unitId, req.scannedBarcode, flavor.name);
+                        window.requestAnimationFrame(() => focusBarcodeInput());
+                      }}
+                      className={`flex min-h-[82px] flex-col items-center justify-center gap-1 rounded-2xl border px-3 py-3 text-center transition-all active:scale-[0.97] focus:outline-none ${
+                        isSelected
+                          ? 'border-slate-900 bg-slate-900 text-white shadow-lg'
+                          : 'border-slate-200 bg-white text-slate-900 shadow-2xs hover:border-slate-400'
+                      }`}
+                    >
+                      <span className="text-sm font-bold leading-snug">
+                        {flavor.name}
+                      </span>
                       <span
-                        className={`font-mono text-[11px] font-semibold tabular-nums ${
-                          isSelected ? 'text-emerald-100' : 'opacity-85'
+                        className={`font-mono text-base sm:text-lg font-extrabold tabular-nums leading-tight ${
+                          isSelected ? 'text-emerald-300' : 'text-blue-700'
                         }`}
                       >
-                        {c} {(flavor.price as number).toFixed(settings.decimalPoints ?? 2)}
+                        {c} {displayPrice.toFixed(settings.decimalPoints ?? 2)}
                       </span>
-                    )}
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

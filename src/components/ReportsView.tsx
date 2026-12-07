@@ -653,6 +653,41 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
     () => buildPaymentBreakdown(completedSales),
     [completedSales]
   );
+  const deliveryPlatformRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        platform: string;
+        orders: number;
+        gross: number;
+        commission: number;
+        commissionVat: number;
+        netPayout: number;
+      }
+    >();
+    for (const sale of completedSales) {
+      if (!sale.deliveryPlatformId && !sale.deliveryPlatformName) continue;
+      const key = sale.deliveryPlatformName || sale.deliveryPlatformId || 'Delivery App';
+      const entry = map.get(key) || {
+        platform: key,
+        orders: 0,
+        gross: 0,
+        commission: 0,
+        commissionVat: 0,
+        netPayout: 0,
+      };
+      const gross = Number(sale.total || 0);
+      const commission = Number(sale.deliveryCommissionAmount || 0);
+      const commissionVat = Number(sale.deliveryCommissionVatAmount || 0);
+      entry.orders += 1;
+      entry.gross += gross;
+      entry.commission += commission;
+      entry.commissionVat += commissionVat;
+      entry.netPayout += gross - commission - commissionVat;
+      map.set(key, entry);
+    }
+    return Array.from(map.values()).sort((a, b) => b.gross - a.gross);
+  }, [completedSales]);
   const cashierRows = useMemo(
     () => buildCashierBreakdown(completedSales),
     [completedSales]
@@ -1988,6 +2023,30 @@ const ReportsWorkspace: React.FC<ReportsViewProps> = ({
                       ])}
                     />
                   </section>
+                  {deliveryPlatformRows.length > 0 && (
+                    <ReportTable
+                      title={
+                        isRtl
+                          ? 'منصات التوصيل — العمولات وصافي التحويل المتوقع'
+                          : 'Delivery Platforms — Commission & Expected Payout'
+                      }
+                      isRtl={isRtl}
+                      headers={
+                        isRtl
+                          ? ['المنصة', 'الطلبات', 'إجمالي المبيعات', 'العمولة', 'ضريبة العمولة', 'صافي التحويل المتوقع']
+                          : ['Platform', 'Orders', 'Gross Sales', 'Commission', 'Comm. VAT', 'Net Expected Payout']
+                      }
+                      rows={deliveryPlatformRows.map((row) => [
+                        row.platform,
+                        row.orders,
+                        `${currency}${row.gross.toFixed(2)}`,
+                        `-${currency}${row.commission.toFixed(2)}`,
+                        `-${currency}${row.commissionVat.toFixed(2)}`,
+                        `${currency}${row.netPayout.toFixed(2)}`,
+                      ])}
+                      minWidth="700px"
+                    />
+                  )}
                   <ReportTable
                     title={isRtl ? 'المبيعات حسب الصنف' : 'Sales by product'}
                     isRtl={isRtl}

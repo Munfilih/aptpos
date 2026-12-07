@@ -390,9 +390,9 @@ export async function createPrintTemplateJob(
   const sheetDims = sheet
     ? resolveSheetDimensionsMm(template.format, configuredProfile?.customWidthMm, configuredProfile?.customHeightMm)
     : undefined;
-  // Thermal 80mm/58mm templates use native hinted system fonts so they print razor-sharp
-  // on 203-DPI thermal printheads with zero network font fetch delay.
-  const sheetFontStyleTag = sheet && !usesBasicSystemFonts(data.documentType)
+  // Load cached app fonts (Plus Jakarta Sans + Cairo) for both sheet and thermal templates
+  // so receipts and KOTs match the app typography cleanly with instant offline fallback.
+  const sheetFontStyleTag = !usesBasicSystemFonts(data.documentType)
     ? await resolveSheetFontStyleTag()
     : '';
   const initialPageSize = template.format === 'A4'
@@ -625,6 +625,11 @@ export async function createSalesInvoiceTemplateJobFast(
   );
   data.qrSizeMm = resolveInvoiceQrCodeSizeMm(settings.invoiceQrCodeSizeMm);
   data.logoSizeMm = settings.invoiceLogoSizeMm;
+  if (sale.deliveryPlatformName) {
+    data.deliveryPlatformBanner = sale.deliveryOrderRef
+      ? `${sale.deliveryPlatformName} #${sale.deliveryOrderRef.replace(/^#/, '')}`
+      : sale.deliveryPlatformName;
+  }
   return createPrintTemplateJob(data, settings, printFormat, template.id);
 }
 

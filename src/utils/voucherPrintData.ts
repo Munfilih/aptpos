@@ -102,14 +102,16 @@ export function buildSalesInvoicePrintData(
       isDraft: sale.status === 'DRAFT',
       cashierName: sale.cashierName,
       ...(sale.employeeName ? { employeeName: sale.employeeName } : {}),
-      ...(sale.orderType
+      ...(sale.orderType || sale.deliveryPlatformName
         ? {
             orderType:
               sale.orderType === 'dine_in'
                 ? 'Dine In / محلي'
                 : sale.orderType === 'take_away'
                   ? 'Take Away / سفري'
-                  : 'Delivery / توصيل',
+                  : sale.deliveryPlatformName
+                    ? `${sale.deliveryPlatformName}${sale.deliveryOrderRef ? ` #${sale.deliveryOrderRef.replace(/^#/, '')}` : ''} / توصيل`
+                    : 'Delivery / توصيل',
           }
         : {}),
       paymentMethod: sale.paymentMethod,

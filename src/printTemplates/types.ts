@@ -64,6 +64,7 @@ export interface PrintDocumentData {
   qrDataUrl?: string;
   qrSizeMm?: number;
   direction?: 'ltr' | 'rtl';
+  deliveryPlatformBanner?: string;
   quotationSections?: QuotationExtraSection[];
 }
 

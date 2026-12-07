@@ -25,7 +25,7 @@ export function resolveInvoiceMarginsMm(
 
   return {
     top: resolveMargin(configured?.top, defaultMargin),
-    right: resolveMargin(configured?.right, defaultMargin),
+    right: format === '80mm' ? 8 : resolveMargin(configured?.right, defaultMargin),
     bottom: resolveMargin(configured?.bottom, defaultMargin),
     left: resolveMargin(configured?.left, defaultMargin),
   };

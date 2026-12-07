@@ -189,7 +189,46 @@ export const FlyErpSaleCompletionModal: React.FC<FlyErpSaleCompletionModalProps>
         companyName: '',
         companyLogo: effectiveSettings.storeLogoDataUrl,
         fields: [
-          ...(sale.orderType
+          ...(sale.tableName
+            ? [
+                {
+                  label: 'Table / الطاولة',
+                  value: sale.tableName,
+                },
+              ]
+            : []),
+          ...(sale.waiterName
+            ? [
+                {
+                  label: 'Waiter / النادل',
+                  value: sale.waiterName,
+                },
+              ]
+            : []),
+          ...(sale.deliveryPlatformName
+            ? [
+                {
+                  label: 'Delivery App / منصة التوصيل',
+                  value: (() => {
+                    const matched = (effectiveSettings.deliveryPlatforms || []).find(
+                      (p) => p.id === sale.deliveryPlatformId || p.name === sale.deliveryPlatformName
+                    );
+                    return matched?.nameAr && matched.nameAr !== sale.deliveryPlatformName
+                      ? `${sale.deliveryPlatformName} / ${matched.nameAr}`
+                      : sale.deliveryPlatformName;
+                  })(),
+                },
+                ...(sale.deliveryOrderRef
+                  ? [
+                      {
+                        label: 'Order # / رقم الطلب',
+                        value: sale.deliveryOrderRef,
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+          ...(!sale.deliveryPlatformName && sale.orderType
             ? [{
                 label: 'Order Type / نوع الطلب',
                 value:

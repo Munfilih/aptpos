@@ -108,6 +108,8 @@ export interface InventoryOption {
   value: string;
   imageData?: string;
   isDefault?: boolean;
+  hideFromCatalogue?: boolean;
+  sortOrder?: number;
 }
 
 export interface ProductMultiUnit {
@@ -247,6 +249,120 @@ export interface ProductFlavor {
 export type WarrantyUnit = 'days' | 'months' | 'years';
 export type WarrantyClaimStatus = 'open' | 'in_progress' | 'resolved' | 'replaced' | 'rejected';
 
+export interface DeliveryPlatform {
+  id: string;
+  name: string;
+  nameAr?: string;
+  color: string;
+  commissionPercent: number;
+  commissionVatPercent: number;
+  priceMarkupPercent: number;
+  enabled: boolean;
+}
+
+export interface RestaurantFloor {
+  id: number;
+  name: string;
+  nameAr?: string;
+  sortOrder: number;
+}
+
+export interface RestaurantTable {
+  id: number;
+  floorId: number;
+  code: string;
+  name: string;
+  seats: number;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export type RunningOrderStatus = 'NEW' | 'PREPARING' | 'READY' | 'SERVED';
+
+export interface RunningOrderItem {
+  lineId: string;
+  productId: number;
+  sku: string;
+  name: string;
+  nameAr?: string;
+  quantity: number;
+  unitPrice: number;
+  unitId?: string;
+  unitName?: string;
+  unitsPerBase?: number;
+  flavor?: string;
+  description?: string;
+  kotSentQuantity?: number;
+}
+
+export interface RunningOrder {
+  id: number;
+  orderNumber: string;
+  tableId: number | null;
+  tableCode?: string;
+  tableName?: string;
+  floorName?: string;
+  orderType: 'dine_in' | 'take_away' | 'delivery';
+  deliveryPlatformId?: string;
+  deliveryPlatformName?: string;
+  deliveryOrderRef?: string;
+  customerName: string;
+  waiterName: string;
+  status: RunningOrderStatus;
+  notes?: string;
+  items: RunningOrderItem[];
+  subtotal: number;
+  taxAmount: number;
+  total: number;
+  billPrinted: boolean;
+  kotPrintedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_DELIVERY_PLATFORMS: DeliveryPlatform[] = [
+  {
+    id: 'hungerstation',
+    name: 'HungerStation',
+    nameAr: 'هنقرستيشن',
+    color: '#eab308',
+    commissionPercent: 22,
+    commissionVatPercent: 15,
+    priceMarkupPercent: 0,
+    enabled: true,
+  },
+  {
+    id: 'keeta',
+    name: 'Keeta',
+    nameAr: 'كيتا',
+    color: '#16a34a',
+    commissionPercent: 20,
+    commissionVatPercent: 15,
+    priceMarkupPercent: 0,
+    enabled: true,
+  },
+  {
+    id: 'jahez',
+    name: 'Jahez',
+    nameAr: 'جاهز',
+    color: '#dc2626',
+    commissionPercent: 20,
+    commissionVatPercent: 15,
+    priceMarkupPercent: 0,
+    enabled: true,
+  },
+  {
+    id: 'toyou',
+    name: 'ToYou',
+    nameAr: 'تويو',
+    color: '#2563eb',
+    commissionPercent: 20,
+    commissionVatPercent: 15,
+    priceMarkupPercent: 0,
+    enabled: false,
+  },
+];
+
 export interface Product {
   id: number;
   sku: string;
@@ -278,6 +394,9 @@ export interface Product {
   additionalBarcodes?: ProductAdditionalBarcode[];
   isActive?: boolean;
   mergedIntoProductId?: number | null;
+  showInSales?: boolean;
+  showInPurchase?: boolean;
+  platformPrices?: Record<string, number>;
   updatedAt: string;
 }
 
@@ -362,6 +481,14 @@ export interface Sale {
   cashierName: string;
   employeeName?: string;
   orderType?: 'dine_in' | 'take_away' | 'delivery' | '';
+  deliveryPlatformId?: string;
+  deliveryPlatformName?: string;
+  deliveryOrderRef?: string;
+  deliveryCommissionPercent?: number;
+  deliveryCommissionAmount?: number;
+  deliveryCommissionVatAmount?: number;
+  tableName?: string;
+  waiterName?: string;
   customerName: string;
   customerId?: number | null;
   subtotal: number;
@@ -842,6 +969,7 @@ export interface ScrapBuyingItem {
   productName: string;
   nameAr?: string;
   unit: string;
+  unitsPerBase: number;
   grossWeight: number;
   deductionWeight: number;
   deductionReason: string;
@@ -876,6 +1004,8 @@ export interface ScrapBuyingVoucher {
 
 export interface CreateScrapBuyingItemInput {
   productId: number;
+  unit?: string;
+  unitsPerBase?: number;
   grossWeight: number;
   deductionWeight?: number;
   deductionReason?: string;
@@ -1295,6 +1425,10 @@ export interface StoreSettings {
   menuType?: AppMenuType;
   barcodeScanBeep: boolean;
   allowNegativeStock: boolean;
+  enableDeliveryPlatforms?: boolean;
+  deliveryPlatforms?: DeliveryPlatform[];
+  enableTableManagement?: boolean;
+  enableOrderManagement?: boolean;
   roundTotalToFiveCents: boolean;
   autoPrintReceiptOnSale: boolean;
   defaultReceiptAction?: 'print' | 'done'; // Default completion action: 'print' (Print & New Sale) or 'done' (Done without print & New Sale)
