@@ -27,23 +27,25 @@ import {
   saveLocalSystemCode,
 } from './installationIdentity.js';
 
-// pdf-to-printer is CommonJS — load via createRequire to stay compatible with ESM Electron main
+// pdf-to-printer is Windows-only (SumatraPDF.exe) and CommonJS — load lazily on win32 only.
+type PdfPrintFn = (
+  pdf: string,
+  options?: {
+    printer?: string;
+    orientation?: 'portrait' | 'landscape';
+    scale?: string;
+    monochrome?: boolean;
+    silent?: boolean;
+    printDialog?: boolean;
+    copies?: number;
+    sumatraPdfPath?: string;
+  }
+) => Promise<void>;
 const _require = createRequire(import.meta.url);
-const { print: pdfPrint } = _require('pdf-to-printer') as {
-  print: (
-    pdf: string,
-    options?: {
-      printer?: string;
-      orientation?: 'portrait' | 'landscape';
-      scale?: string;
-      monochrome?: boolean;
-      silent?: boolean;
-      printDialog?: boolean;
-      copies?: number;
-      sumatraPdfPath?: string;
-    }
-  ) => Promise<void>;
-};
+let pdfPrint: PdfPrintFn | null = null;
+if (process.platform === 'win32') {
+  pdfPrint = (_require('pdf-to-printer') as { print: PdfPrintFn }).print;
+}
 
 const { autoUpdater } = electronUpdater;
 const __filename = fileURLToPath(import.meta.url);
@@ -162,7 +164,9 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_START_URL;
 let currentScreenMode = getAppScreenMode(process.argv);
 
 app.setName(LEGACY_APP_NAME);
-app.setAppUserModelId('com.counterline.pos');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.counterline.pos');
+}
 
 let mainWindow: BrowserWindow | null = null;
 let backendServer: Server | null = null;
@@ -1060,7 +1064,9 @@ function createWindow(targetUrl: string, screenMode: AppScreenMode): void {
       if (!screenMode) return;
       currentScreenMode = screenMode;
       mainWindow?.setTitle(getAppProductName(screenMode));
-      mainWindow?.setIcon(getAppIconPath(screenMode));
+      if (process.platform !== 'darwin') {
+        mainWindow?.setIcon(getAppIconPath(screenMode));
+      }
     } catch (error) {
       console.error('Failed to apply app screen branding:', error);
     }
@@ -1416,7 +1422,7 @@ ipcMain.handle('pos:print-receipt', async (event, rawOptions: unknown) => {
   // and print directly via Chromium GDI webContents.print so wide labels
   // (e.g. 50x25mm) are never auto-rotated 90° left or fed across blank labels.
   // ============================================================
-  if (html && pageSize && !exactPageSize) {
+  if (process.platform === 'win32' && pdfPrint && html && pageSize && !exactPageSize) {
     let tempPdfPath: string | null = null;
     try {
       const isThermalJob = pageSize.width <= 90_000;
@@ -1744,9 +1750,11 @@ ipcMain.handle('pos:app:set-default-screen-mode', async (event, rawMode: unknown
   await writeDefaultScreenMode(rawMode);
   currentScreenMode = rawMode;
   mainWindow?.setTitle(getAppProductName(rawMode));
-  mainWindow?.setIcon(getAppIconPath(rawMode));
-  if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
-    customerDisplayWindow.setIcon(getAppIconPath(rawMode));
+  if (process.platform !== 'darwin') {
+    mainWindow?.setIcon(getAppIconPath(rawMode));
+    if (customerDisplayWindow && !customerDisplayWindow.isDestroyed()) {
+      customerDisplayWindow.setIcon(getAppIconPath(rawMode));
+    }
   }
 });
 

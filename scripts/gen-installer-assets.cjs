@@ -222,6 +222,15 @@ async function generateSidebar() {
   writeBmp(path.join(OUT, 'installerSidebar.bmp'), W, H, canvas);
 }
 
+async function generateMacIcon() {
+  const outPath = path.join(OUT, 'icon.png');
+  await sharp(LOGO)
+    .resize(1024, 1024, { fit: 'cover', position: 'centre' })
+    .png()
+    .toFile(outPath);
+  console.log('wrote icon.png 1024x1024');
+}
+
 // ── main ──────────────────────────────────────────────────────────────────────
 
 (async () => {
@@ -229,6 +238,7 @@ async function generateSidebar() {
     await generateIco('aptpos.ico');
     await generateIco('aptrpos.ico', -30);
     await generateIco('apterp.ico', 60);
+    await generateMacIcon();
     await generateHeader();
     await generateSidebar();
     console.log('Done.');

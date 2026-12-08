@@ -56,6 +56,31 @@ nsis:
   runAfterFinish: true
   deleteAppDataOnUninstall: false
 
+mac:
+  icon: build-resources/icon.png
+  category: public.app-category.business
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  artifactName: aptPOS-${version}-${arch}.${ext}
+  identity: null
+
+dmg:
+  title: aptPOS ${version}
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+
 compression: maximum
 
 publish:

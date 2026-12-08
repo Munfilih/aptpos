@@ -1,15 +1,28 @@
-name: Publish Windows release
+name: Publish release (Windows & macOS)
 
 on:
   push:
     tags:
       - 'v*'
+    branches:
+      - mac-support
+  workflow_dispatch:
+    inputs:
+      build_windows:
+        description: 'Build Windows installer (.exe)'
+        type: boolean
+        default: false
+      build_mac:
+        description: 'Build macOS installer (.dmg)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 jobs:
-  publish:
+  build-windows:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_windows == true)
     runs-on: windows-latest
     steps:
       - name: Check out source
@@ -22,6 +35,7 @@ jobs:
           cache: npm
 
       - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -37,16 +51,89 @@ jobs:
       - name: Build Windows installer
         run: npm run electron:build -- --publish=never
 
-      - name: Publish release and update assets
-        shell: pwsh
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            release/aptPOS-Setup-*.exe
+            release/aptPOS-Setup-*.exe.blockmap
+            release/latest.yml
+
+  build-mac:
+    if: github.event_name == 'push' || inputs.build_mac == true
+    runs-on: macos-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$RELEASE_TAG" != "v$VERSION" ]; then
+            echo "Release tag $RELEASE_TAG does not match package version $VERSION."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build macOS installers (.dmg & .zip)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run electron:build:mac -- --publish=never
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: |
+            release/aptPOS-*-arm64.dmg
+            release/aptPOS-*-x64.dmg
+            release/aptPOS-*-arm64.zip
+            release/aptPOS-*-x64.zip
+            release/aptPOS-*-arm64.dmg.blockmap
+            release/aptPOS-*-x64.dmg.blockmap
+            release/aptPOS-*-arm64.zip.blockmap
+            release/aptPOS-*-x64.zip.blockmap
+            release/latest-mac.yml
+          if-no-files-found: warn
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-mac]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: artifacts
+
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release
+          path: artifacts
+
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $version = node -p "require('./package.json').version"
-          gh release create "$env:RELEASE_TAG" `
-            "release\aptPOS-Setup-$version.exe" `
-            "release\aptPOS-Setup-$version.exe.blockmap" `
-            "release\latest.yml" `
-            --title "aptPOS $version" `
+          VERSION=$(node -p "require('./package.json').version")
+          gh release create "$RELEASE_TAG" artifacts/* \
+            --title "aptPOS $VERSION" \
             --generate-notes

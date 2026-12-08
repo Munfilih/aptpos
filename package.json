@@ -18,6 +18,7 @@
     "electron:dev": "concurrently -k -n SERVER,ELECTRON -c cyan,yellow \"cross-env NODE_OPTIONS=--experimental-sqlite tsx server.ts\" \"wait-on http://127.0.0.1:3000 && cross-env ELECTRON_START_URL=http://127.0.0.1:3000 electron dist-electron/main.js\"",
     "gen-assets": "node scripts/gen-installer-assets.cjs",
     "electron:build": "npm run gen-assets && npm run build && npm run electron:compile && electron-builder --win nsis --x64",
+    "electron:build:mac": "npm run gen-assets && npm run build && npm run electron:compile && electron-builder --mac dmg zip --arm64 --x64",
     "electron:preview": "npm run build && npm run electron:compile && electron dist-electron/main.js"
   },
   "dependencies": {
