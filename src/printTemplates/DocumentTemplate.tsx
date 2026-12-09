@@ -4,6 +4,7 @@ import type {
   PrintTemplateVariant,
 } from './types';
 import type { PaperWidth } from '../types/pos';
+import { buildFullCompanyAddress, getCompanyAddressLines } from './address';
 
 interface DocumentTemplateProps {
   data: PrintDocumentData;
@@ -62,23 +63,6 @@ function isWalkInCustomerValue(value: string | undefined): boolean {
     normalized === 'عميل نقدي' ||
     normalized === 'زبون نقدي'
   );
-}
-
-function buildFullCompanyAddress(data: PrintDocumentData): string {
-  const base = (data.companyAddress || '').trim();
-  const baseLower = base.toLowerCase();
-  const structuredParts = [
-    data.companyBuildingNo,
-    data.companyStreetName,
-    data.companyDistrict,
-    data.companyCity,
-    data.companyStateProvince,
-    data.companyPostalCode,
-    data.companyCountry,
-  ]
-    .map((part) => (part || '').trim())
-    .filter((part) => part.length > 0 && !baseLower.includes(part.toLowerCase()));
-  return [base, ...structuredParts].filter(Boolean).join(', ');
 }
 
 function splitBilingual(value: string): { primary: string; secondary?: string } {
@@ -471,6 +455,8 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   variant,
 }) => {
   const isThermal = format === '58mm' || format === '80mm';
+  const companyAddressLines = getCompanyAddressLines(data);
+  const fullCompanyAddress = companyAddressLines.join(', ');
   const isCompact = variant === 'minimal';
   const isTaxOriented = variant === 'tax-oriented';
   const isModern80mm = format === '80mm' && !isCompact;
@@ -531,7 +517,6 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           f.label.trim()
         )
     );
-    const fullCompanyAddress = buildFullCompanyAddress(data);
     const showCustomerField = Boolean(customerField && !isWalkInCustomerValue(customerField.value));
     const visibleCustomerDetails = showCustomerField ? customerDetailFields : [];
     const usedFieldSet = new Set([customerField, cashierField, paymentField, kotOrderTypeField, ...customerDetailFields].filter(Boolean));
@@ -1215,9 +1200,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               {data.companyNameAr}
             </div>
           )}
-          {!isKot && (buildFullCompanyAddress(data) || data.companyPhone || data.companyEmail) && (
+          {!isKot && (fullCompanyAddress || data.companyPhone || data.companyEmail) && (
             <div style={{ marginTop: '3px', fontSize: '0.86em', lineHeight: 1.35, fontWeight: 400 }}>
-              {[buildFullCompanyAddress(data), data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
+              {[fullCompanyAddress, data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
             </div>
           )}
           {!isKot && (data.companyTaxId || data.companyCrNumber) && (
@@ -1429,9 +1414,14 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                   {data.companyNameAr}
                 </div>
               )}
-              {!isKot && (data.companyAddress || data.companyPhone || data.companyEmail) && (
-                <div style={{ color: palette.muted, marginTop: '4px', fontSize: '0.88em' }}>
-                  {[data.companyAddress, data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}
+              {!isKot && (companyAddressLines.length > 0 || data.companyPhone || data.companyEmail) && (
+                <div style={{ color: palette.muted, marginTop: '4px', fontSize: '0.88em', lineHeight: 1.3 }}>
+                  {companyAddressLines.map((line, index) => (
+                    <div key={`company-address-line-${index}`}>{line}</div>
+                  ))}
+                  {(data.companyPhone || data.companyEmail) && (
+                    <div>{[data.companyPhone, data.companyEmail].filter(Boolean).join(' · ')}</div>
+                  )}
                 </div>
               )}
               {!isKot && (data.companyTaxId || data.companyCrNumber) && (

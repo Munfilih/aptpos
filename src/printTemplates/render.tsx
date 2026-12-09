@@ -349,6 +349,15 @@ export async function createPrintTemplateJob(
     : undefined;
   const resolvedData: PrintDocumentData = {
     ...data,
+    companyAddress: settings.address || data.companyAddress,
+    companyBuildingNo: settings.buildingNo || data.companyBuildingNo,
+    companyAdditionalNo: settings.additionalNo || data.companyAdditionalNo,
+    companyStreetName: settings.streetName || data.companyStreetName,
+    companyDistrict: settings.district || data.companyDistrict,
+    companyCity: settings.city || data.companyCity,
+    companyStateProvince: settings.stateProvince || data.companyStateProvince,
+    companyPostalCode: settings.postalCode || data.companyPostalCode,
+    companyCountry: settings.country || data.companyCountry,
     title: filterBilingualText(data.title, lang.enableEnglish, lang.enableArabic),
     multiLanguage: lang.multiLanguage,
     enableEnglish: lang.enableEnglish,

@@ -2,6 +2,7 @@ import React from 'react';
 import type { PrintDocumentData } from './types';
 import type { QuotationExtraSection } from '../types/pos';
 import { formatQuotationMarker } from '../components/QuotationDetailsModal';
+import { getCompanyAddressLines } from './address';
 
 const TEXT_FONT =
   '"SaudiRiyalSymbol", "Cairo", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif';
@@ -87,20 +88,9 @@ export const QuotationTemplate: React.FC<{
   const otherTotals = data.totals.slice(0, -1);
   const numericCols = new Set(data.numericColumns ?? []);
 
-  const addressText =
-    [
-      data.companyBuildingNo,
-      data.companyStreetName,
-      data.companyDistrict,
-      data.companyCity,
-      data.companyPostalCode,
-      data.companyCountry,
-    ]
-      .filter(Boolean)
-      .join(', ') || data.companyAddress;
+  const companyAddressLines = getCompanyAddressLines(data);
 
   const businessDetails = [
-    { labelEn: 'Address', labelAr: 'العنوان', value: addressText, mono: false },
     { labelEn: 'Phone', labelAr: 'الهاتف', value: data.companyPhone, mono: true },
     { labelEn: 'Email', labelAr: 'البريد', value: data.companyEmail, mono: false },
     { labelEn: 'VAT No.', labelAr: 'الرقم الضريبي', value: data.companyTaxId, mono: true },
@@ -252,6 +242,12 @@ export const QuotationTemplate: React.FC<{
                 <bdi dir="ltr">{data.companyName}</bdi>
               </div>
               <div style={{ marginTop: '3px', display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                {companyAddressLines.map((line, index) => (
+                  <div key={`english-company-address-${index}`} style={{ fontSize: '8px', color: PALETTE.subtext, lineHeight: 1.25 }}>
+                    {index === 0 && <span>Address: </span>}
+                    <bdi dir="auto" style={{ color: PALETTE.muted }}>{line}</bdi>
+                  </div>
+                ))}
                 {businessDetails.map((d) => (
                   <div key={d.labelEn} style={{ fontSize: '8px', color: PALETTE.subtext, lineHeight: 1.25 }}>
                     <span>{d.labelEn}:</span>{' '}
@@ -293,6 +289,12 @@ export const QuotationTemplate: React.FC<{
                 </div>
               )}
               <div style={{ marginTop: '3px', display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                {companyAddressLines.map((line, index) => (
+                  <div key={`arabic-company-address-${index}`} style={{ fontSize: '8px', color: PALETTE.subtext, lineHeight: 1.25 }}>
+                    {index === 0 && <span>العنوان: </span>}
+                    <bdi dir="auto" style={{ color: PALETTE.muted }}>{line}</bdi>
+                  </div>
+                ))}
                 {businessDetails.map((d) => (
                   <div key={d.labelAr} style={{ fontSize: '8px', color: PALETTE.subtext, lineHeight: 1.25 }}>
                     <span>{d.labelAr}:</span>{' '}

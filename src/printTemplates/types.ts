@@ -38,6 +38,7 @@ export interface PrintDocumentData {
   companyNameAr?: string;
   companyAddress?: string;
   companyBuildingNo?: string;
+  companyAdditionalNo?: string;
   companyStreetName?: string;
   companyDistrict?: string;
   companyCity?: string;

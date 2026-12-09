@@ -137,15 +137,34 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
     index !== amountColumnIndex
   );
 
+  const baseAddress = data.companyAddress?.trim() || '';
+  const baseAddressLower = baseAddress.toLowerCase();
+  const addressLines = [
+    [
+      { englishLabel: 'Address', arabicLabel: 'العنوان', value: baseAddress },
+      { englishLabel: 'Building No.', arabicLabel: 'رقم المبنى', value: data.companyBuildingNo },
+      { englishLabel: 'Additional No.', arabicLabel: 'الرقم الإضافي', value: data.companyAdditionalNo },
+    ],
+    [
+      { englishLabel: 'Street', arabicLabel: 'الشارع', value: data.companyStreetName },
+      { englishLabel: 'District', arabicLabel: 'الحي', value: data.companyDistrict },
+      { englishLabel: 'City', arabicLabel: 'المدينة', value: data.companyCity },
+    ],
+    [
+      { englishLabel: 'State / Province', arabicLabel: 'الولاية / المنطقة', value: data.companyStateProvince },
+      { englishLabel: 'Postal Code', arabicLabel: 'الرمز البريدي', value: data.companyPostalCode },
+      { englishLabel: 'Country', arabicLabel: 'الدولة', value: data.companyCountry },
+    ],
+  ].map((line) =>
+    line.flatMap(({ value, ...detail }) => {
+      const normalizedValue = value?.trim();
+      if (!normalizedValue) return [];
+      if (detail.englishLabel !== 'Address' && baseAddressLower.includes(normalizedValue.toLowerCase())) return [];
+      return [{ ...detail, value: normalizedValue }];
+    })
+  );
+
   const businessDetails = [
-    { englishLabel: 'Address', arabicLabel: 'العنوان', value: data.companyAddress },
-    { englishLabel: 'Building No.', arabicLabel: 'رقم المبنى', value: data.companyBuildingNo },
-    { englishLabel: 'Street', arabicLabel: 'الشارع', value: data.companyStreetName },
-    { englishLabel: 'District', arabicLabel: 'الحي', value: data.companyDistrict },
-    { englishLabel: 'City', arabicLabel: 'المدينة', value: data.companyCity },
-    { englishLabel: 'State / Province', arabicLabel: 'الولاية / المنطقة', value: data.companyStateProvince },
-    { englishLabel: 'Postal Code', arabicLabel: 'الرمز البريدي', value: data.companyPostalCode },
-    { englishLabel: 'Country', arabicLabel: 'الدولة', value: data.companyCountry },
     { englishLabel: 'Phone', arabicLabel: 'الهاتف', value: data.companyPhone },
     { englishLabel: 'Email', arabicLabel: 'البريد الإلكتروني', value: data.companyEmail },
     { englishLabel: 'VAT No.', arabicLabel: 'الرقم الضريبي', value: data.companyTaxId },
@@ -383,6 +402,19 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
                         <bdi dir="ltr">{data.companyName}</bdi>
                       </div>
                       <div style={{ marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px', lineHeight: 1.22 }}>
+                        {addressLines.map((line, lineIndex) => line.length > 0 && (
+                          <div
+                            key={`english-address-line-${lineIndex}`}
+                            style={{ display: 'flex', flexWrap: 'wrap', columnGap: '8px', fontSize: '8px', color: BRAND.subtext }}
+                          >
+                            {line.map((detail) => (
+                              <span key={detail.englishLabel} style={{ whiteSpace: 'nowrap' }}>
+                                <span>{detail.englishLabel}:</span>{' '}
+                                <bdi dir="auto" style={{ color: BRAND.muted }}>{detail.value}</bdi>
+                              </span>
+                            ))}
+                          </div>
+                        ))}
                         {businessDetails.map((detail) => (
                           <div key={detail.englishLabel} style={{ fontSize: '8px', color: BRAND.subtext }}>
                             <span>{detail.englishLabel}:</span>{' '}
@@ -430,6 +462,19 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
                         <bdi dir="rtl">{data.companyNameAr || data.companyName}</bdi>
                       </div>
                       <div style={{ marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px', lineHeight: 1.22 }}>
+                        {addressLines.map((line, lineIndex) => line.length > 0 && (
+                          <div
+                            key={`arabic-address-line-${lineIndex}`}
+                            style={{ display: 'flex', flexWrap: 'wrap', columnGap: '8px', fontSize: '8px', color: BRAND.subtext }}
+                          >
+                            {line.map((detail) => (
+                              <span key={detail.arabicLabel} style={{ whiteSpace: 'nowrap' }}>
+                                <span>{detail.arabicLabel}:</span>{' '}
+                                <bdi dir="auto" style={{ color: BRAND.muted }}>{detail.value}</bdi>
+                              </span>
+                            ))}
+                          </div>
+                        ))}
                         {businessDetails.map((detail) => (
                           <div key={detail.arabicLabel} style={{ fontSize: '8px', color: BRAND.subtext }}>
                             <span>{detail.arabicLabel}:</span>{' '}
