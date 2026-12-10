@@ -418,8 +418,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     enableStockAlertsOnCheckout: settings.enableStockAlertsOnCheckout !== false,
     fastMovingShowImages: Boolean(settings.fastMovingShowImages),
     enableFlavorOnBarcodeScan: Boolean(settings.enableFlavorOnBarcodeScan),
-    barcodeScanBeep: settings.barcodeScanBeep !== false,
-    rposDefaultCatalogView: (settings.rposDefaultCatalogView === 'items' ? 'items' : 'categories') as 'categories' | 'items',
   });
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'low' | 'out'>('all');
@@ -1273,29 +1271,56 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       .catch((error: unknown) => setQuickImageError((error as Error).message));
   };
 
+  const saveQuickImage = async (product: Product, imageData: string, imagePath: string) => {
+    const response = await fetch(`/api/products/${product.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageData, imagePath }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      const message =
+        payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+          ? payload.error
+          : 'Failed to update product image.';
+      throw new Error(message);
+    }
+    await onRefreshProducts();
+  };
+
+  const handleQuickImageButtonClick = async (product: Product) => {
+    const chooseProductImage = window.electronAPI?.chooseProductImage;
+    if (!chooseProductImage) {
+      openQuickImageModal(product);
+      return;
+    }
+
+    let imagePath: string | null = null;
+    setQuickImageSaving(true);
+    setQuickImageError(null);
+    try {
+      imagePath = await chooseProductImage();
+      if (!imagePath) return;
+      await saveQuickImage(product, '', imagePath);
+    } catch (error) {
+      setQuickImageProduct(product);
+      setQuickImageData('');
+      setQuickImagePath(imagePath || product.imagePath || '');
+      setQuickImageError(
+        error instanceof Error ? error.message : 'Failed to update product image.'
+      );
+    } finally {
+      setQuickImageSaving(false);
+    }
+  };
+
   const handleSaveQuickImage = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!quickImageProduct) return;
     setQuickImageSaving(true);
     setQuickImageError(null);
     try {
-      const response = await fetch(`/api/products/${quickImageProduct.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageData: quickImageData,
-          imagePath: quickImagePath,
-        }),
-      });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok) {
-        const message =
-          payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
-            ? payload.error
-            : 'Failed to update product image.';
-        throw new Error(message);
-      }
-      await onRefreshProducts();
+      await saveQuickImage(quickImageProduct, quickImageData, quickImagePath);
       setQuickImageProduct(null);
     } catch (error) {
       setQuickImageError((error as Error).message);
@@ -2480,7 +2505,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => openQuickImageModal(p)}
+                          onClick={() => void handleQuickImageButtonClick(p)}
+                          disabled={quickImageSaving}
                           className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
                           title={isRtl ? 'تحديث الصورة' : 'Update image'}
                           aria-label={`${isRtl ? 'تحديث صورة' : 'Update image for'} ${p.name}`}
@@ -3244,13 +3270,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       ? 'فتح نافذة اختيار النكهة/الخيار تلقائياً عند مسح الباركود.'
                       : 'Prompt for flavor selection automatically when scanning a flavored item.',
                   },
-                  {
-                    key: 'barcodeScanBeep',
-                    title: isRtl ? 'صوت التنبيه عند مسح الباركود' : 'Barcode Scan Beep',
-                    desc: isRtl
-                      ? 'تشغيل صوت تأكيد عند مسح باركود المنتج.'
-                      : 'Play confirmation sound when scanning product barcodes.',
-                  },
                 ] as const
               ).map((item) => {
                 const checked = inventorySettingsDraft[item.key];
@@ -3278,58 +3297,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 );
               })}
 
-              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <div className="font-semibold text-slate-900">
-                    {isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    {isRtl
-                      ? 'اختر ما إذا كانت شاشة RPOS تعرض المجموعات/التصنيفات أولاً أو المنتجات مباشرة.'
-                      : 'Choose whether RPOS opens on Categories (Groups) first or directly on Items (Products).'}
-                  </div>
-                </div>
-                <div
-                  role="group"
-                  aria-label={isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
-                  className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'categories'}
-                    onClick={() =>
-                      setInventorySettingsDraft((prev) => ({
-                        ...prev,
-                        rposDefaultCatalogView: 'categories',
-                      }))
-                    }
-                    className={`rounded-md px-3 py-1 transition-colors ${
-                      inventorySettingsDraft.rposDefaultCatalogView === 'categories'
-                        ? 'bg-blue-700 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {isRtl ? 'التصنيفات' : 'Categories'}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'items'}
-                    onClick={() =>
-                      setInventorySettingsDraft((prev) => ({
-                        ...prev,
-                        rposDefaultCatalogView: 'items',
-                      }))
-                    }
-                    className={`rounded-md px-3 py-1 transition-colors ${
-                      inventorySettingsDraft.rposDefaultCatalogView === 'items'
-                        ? 'bg-blue-700 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {isRtl ? 'المنتجات' : 'Items'}
-                  </button>
-                </div>
-              </div>
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
               <button
@@ -5678,13 +5645,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       ? 'فتح نافذة اختيار النكهة/الخيار تلقائياً عند مسح الباركود.'
                       : 'Prompt for flavor selection automatically when scanning a flavored item.',
                   },
-                  {
-                    key: 'barcodeScanBeep',
-                    title: isRtl ? 'صوت التنبيه عند مسح الباركود' : 'Barcode Scan Beep',
-                    desc: isRtl
-                      ? 'تشغيل صوت تأكيد عند مسح باركود المنتج.'
-                      : 'Play confirmation sound when scanning product barcodes.',
-                  },
                 ] as const
               ).map((item) => {
                 const checked = inventorySettingsDraft[item.key];
@@ -5711,59 +5671,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </label>
                 );
               })}
-
-              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <div className="font-semibold text-slate-900">
-                    {isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    {isRtl
-                      ? 'اختر ما إذا كانت شاشة RPOS تعرض المجموعات/التصنيفات أولاً أو المنتجات مباشرة.'
-                      : 'Choose whether RPOS opens on Categories (Groups) first or directly on Items (Products).'}
-                  </div>
-                </div>
-                <div
-                  role="group"
-                  aria-label={isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
-                  className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'categories'}
-                    onClick={() =>
-                      setInventorySettingsDraft((prev) => ({
-                        ...prev,
-                        rposDefaultCatalogView: 'categories',
-                      }))
-                    }
-                    className={`rounded-md px-3 py-1 transition-colors ${
-                      inventorySettingsDraft.rposDefaultCatalogView === 'categories'
-                        ? 'bg-blue-700 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {isRtl ? 'التصنيفات' : 'Categories'}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={inventorySettingsDraft.rposDefaultCatalogView === 'items'}
-                    onClick={() =>
-                      setInventorySettingsDraft((prev) => ({
-                        ...prev,
-                        rposDefaultCatalogView: 'items',
-                      }))
-                    }
-                    className={`rounded-md px-3 py-1 transition-colors ${
-                      inventorySettingsDraft.rposDefaultCatalogView === 'items'
-                        ? 'bg-blue-700 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {isRtl ? 'المنتجات' : 'Items'}
-                  </button>
-                </div>
-              </div>
 
               <div className="rounded-lg border border-slate-200 bg-white p-3">
                 <div className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">

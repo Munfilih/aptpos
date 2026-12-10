@@ -165,6 +165,12 @@ const DEFAULT_SETTINGS: StoreSettings = {
   currencySymbol: 'SAR',
   receiptFooter: 'Thank you for your business!',
   receiptFooterAr: 'شكراً لتسوقكم معنا!',
+  invoiceShowBankDetails: false,
+  invoiceBankAccountId: null,
+  invoiceBankAccountName: '',
+  invoiceBankName: '',
+  invoiceBankAccountNumber: '',
+  invoiceBankSwiftBic: '',
   paperWidth: '80mm',
   printerOnline: true,
   cashierName: 'Cashier / الكاشير',
@@ -179,6 +185,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   productCardHeightIn: 3,
   categoryCardWidthIn: 2,
   categoryCardHeightIn: 3,
+  catalogCategoryDisplay: 'scroll',
   barcodeScanBeep: true,
   allowNegativeStock: true,
   enableDeliveryPlatforms: false,
@@ -2602,6 +2609,7 @@ export function App() {
   }, [settings.voucherNumbering, sales]);
   const settingsViewProps = {
     settings,
+    bankAccounts,
     appScreenMode: effectiveScreenMode,
     onAppScreenModeChange: setRuntimeScreenMode,
     onActiveSectionChange: setSettingsSection,
@@ -3231,6 +3239,9 @@ export function App() {
                   receiptModalOpen={Boolean(activeReceipt || flyErpCompletion)}
                   onOpenSalesHistory={
                     hasPermission('sales') ? () => setActiveTab('sales') : undefined
+                  }
+                  onOpenInventory={
+                    hasPermission('inventory') ? () => setActiveTab('inventory') : undefined
                   }
                   onEditProduct={
                     canEditProduct

@@ -7,6 +7,7 @@ export type AppVersion = (typeof APP_VERSIONS)[number];
 
 export type SettingsSectionId =
   | 'general'
+  | 'rpos'
   | 'business'
   | 'billing'
   | 'voucher-numbers'
@@ -138,6 +139,7 @@ export type AppScreenMode = 'pos' | 'rpos' | 'erp' | 'flyerp';
 export type AppMenuType = 'launcher' | 'sidebar-flyerp';
 
 export type PosScreenLayout = 'pos' | 'rpos';
+export type CatalogCategoryDisplay = 'scroll' | 'wrap';
 
 export interface UserSession {
   id?: number;
@@ -1420,6 +1422,7 @@ export interface StoreSettings {
   productCardHeightIn?: number;
   categoryCardWidthIn?: number;
   categoryCardHeightIn?: number;
+  catalogCategoryDisplay?: CatalogCategoryDisplay;
 
   // Operational & Sales Settings
   menuType?: AppMenuType;
@@ -1476,6 +1479,12 @@ export interface StoreSettings {
   invoiceShowFooter?: boolean;
   invoiceShowQrCode?: boolean;
   invoiceQrCodeSizeMm?: number;
+  invoiceShowBankDetails?: boolean;
+  invoiceBankAccountId?: number | null;
+  invoiceBankAccountName?: string;
+  invoiceBankName?: string;
+  invoiceBankAccountNumber?: string;
+  invoiceBankSwiftBic?: string;
   invoiceMarginsMm?: Partial<InvoiceMarginsMm>;
   invoiceTemplates?: Partial<Record<PaperWidth, InvoiceTemplateSettings>>;
   printDocumentFormats?: Partial<Record<PrintDocumentType, PaperWidth>>;

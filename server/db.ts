@@ -3004,6 +3004,7 @@ export async function getSettings(): Promise<StoreSettings> {
     productCardHeightIn: positiveDimension('productCardHeightIn', 3),
     categoryCardWidthIn: positiveDimension('categoryCardWidthIn', 2),
     categoryCardHeightIn: positiveDimension('categoryCardHeightIn', 3),
+    catalogCategoryDisplay: map.catalogCategoryDisplay === 'wrap' ? 'wrap' : 'scroll',
     barcodeScanBeep: map.barcodeScanBeep !== 'false',
     menuType: (
       map.menuType === 'launcher' || map.menuType === 'sidebar-flyerp'
@@ -3095,6 +3096,15 @@ export async function getSettings(): Promise<StoreSettings> {
       map.invoiceQrCodeSizeMm !== undefined && Number.isFinite(Number(map.invoiceQrCodeSizeMm))
         ? Number(map.invoiceQrCodeSizeMm)
         : undefined,
+    invoiceShowBankDetails: map.invoiceShowBankDetails === 'true',
+    invoiceBankAccountId: (() => {
+      const id = Number(map.invoiceBankAccountId);
+      return Number.isSafeInteger(id) && id > 0 ? id : null;
+    })(),
+    invoiceBankAccountName: map.invoiceBankAccountName || '',
+    invoiceBankName: map.invoiceBankName || '',
+    invoiceBankAccountNumber: map.invoiceBankAccountNumber || '',
+    invoiceBankSwiftBic: map.invoiceBankSwiftBic || '',
     invoiceMarginsMm: (() => {
       if (!map.invoiceMarginsMm) return undefined;
       try { return JSON.parse(map.invoiceMarginsMm); } catch { return undefined; }

@@ -347,6 +347,34 @@ export async function createPrintTemplateJob(
   const resolvedFooter = rawFooter
     ? filterBilingualText(rawFooter, lang.enableEnglish, lang.enableArabic)
     : undefined;
+  const bankDetails =
+    template.format === 'A4' &&
+    data.documentType === 'sales-invoice' &&
+    settings.invoiceShowBankDetails === true
+      ? [
+          {
+            label: 'Account name / اسم الحساب',
+            value: settings.invoiceBankAccountName?.trim() || '',
+          },
+          {
+            label: 'Bank / البنك',
+            value: settings.invoiceBankName?.trim() || '',
+          },
+          {
+            label: 'Account number / IBAN / رقم الحساب / الآيبان',
+            value: settings.invoiceBankAccountNumber?.trim() || '',
+          },
+          {
+            label: 'SWIFT/BIC / سويفت',
+            value: settings.invoiceBankSwiftBic?.trim() || '',
+          },
+        ]
+          .filter((detail) => detail.value.length > 0)
+          .map((detail) => ({
+            ...detail,
+            label: filterBilingualText(detail.label, lang.enableEnglish, lang.enableArabic),
+          }))
+      : [];
   const resolvedData: PrintDocumentData = {
     ...data,
     companyAddress: settings.address || data.companyAddress,
@@ -363,7 +391,13 @@ export async function createPrintTemplateJob(
     enableEnglish: lang.enableEnglish,
     enableArabic: lang.enableArabic,
     direction: lang.direction,
-    companyNameAr: lang.enableArabic ? data.companyNameAr : undefined,
+    companyNameAr:
+      lang.enableArabic ||
+      (format === 'A4' &&
+        lang.enableEnglish &&
+        (data.documentType === 'sales-invoice' || data.documentType === 'purchase-invoice'))
+        ? data.companyNameAr
+        : undefined,
     logoSizeMm: data.logoSizeMm ?? settings.invoiceLogoSizeMm,
     qrSizeMm: data.qrSizeMm ?? settings.invoiceQrCodeSizeMm,
     companyLogo: resolvedLogo,
@@ -375,6 +409,7 @@ export async function createPrintTemplateJob(
       label: filterBilingualText(field.label, lang.enableEnglish, lang.enableArabic),
       value: filterBilingualText(field.value, lang.enableEnglish, lang.enableArabic),
     })),
+    bankDetails: bankDetails.length > 0 ? bankDetails : undefined,
     rows: data.rows.map((row) => ({
       ...row,
       values: row.values.map((cell) =>

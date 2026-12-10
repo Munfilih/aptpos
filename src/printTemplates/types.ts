@@ -56,6 +56,7 @@ export interface PrintDocumentData {
   numericColumns?: number[];
   rows: PrintDocumentRow[];
   totals: PrintDocumentField[];
+  bankDetails?: PrintDocumentField[];
   pendingBalance?: string;
   multiLanguage?: boolean;
   enableEnglish?: boolean;

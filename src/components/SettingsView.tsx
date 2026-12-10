@@ -58,6 +58,7 @@ import {
 import type {
   AppScreenMode,
   AppVersion,
+  BankAccount,
   DeliveryPlatform,
   PaperWidth,
   PrintDocumentType,
@@ -94,6 +95,7 @@ let browserCustomerDisplayWindow: Window | null = null;
 
 interface SettingsViewProps {
   settings: StoreSettings;
+  bankAccounts: BankAccount[];
   appScreenMode: AppScreenMode;
   onAppScreenModeChange: (mode: AppScreenMode) => void;
   activeSection: SettingsSectionId;
@@ -149,6 +151,24 @@ const MIDDLE_EAST_CURRENCY_OPTIONS: ReadonlyArray<{
   { value: 'ILS', label: 'Palestine — ILS (New Shekel)', labelAr: 'فلسطين — ILS (شيكل)' },
   { value: 'EUR', label: 'Cyprus — EUR (Euro)', labelAr: 'قبرص — EUR (يورو)' },
   { value: 'USD', label: 'United States — USD ($)', labelAr: 'الدولار الأمريكي — USD ($)' },
+];
+const MIDDLE_EAST_COUNTRIES: ReadonlyArray<{ value: string; labelAr: string }> = [
+  { value: 'Bahrain', labelAr: 'البحرين' },
+  { value: 'Cyprus', labelAr: 'قبرص' },
+  { value: 'Egypt', labelAr: 'مصر' },
+  { value: 'Iran', labelAr: 'إيران' },
+  { value: 'Iraq', labelAr: 'العراق' },
+  { value: 'Jordan', labelAr: 'الأردن' },
+  { value: 'Kuwait', labelAr: 'الكويت' },
+  { value: 'Lebanon', labelAr: 'لبنان' },
+  { value: 'Oman', labelAr: 'عُمان' },
+  { value: 'Palestine', labelAr: 'فلسطين' },
+  { value: 'Qatar', labelAr: 'قطر' },
+  { value: 'Saudi Arabia', labelAr: 'السعودية' },
+  { value: 'Syria', labelAr: 'سوريا' },
+  { value: 'Turkey', labelAr: 'تركيا' },
+  { value: 'United Arab Emirates', labelAr: 'الإمارات العربية المتحدة' },
+  { value: 'Yemen', labelAr: 'اليمن' },
 ];
 type UpdateSettingsPanel = 'software' | 'version';
 type CardDimensionField =
@@ -431,6 +451,7 @@ function getCardDimensionInputs(settings: StoreSettings): Record<CardDimensionFi
 
 interface SettingsSectionTabsProps {
   activeSection: SettingsSectionId | null;
+  appScreenMode: AppScreenMode;
   isAdmin?: boolean;
   isAppAdmin: boolean;
   zatcaPhase2Active?: boolean;
@@ -454,13 +475,16 @@ interface SettingsGroupDef {
   sections: SettingsSectionItem[];
 }
 
-function getSettingsGroups(t: { secDatabase: string; secUsersPerms: string }): SettingsGroupDef[] {
-  return [
+function getSettingsGroups(
+  t: { secDatabase: string; secUsersPerms: string },
+  appScreenMode: AppScreenMode
+): SettingsGroupDef[] {
+  const groups: SettingsGroupDef[] = [
     {
-      id: 'store',
-      label: 'Store & Display',
-      labelAr: 'المتجر والمظهر',
-      icon: Store,
+      id: 'general',
+      label: 'General',
+      labelAr: 'عام',
+      icon: Monitor,
       sections: [
         {
           id: 'general',
@@ -470,6 +494,14 @@ function getSettingsGroups(t: { secDatabase: string; secUsersPerms: string }): S
           descriptionAr: 'المظهر واللغة وتخطيط القائمة',
           icon: Monitor,
         },
+      ],
+    },
+    {
+      id: 'business',
+      label: 'Business',
+      labelAr: 'الأعمال',
+      icon: Store,
+      sections: [
         {
           id: 'business',
           label: 'Business',
@@ -609,25 +641,47 @@ function getSettingsGroups(t: { secDatabase: string; secUsersPerms: string }): S
       ],
     },
   ];
+  if (appScreenMode === 'rpos') {
+    groups.splice(1, 0, {
+      id: 'rpos',
+      label: 'RPOS Settings',
+      labelAr: 'إعدادات RPOS',
+      icon: LayoutGrid,
+      sections: [
+        {
+          id: 'rpos',
+          label: 'RPOS Settings',
+          labelAr: 'إعدادات RPOS',
+          description: 'Product cards, categories & checkout behavior',
+          descriptionAr: 'بطاقات المنتجات والفئات وسلوك إتمام البيع',
+          icon: LayoutGrid,
+        },
+      ],
+    });
+  }
+  return groups;
 }
 
 const SETTINGS_GROUP_ACCENTS: Record<string, { chip: string; dot: string; ring: string }> = {
-  store: { chip: 'bg-blue-100 text-blue-700', dot: 'bg-blue-500', ring: 'hover:border-blue-300' },
+  general: { chip: 'bg-blue-100 text-blue-700', dot: 'bg-blue-500', ring: 'hover:border-blue-300' },
+  rpos: { chip: 'bg-cyan-100 text-cyan-700', dot: 'bg-cyan-500', ring: 'hover:border-cyan-300' },
+  business: { chip: 'bg-indigo-100 text-indigo-700', dot: 'bg-indigo-500', ring: 'hover:border-indigo-300' },
   sales: { chip: 'bg-emerald-100 text-emerald-700', dot: 'bg-emerald-500', ring: 'hover:border-emerald-300' },
   einvoice: { chip: 'bg-teal-100 text-teal-700', dot: 'bg-teal-500', ring: 'hover:border-teal-300' },
   system: { chip: 'bg-amber-100 text-amber-700', dot: 'bg-amber-500', ring: 'hover:border-amber-300' },
   security: { chip: 'bg-violet-100 text-violet-700', dot: 'bg-violet-500', ring: 'hover:border-violet-300' },
 };
-const DEFAULT_SETTINGS_ACCENT = SETTINGS_GROUP_ACCENTS.store;
+const DEFAULT_SETTINGS_ACCENT = SETTINGS_GROUP_ACCENTS.general;
 
 export const SettingsSectionTabs: React.FC<SettingsSectionTabsProps> = ({
   activeSection,
+  appScreenMode,
   isAdmin = false,
   isAppAdmin,
   onSelect,
 }) => {
   const { t, isRtl } = useLanguage();
-  const groups = getSettingsGroups(t)
+  const groups = getSettingsGroups(t, appScreenMode)
     .map((group) => ({
       ...group,
       sections: group.sections.filter((section) => isAppAdmin || isAdmin || section.id !== 'users'),
@@ -735,6 +789,7 @@ export const SettingsSectionTabs: React.FC<SettingsSectionTabsProps> = ({
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  bankAccounts,
   appScreenMode,
   onAppScreenModeChange,
   activeSection,
@@ -761,11 +816,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [cardDimensionInputs, setCardDimensionInputs] = useState<Record<CardDimensionField, string>>(
     () => getCardDimensionInputs(settings)
   );
+  useEffect(() => {
+    const selectedAccount = bankAccounts.find(
+      (account) => account.id === form.invoiceBankAccountId
+    );
+    if (!selectedAccount) return;
+    setForm((current) => {
+      if (
+        current.invoiceBankAccountName === selectedAccount.name &&
+        current.invoiceBankName === selectedAccount.bankName &&
+        current.invoiceBankAccountNumber === selectedAccount.accountNumber
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        invoiceBankAccountName: selectedAccount.name,
+        invoiceBankName: selectedAccount.bankName,
+        invoiceBankAccountNumber: selectedAccount.accountNumber,
+      };
+    });
+  }, [bankAccounts, form.invoiceBankAccountId]);
   const activeSettingsSection = activeSection;
+  const selectedBusinessCountry =
+    MIDDLE_EAST_COUNTRIES.find(
+      (country) => country.value.toLowerCase() === (form.country || '').trim().toLowerCase()
+    )?.value ?? form.country ?? '';
   const settingsViewRef = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
+  const [isBusinessEditing, setIsBusinessEditing] = useState(false);
+  const businessEditSnapshotRef = useRef<StoreSettings | null>(null);
   const [versionActivationOpen, setVersionActivationOpen] = useState(false);
   const [policyVersion, setPolicyVersion] = useState<AppVersion>(settings.appVersion || 'Standard');
   const [versionPolicies, setVersionPolicies] = useState<VersionComponentPolicies>({});
@@ -1018,6 +1100,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     form.invoiceLogoSizeMm,
     form.invoiceShowQrCode,
     form.invoiceQrCodeSizeMm,
+    form.invoiceShowBankDetails,
+    form.invoiceBankAccountId,
+    form.invoiceBankAccountName,
+    form.invoiceBankName,
+    form.invoiceBankAccountNumber,
+    form.invoiceBankSwiftBic,
     form.invoiceMarginsMm,
     form.multiLanguageInvoices,
     form.storeName,
@@ -1564,6 +1652,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [activeSettingsSection, canManageUsers, onActiveSectionChange]);
 
   useEffect(() => {
+    if (appScreenMode !== 'rpos' && activeSettingsSection === 'rpos') {
+      onActiveSectionChange('general');
+    }
+  }, [activeSettingsSection, appScreenMode, onActiveSectionChange]);
+
+  useEffect(() => {
     const api = window.electronAPI;
     if (!api?.getUpdateStatus || !api.onUpdateStatus) return;
 
@@ -1794,6 +1888,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       await onSaveSettings(settingsToSave);
       setSavedNotice(true);
+      if (activeSettingsSection === 'business') {
+        setIsBusinessEditing(false);
+        businessEditSnapshotRef.current = null;
+      }
       setTimeout(() => setSavedNotice(false), 3000);
     } catch (error) {
       setSettingsSaveError(
@@ -1802,6 +1900,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  const cancelBusinessEdit = () => {
+    if (businessEditSnapshotRef.current) {
+      setForm(businessEditSnapshotRef.current);
+    }
+    businessEditSnapshotRef.current = null;
+    setIsBusinessEditing(false);
+    setSettingsSaveError(null);
+    setStoreLogoError(null);
   };
 
   const handleVersionActivation = async (event: React.FormEvent) => {
@@ -2030,7 +2138,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
 
   const [settingsNavSearch, setSettingsNavSearch] = useState('');
-  const settingsGroups = getSettingsGroups(t)
+  const settingsGroups = getSettingsGroups(t, appScreenMode)
     .map((group) => ({
       ...group,
       sections: group.sections.filter((section) => isAppAdmin || isAdmin || section.id !== 'users'),
@@ -2039,7 +2147,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const activeSettingsGroupId =
     settingsGroups.find((group) =>
       group.sections.some((section) => section.id === activeSettingsSection)
-    )?.id ?? 'store';
+    )?.id ?? 'general';
   const activeSectionMeta = settingsGroups
     .flatMap((group) => group.sections)
     .find((section) => section.id === activeSettingsSection);
@@ -2138,14 +2246,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   : group.sections;
                 if (visibleSections.length === 0) return null;
                 const isExpanded = q ? true : Boolean(expandedSettingsGroups[group.id]);
+                const isSingleSection = group.sections.length === 1;
                 const hasActive = group.id === activeSettingsGroupId;
                 const GroupIcon = group.icon;
                 return (
                   <div key={group.id} className="rounded-xl border border-transparent">
                     <button
                       type="button"
-                      onClick={() => toggleSettingsGroup(group.id)}
-                      aria-expanded={isExpanded}
+                      role={isSingleSection ? 'tab' : undefined}
+                      aria-selected={isSingleSection ? hasActive : undefined}
+                      onClick={() =>
+                        isSingleSection
+                          ? onActiveSectionChange(group.sections[0].id)
+                          : toggleSettingsGroup(group.id)
+                      }
+                      aria-expanded={isSingleSection ? undefined : isExpanded}
                       className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-xs font-bold transition-colors ${
                         hasActive
                           ? 'bg-blue-50/90 text-blue-900'
@@ -2164,14 +2279,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </span>
                         <span className="truncate">{isRtl ? group.labelAr : group.label}</span>
                       </span>
-                      <ChevronDown
-                        className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-150 ${
-                          isExpanded ? 'rotate-180 text-slate-600' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
+                      {!isSingleSection && (
+                        <ChevronDown
+                          className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-150 ${
+                            isExpanded ? 'rotate-180 text-slate-600' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      )}
                     </button>
-                    {isExpanded && (
+                    {isExpanded && !isSingleSection && (
                       <div className="mt-1 ms-3.5 space-y-0.5 border-s border-slate-200 ps-2.5 pb-1">
                         {visibleSections.map((section) => {
                           const SectionIcon = section.icon;
@@ -2222,32 +2339,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {settingsGroups.map((group) => {
                 const isExpanded = Boolean(expandedSettingsGroups[group.id]);
+                const isSingleSection = group.sections.length === 1;
                 const hasActive = group.id === activeSettingsGroupId;
+                const isActive = isSingleSection ? hasActive : isExpanded || hasActive;
                 return (
                   <button
                     key={group.id}
                     type="button"
-                    aria-expanded={isExpanded}
-                    onClick={() => toggleSettingsGroup(group.id)}
+                    role={isSingleSection ? 'tab' : undefined}
+                    aria-selected={isSingleSection ? hasActive : undefined}
+                    aria-expanded={isSingleSection ? undefined : isExpanded}
+                    onClick={() =>
+                      isSingleSection
+                        ? onActiveSectionChange(group.sections[0].id)
+                        : toggleSettingsGroup(group.id)
+                    }
                     className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                      isExpanded || hasActive
+                      isActive
                         ? 'bg-blue-700 text-white shadow-xs'
                         : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100'
                     }`}
                   >
                     <span>{isRtl ? group.labelAr : group.label}</span>
-                    <ChevronDown
-                      className={`h-3 w-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
-                      aria-hidden="true"
-                    />
+                    {!isSingleSection && (
+                      <ChevronDown
+                        className={`h-3 w-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
-            {settingsGroups.some((group) => expandedSettingsGroups[group.id]) && (
+            {settingsGroups.some(
+              (group) => group.sections.length > 1 && expandedSettingsGroups[group.id]
+            ) && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                 {settingsGroups
-                  .filter((group) => expandedSettingsGroups[group.id])
+                  .filter(
+                    (group) => group.sections.length > 1 && expandedSettingsGroups[group.id]
+                  )
                   .flatMap((group) => group.sections)
                   .map((section) => {
                     const SectionIcon = section.icon;
@@ -2281,11 +2412,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         activeSettingsSection === 'updates' && updateSettingsPanel === 'software' ? 'hidden' : 'flex-1'
       }`}>
         <div
-          className={`settings-content-inner ${printDocumentOnly ? 'flex min-h-full flex-col p-3 space-y-2' : 'p-4 sm:p-6 space-y-4'} max-w-5xl mx-auto`}
+          className={`settings-content-inner ${
+            printDocumentOnly
+              ? 'flex min-h-full flex-col p-3 space-y-2'
+              : activeSettingsSection === 'general'
+                ? 'p-4 sm:p-6 space-y-0'
+                : 'p-4 sm:p-6 space-y-4'
+          } ${activeSettingsSection === 'general' ? 'settings-general-page' : ''} max-w-5xl mx-auto`}
           style={printDocumentOnly ? { paddingBottom: '0.75rem' } : undefined}
         >
           {activeSettingsSection === 'updates' && updateSettingsPanel === 'version' && renderUpdatePanelTabs()}
-          {!printDocumentOnly && activeSectionMeta && (
+          {!printDocumentOnly &&
+            activeSectionMeta &&
+            activeSettingsSection !== 'general' &&
+            activeSettingsSection !== 'business' && (
             <header className="flex items-center gap-3 border-b border-slate-200/80 pb-4">
               <span
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
@@ -3092,16 +3232,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </section>
           )}
 
-          {activeSettingsSection === 'general' && (
+          {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
             <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <h2 className="text-sm font-semibold text-slate-900">
-                {isRtl ? 'أبعاد بطاقات الكتالوج' : 'Catalog Card Dimensions'}
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                {isRtl
-                  ? 'حدد العرض والارتفاع بالبوصة لبطاقات المنتجات والتصنيفات.'
-                  : 'Set product and category card width and height in inches.'}
-              </p>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {isRtl ? 'أبعاد بطاقات الكتالوج' : 'Catalog Card Dimensions'}
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {isRtl
+                      ? 'حدد العرض والارتفاع بالبوصة لبطاقات المنتجات والتصنيفات.'
+                      : 'Set product and category card width and height in inches.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm((current) => ({ ...current, ...CARD_DIMENSION_DEFAULTS }));
+                    setCardDimensionInputs({
+                      productCardWidthIn: String(CARD_DIMENSION_DEFAULTS.productCardWidthIn),
+                      productCardHeightIn: String(CARD_DIMENSION_DEFAULTS.productCardHeightIn),
+                      categoryCardWidthIn: String(CARD_DIMENSION_DEFAULTS.categoryCardWidthIn),
+                      categoryCardHeightIn: String(CARD_DIMENSION_DEFAULTS.categoryCardHeightIn),
+                    });
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {isRtl ? 'إعادة الافتراضي' : 'Reset defaults'}
+                </button>
+              </div>
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {([
                   {
@@ -3114,43 +3274,82 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     widthField: 'categoryCardWidthIn',
                     heightField: 'categoryCardHeightIn',
                   },
-                ] as const).map((group) => (
-                  <div key={group.widthField} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                    <h3 className="text-xs font-semibold text-slate-800">{group.title}</h3>
-                    <div className="mt-3 grid grid-cols-2 gap-3">
-                      {([
-                        {
-                          field: group.widthField,
-                          label: isRtl ? 'العرض' : 'Width',
-                          ariaLabel: isRtl ? `${group.title} - العرض بالبوصة` : `${group.title} width in inches`,
-                        },
-                        {
-                          field: group.heightField,
-                          label: isRtl ? 'الارتفاع' : 'Height',
-                          ariaLabel: isRtl ? `${group.title} - الارتفاع بالبوصة` : `${group.title} height in inches`,
-                        },
-                      ] as const).map((dimension) => (
-                        <label key={dimension.field} className="block text-xs font-medium text-slate-700">
-                          {dimension.label}
-                          <span className="mt-1 flex items-center rounded-md border border-slate-300 bg-white focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-100">
-                            <input
-                              type="number"
-                              min="0.1"
-                              step="0.1"
-                              inputMode="decimal"
-                              aria-label={dimension.ariaLabel}
-                              value={cardDimensionInputs[dimension.field]}
-                              onChange={(event) => updateCardDimensionInput(dimension.field, event.target.value)}
-                              onBlur={() => normalizeCardDimensionInput(dimension.field)}
-                              className="min-w-0 flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-900 focus:outline-none"
-                            />
-                            <span className="px-2 text-xs text-slate-500">in</span>
-                          </span>
-                        </label>
-                      ))}
+                ] as const).map((group) => {
+                  const previewWidth = resolveCardDimension(
+                    Number(cardDimensionInputs[group.widthField]),
+                    CARD_DIMENSION_DEFAULTS[group.widthField]
+                  );
+                  const previewHeight = resolveCardDimension(
+                    Number(cardDimensionInputs[group.heightField]),
+                    CARD_DIMENSION_DEFAULTS[group.heightField]
+                  );
+                  const previewScale = 58 / Math.max(previewWidth, previewHeight);
+                  return (
+                    <div key={group.widthField} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <h3 className="text-xs font-semibold text-slate-800">{group.title}</h3>
+                      <div className="mt-3 grid grid-cols-2 gap-3">
+                        {([
+                          {
+                            field: group.widthField,
+                            label: isRtl ? 'العرض' : 'Width',
+                            ariaLabel: isRtl ? `${group.title} - العرض بالبوصة` : `${group.title} width in inches`,
+                          },
+                          {
+                            field: group.heightField,
+                            label: isRtl ? 'الارتفاع' : 'Height',
+                            ariaLabel: isRtl ? `${group.title} - الارتفاع بالبوصة` : `${group.title} height in inches`,
+                          },
+                        ] as const).map((dimension) => (
+                          <label key={dimension.field} className="block text-xs font-medium text-slate-700">
+                            {dimension.label}
+                            <span className="mt-1 flex items-center rounded-md border border-slate-300 bg-white focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-100">
+                              <input
+                                type="number"
+                                min="0.1"
+                                step="0.1"
+                                inputMode="decimal"
+                                aria-label={dimension.ariaLabel}
+                                value={cardDimensionInputs[dimension.field]}
+                                onChange={(event) => updateCardDimensionInput(dimension.field, event.target.value)}
+                                onBlur={() => normalizeCardDimensionInput(dimension.field)}
+                                className="min-w-0 flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-900 focus:outline-none"
+                              />
+                              <span className="px-2 text-xs text-slate-500">in</span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="mt-3 flex items-center gap-3 rounded-md border border-slate-200 bg-white p-2">
+                        <div
+                          aria-hidden="true"
+                          className="flex h-[72px] w-[72px] shrink-0 items-center justify-center"
+                        >
+                          <div
+                            className="flex flex-col overflow-hidden rounded border border-blue-200 bg-white shadow-sm transition-[width,height]"
+                            style={{
+                              width: `${Math.max(10, previewWidth * previewScale)}px`,
+                              height: `${Math.max(10, previewHeight * previewScale)}px`,
+                            }}
+                          >
+                            <div className="min-h-0 flex-1 bg-blue-50" />
+                            <div className="space-y-0.5 p-1">
+                              <div className="h-1 rounded bg-slate-300" />
+                              <div className="h-1 w-2/3 rounded bg-slate-200" />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                            {isRtl ? 'معاينة مباشرة' : 'Live preview'}
+                          </p>
+                          <p className="mt-1 text-xs font-semibold text-slate-800">
+                            {previewWidth} × {previewHeight} in
+                          </p>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               <p className="mt-3 text-[11px] text-slate-500">
                 {isRtl ? 'الأبعاد الافتراضية لكلا النوعين هي 2 × 3 بوصات.' : 'Both default to 2 × 3 inches.'}
@@ -3486,12 +3685,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {/* General, billing, print, customer, and payment settings */}
             {(
               activeSettingsSection === 'general' ||
+              activeSettingsSection === 'rpos' ||
               activeSettingsSection === 'billing' ||
               activeSettingsSection === 'print' ||
               activeSettingsSection === 'customers' ||
               activeSettingsSection === 'payment'
             ) && (
-              <div className={printDocumentOnly ? 'flex flex-1 flex-col' : 'space-y-4'}>
+              <div
+                className={
+                  printDocumentOnly
+                    ? 'flex flex-1 flex-col'
+                    : activeSettingsSection === 'general'
+                      ? 'space-y-0'
+                      : 'space-y-4'
+                }
+              >
                 {activeSettingsSection !== 'payment' && activeSettingsSection !== 'print' && (
                 <div className="settings-item-list">
                   {activeSettingsSection === 'billing' && (
@@ -3626,79 +3834,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {isRtl ? 'الكل (أي حقل للمنتج بما في ذلك الضريبة %)' : 'All (Any product field incl. tax %)'}
                       </option>
                     </select>
-                  </div>
-                  )}
-                  {activeSettingsSection === 'billing' && (appScreenMode === 'rpos' || appScreenMode === 'pos') && (
-                  <div className="settings-item-row settings-input-row">
-                    <label htmlFor="rpos-default-search-field" className="settings-item-copy">
-                      <span className="block text-sm font-semibold text-slate-700">
-                        {isRtl ? 'حقل البحث الافتراضي (وضع RPOS)' : 'Default Search Field (RPOS Mode)'}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-slate-500">
-                        {isRtl
-                          ? 'اختر وضع حقل البحث في شاشة RPOS (الباركود أو جميع التفاصيل) مع إبقاء المؤشر نشطاً دائماً في الحقل.'
-                          : 'Set the default search field in RPOS mode (Barcode or All Details). The cursor stays focused in the field automatically.'}
-                      </span>
-                    </label>
-                    <select
-                      id="rpos-default-search-field"
-                      value={form.rposDefaultSearchField || 'barcode'}
-                      onChange={(e) =>
-                        setForm((current) => ({
-                          ...current,
-                          rposDefaultSearchField: e.target.value === 'all' ? 'all' : 'barcode',
-                        }))
-                      }
-                      className="settings-item-control rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
-                    >
-                      <option value="barcode">
-                        {isRtl ? 'الباركود (Barcode)' : 'Barcode'}
-                      </option>
-                      <option value="all">
-                        {isRtl ? 'جميع التفاصيل (All Details)' : 'All Details'}
-                      </option>
-                    </select>
-                  </div>
-                  )}
-                  {activeSettingsSection === 'billing' && (appScreenMode === 'rpos' || appScreenMode === 'pos') && (
-                  <div className="settings-item-row settings-toggle-row">
-                    <div className="settings-item-copy">
-                      <span className="font-semibold text-slate-900 block">
-                        {isRtl ? 'سؤال نوع الطلب عند الدفع (RPOS)' : 'Ask Order Type on Settlement (RPOS)'}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        {isRtl
-                          ? 'عند التفعيل في وضع RPOS، تظهر نافذة لاختيار محلي (Dine In) أو سفري (Take Away) أو توصيل (Delivery) قبل تسوية الدفع.'
-                          : 'When enabled in RPOS mode, shows a Dine In / Take Away / Delivery prompt before settling tender.'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-label={isRtl ? 'سؤال نوع الطلب عند الدفع (RPOS)' : 'Ask Order Type on Settlement (RPOS)'}
-                      aria-checked={Boolean(form.enableRposOrderTypePrompt)}
-                      onClick={() =>
-                        setForm((current) => ({
-                          ...current,
-                          enableRposOrderTypePrompt: !current.enableRposOrderTypePrompt,
-                        }))
-                      }
-                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
-                        form.enableRposOrderTypePrompt ? 'bg-blue-600' : 'bg-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                          isRtl ? 'right-0.5' : 'left-0.5'
-                        } ${
-                          form.enableRposOrderTypePrompt
-                            ? isRtl
-                              ? '-translate-x-4'
-                              : 'translate-x-4'
-                            : 'translate-x-0'
-                        }`}
-                      />
-                    </button>
                   </div>
                   )}
                   {activeSettingsSection === 'billing' && (
@@ -4020,13 +4155,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
 
                 {/* Operational Toggles */}
-                {(activeSettingsSection === 'general' || activeSettingsSection === 'billing') && (
-                <section className="space-y-2">
-                  <h3 className="px-1 text-sm font-semibold text-slate-900">
-                    {activeSettingsSection === 'billing'
-                      ? (isRtl ? 'إعدادات الفوترة' : 'Billing Options')
-                      : (isRtl ? 'سلوك التطبيق' : 'App Behavior')}
-                  </h3>
+                {(
+                  activeSettingsSection === 'general' ||
+                  activeSettingsSection === 'billing' ||
+                  (activeSettingsSection === 'rpos' && appScreenMode === 'rpos')
+                ) && (
+                <section className={activeSettingsSection === 'general' ? '' : 'space-y-2'}>
+                  {activeSettingsSection === 'billing' && (
+                    <h3 className="px-1 text-sm font-semibold text-slate-900">
+                      {isRtl ? 'إعدادات الفوترة' : 'Billing Options'}
+                    </h3>
+                  )}
 
                   <div className="settings-item-list">
                   {activeSettingsSection === 'billing' && (
@@ -4109,7 +4248,140 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   )}
 
-                  {activeSettingsSection === 'billing' && (
+                  {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
+                  <div className="settings-item-row settings-input-row">
+                    <label htmlFor="rpos-default-search-field" className="settings-item-copy">
+                      <span className="block text-sm font-semibold text-slate-700">
+                        {isRtl ? 'حقل البحث الافتراضي' : 'Default Search Field'}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-slate-500">
+                        {isRtl
+                          ? 'اختر وضع حقل البحث في شاشة RPOS (الباركود أو جميع التفاصيل) مع إبقاء المؤشر نشطاً دائماً في الحقل.'
+                          : 'Choose whether the RPOS search field scans barcodes or searches all product details. The field stays focused automatically.'}
+                      </span>
+                    </label>
+                    <select
+                      id="rpos-default-search-field"
+                      value={form.rposDefaultSearchField || 'barcode'}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          rposDefaultSearchField: event.target.value === 'all' ? 'all' : 'barcode',
+                        }))
+                      }
+                      className="settings-item-control rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      <option value="barcode">{isRtl ? 'الباركود (Barcode)' : 'Barcode'}</option>
+                      <option value="all">{isRtl ? 'جميع التفاصيل (All Details)' : 'All Details'}</option>
+                    </select>
+                  </div>
+                  )}
+
+                  {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
+                  <div className="settings-item-row settings-input-row">
+                    <label htmlFor="rpos-category-layout" className="settings-item-copy">
+                      <span className="block text-sm font-semibold text-slate-700">
+                        {isRtl ? 'تخطيط الفئات' : 'Category layout'}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-slate-500">
+                        {isRtl
+                          ? 'اختر طريقة عرض فئات المنتجات في شاشة البيع.'
+                          : 'Choose how product categories are displayed on the sales screen.'}
+                      </span>
+                    </label>
+                    <select
+                      id="rpos-category-layout"
+                      aria-label={isRtl ? 'تخطيط فئات كتالوج المنتجات' : 'Product catalogue category layout'}
+                      value={form.catalogCategoryDisplay || 'scroll'}
+                      onChange={(event) => {
+                        const catalogCategoryDisplay =
+                          event.target.value === 'wrap' ? 'wrap' : 'scroll';
+                        setForm((current) => ({ ...current, catalogCategoryDisplay }));
+                      }}
+                      className="settings-item-control rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      <option value="scroll">
+                        {isRtl ? 'تمرير أفقي (الحالي)' : 'Scroll horizontally (current)'}
+                      </option>
+                      <option value="wrap">
+                        {isRtl ? 'عرض جميع الفئات في صفوف' : 'Wrap all categories'}
+                      </option>
+                    </select>
+                  </div>
+                  )}
+
+                  {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
+                  <div className="settings-item-row settings-input-row">
+                    <label htmlFor="rpos-default-start-view" className="settings-item-copy">
+                      <span className="block text-sm font-semibold text-slate-700">
+                        {isRtl ? 'العرض الافتراضي في شاشة RPOS' : 'RPOS Default Start View'}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-slate-500">
+                        {isRtl
+                          ? 'اختر ما إذا كانت شاشة RPOS تعرض المجموعات/التصنيفات أولاً أو المنتجات مباشرة.'
+                          : 'Choose whether RPOS opens on Categories (Groups) first or directly on Items (Products).'}
+                      </span>
+                    </label>
+                    <select
+                      id="rpos-default-start-view"
+                      value={form.rposDefaultCatalogView || 'categories'}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          rposDefaultCatalogView: event.target.value === 'items' ? 'items' : 'categories',
+                        }))
+                      }
+                      className="settings-item-control rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none"
+                    >
+                      <option value="categories">{isRtl ? 'التصنيفات' : 'Categories'}</option>
+                      <option value="items">{isRtl ? 'المنتجات' : 'Items'}</option>
+                    </select>
+                  </div>
+                  )}
+
+                  {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
+                  <div className="settings-item-row settings-toggle-row">
+                    <div className="settings-item-copy">
+                      <span className="font-semibold text-slate-900 block">
+                        {isRtl ? 'سؤال نوع الطلب عند الدفع' : 'Ask Order Type on Settlement'}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {isRtl
+                          ? 'اعرض اختيار محلي (Dine In) أو سفري (Take Away) أو توصيل (Delivery) قبل إتمام الدفع.'
+                          : 'Prompt for Dine In, Take Away, or Delivery before completing payment.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={isRtl ? 'سؤال نوع الطلب عند الدفع' : 'Ask Order Type on Settlement'}
+                      aria-checked={Boolean(form.enableRposOrderTypePrompt)}
+                      onClick={() =>
+                        setForm((current) => ({
+                          ...current,
+                          enableRposOrderTypePrompt: !current.enableRposOrderTypePrompt,
+                        }))
+                      }
+                      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                        form.enableRposOrderTypePrompt ? 'bg-blue-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                          isRtl ? 'right-0.5' : 'left-0.5'
+                        } ${
+                          form.enableRposOrderTypePrompt
+                            ? isRtl
+                              ? '-translate-x-4'
+                              : 'translate-x-4'
+                            : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  )}
+
+                  {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
                   <div className="settings-item-row settings-toggle-row">
                     <div className="settings-item-copy">
                       <span className="font-semibold text-slate-900 block">
@@ -4151,7 +4423,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   )}
 
-                  {activeSettingsSection === 'billing' && (
+                  {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
                   <div className="settings-item-row settings-toggle-row">
                     <div className="settings-item-copy">
                       <span className="font-semibold text-slate-900 block">
@@ -4193,7 +4465,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   )}
 
-                  {activeSettingsSection === 'billing' && (
+                  {activeSettingsSection === 'rpos' && appScreenMode === 'rpos' && (
                   <div className="space-y-3">
                     <div className="settings-item-row settings-toggle-row">
                       <div className="settings-item-copy">
@@ -4667,6 +4939,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           const arabicEnabled = currentProfile?.enableArabic !== false;
                           const footerEn = currentProfile?.footer ?? '';
                           const footerAr = currentProfile?.footerAr ?? '';
+                          const selectedInvoiceBankAccount = bankAccounts.find(
+                            (account) => account.id === form.invoiceBankAccountId
+                          );
 
                           const updateProfile = (patch: Partial<NonNullable<typeof currentProfile>>) => {
                             setForm((cur) => ({
@@ -5114,6 +5389,175 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     </div>
                                   </div>
 
+                                  {option.id === 'sales-invoice' && (
+                                    <section
+                                      className={
+                                        printDocumentOnly
+                                          ? 'space-y-2.5'
+                                          : 'rounded-lg border border-slate-200 bg-white p-3 space-y-2.5'
+                                      }
+                                    >
+                                      <div className="flex items-start justify-between gap-3">
+                                        <div>
+                                          <span className="block text-xs font-semibold text-slate-900">
+                                            {isRtl ? 'التفاصيل البنكية' : 'Bank Details'}
+                                          </span>
+                                          <p className="mt-1 text-[11px] text-slate-500">
+                                            {isRtl
+                                              ? 'تظهر في فواتير المبيعات A4 عند تفعيلها، وفقط للحقول المعبأة.'
+                                              : 'Printed on A4 sales invoices when enabled; empty fields are omitted.'}
+                                          </p>
+                                        </div>
+                                        <label
+                                          htmlFor="invoice-bank-details-enabled"
+                                          className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-slate-700"
+                                        >
+                                          <span>{isRtl ? 'إظهار في الفاتورة' : 'Show on invoices'}</span>
+                                          <input
+                                            id="invoice-bank-details-enabled"
+                                            type="checkbox"
+                                            checked={form.invoiceShowBankDetails === true}
+                                            onChange={(event) =>
+                                              setForm((cur) => ({
+                                                ...cur,
+                                                invoiceShowBankDetails: event.target.checked,
+                                              }))
+                                            }
+                                            className="h-4 w-4 rounded border-slate-300 accent-emerald-700"
+                                          />
+                                        </label>
+                                      </div>
+                                      {form.invoiceShowBankDetails === true && (
+                                        <div className="space-y-2.5">
+                                          <label className="block text-[11px] font-medium text-slate-600">
+                                            {isRtl ? 'اختيار حساب من قسم الحسابات البنكية' : 'Select an account from Banking'}
+                                            <select
+                                              aria-label={isRtl ? 'الحساب البنكي للفاتورة' : 'Invoice bank account'}
+                                              value={form.invoiceBankAccountId == null
+                                                ? ''
+                                                : String(form.invoiceBankAccountId)}
+                                              onChange={(event) => {
+                                                const selectedAccount = bankAccounts.find(
+                                                  (account) => String(account.id) === event.target.value
+                                                );
+                                                setForm((cur) => ({
+                                                  ...cur,
+                                                  invoiceBankAccountId: selectedAccount?.id ?? null,
+                                                  ...(selectedAccount
+                                                    ? {
+                                                        invoiceBankAccountName: selectedAccount.name,
+                                                        invoiceBankName: selectedAccount.bankName,
+                                                        invoiceBankAccountNumber: selectedAccount.accountNumber,
+                                                      }
+                                                    : {}),
+                                                }));
+                                              }}
+                                              className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-emerald-600"
+                                            >
+                                              <option value="">
+                                                {isRtl ? 'إدخال التفاصيل يدويًا' : 'Enter details manually'}
+                                              </option>
+                                              {form.invoiceBankAccountId != null && !selectedInvoiceBankAccount && (
+                                                <option value={String(form.invoiceBankAccountId)} disabled>
+                                                  {isRtl
+                                                    ? 'الحساب المحفوظ غير متاح'
+                                                    : 'Previously selected account unavailable'}
+                                                </option>
+                                              )}
+                                              {bankAccounts.map((account) => (
+                                                <option key={account.id} value={String(account.id)}>
+                                                  {[
+                                                    account.name,
+                                                    account.bankName,
+                                                    account.accountNumber,
+                                                  ].filter(Boolean).join(' · ')}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </label>
+                                          {bankAccounts.length === 0 && (
+                                            <p className="text-[11px] text-slate-500">
+                                              {isRtl
+                                                ? 'لا توجد حسابات بنكية. أضف حسابًا من قسم الحسابات البنكية أو أدخل التفاصيل يدويًا.'
+                                                : 'No bank accounts found. Add one in Banking or enter the details manually.'}
+                                            </p>
+                                          )}
+                                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                            <label className="block text-[11px] font-medium text-slate-600">
+                                              {isRtl ? 'اسم الحساب' : 'Account name'}
+                                              <input
+                                                type="text"
+                                                maxLength={120}
+                                                autoComplete="off"
+                                                readOnly={Boolean(selectedInvoiceBankAccount)}
+                                                value={form.invoiceBankAccountName || ''}
+                                                onChange={(event) =>
+                                                  setForm((cur) => ({
+                                                    ...cur,
+                                                    invoiceBankAccountName: event.target.value,
+                                                  }))
+                                                }
+                                                className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-emerald-600 read-only:bg-slate-50"
+                                              />
+                                            </label>
+                                            <label className="block text-[11px] font-medium text-slate-600">
+                                              {isRtl ? 'اسم البنك' : 'Bank name'}
+                                              <input
+                                                type="text"
+                                                maxLength={120}
+                                                autoComplete="off"
+                                                readOnly={Boolean(selectedInvoiceBankAccount)}
+                                                value={form.invoiceBankName || ''}
+                                                onChange={(event) =>
+                                                  setForm((cur) => ({
+                                                    ...cur,
+                                                    invoiceBankName: event.target.value,
+                                                  }))
+                                                }
+                                                className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-emerald-600 read-only:bg-slate-50"
+                                              />
+                                            </label>
+                                            <label className="block text-[11px] font-medium text-slate-600">
+                                              {isRtl ? 'رقم الحساب / الآيبان' : 'Account number / IBAN'}
+                                              <input
+                                                type="text"
+                                                dir="ltr"
+                                                maxLength={50}
+                                                autoComplete="off"
+                                                readOnly={Boolean(selectedInvoiceBankAccount)}
+                                                value={form.invoiceBankAccountNumber || ''}
+                                                onChange={(event) =>
+                                                  setForm((cur) => ({
+                                                    ...cur,
+                                                    invoiceBankAccountNumber: event.target.value,
+                                                  }))
+                                                }
+                                                className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-emerald-600 read-only:bg-slate-50"
+                                              />
+                                            </label>
+                                            <label className="block text-[11px] font-medium text-slate-600">
+                                              {isRtl ? 'رمز سويفت / BIC (اختياري)' : 'SWIFT/BIC (optional)'}
+                                              <input
+                                                type="text"
+                                                dir="ltr"
+                                                maxLength={11}
+                                                autoComplete="off"
+                                                value={form.invoiceBankSwiftBic || ''}
+                                                onChange={(event) =>
+                                                  setForm((cur) => ({
+                                                    ...cur,
+                                                    invoiceBankSwiftBic: event.target.value,
+                                                  }))
+                                                }
+                                                className="mt-1 w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-emerald-600"
+                                              />
+                                            </label>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </section>
+                                  )}
+
                                   {/* Save Button */}
                                   {!printDocumentOnly && (
                                   <div className="flex items-center justify-end gap-2">
@@ -5216,21 +5660,118 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <VoucherNumberSettingsSection form={form} setForm={setForm} isRtl={isRtl} />
             )}
 
-            {activeSettingsSection === 'business' && (
-              <div className="space-y-4">
-                <div className="px-1">
-                  <h2 className="text-[15px] font-semibold text-[#1f1f1f] flex items-center gap-2">
-                    <Store className="w-4 h-4 text-[#0f6cbd]" />
-                    <span>Store Profile</span>
-                  </h2>
-                  <p className="text-xs text-[#666] mt-1">
-                    Business identity, contact details, and receipt branding for your store.
-                  </p>
+            {activeSettingsSection === 'business' && !isBusinessEditing && (
+              <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-[15px] font-semibold text-slate-900">
+                      <Store className="h-4 w-4 text-blue-700" />
+                      {isRtl ? 'ملخص بيانات النشاط التجاري' : 'Business Details Summary'}
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {isRtl
+                        ? 'مراجعة بيانات النشاط التجاري المحفوظة.'
+                        : 'Review your saved business profile and contact details.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      businessEditSnapshotRef.current = form;
+                      setSettingsSaveError(null);
+                      setIsBusinessEditing(true);
+                    }}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" />
+                    {isRtl
+                      ? settings.storeName || settings.crNumber
+                        ? 'تعديل بيانات النشاط'
+                        : 'إعداد بيانات النشاط'
+                      : settings.storeName || settings.crNumber
+                        ? 'Edit Business Details'
+                        : 'Set Up Business Details'}
+                  </button>
                 </div>
 
-                <div className="settings-item-list settings-field-list">
+                <div className="flex flex-col gap-4 border-t border-slate-200 pt-4 sm:flex-row">
+                  <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-2">
+                    {settings.storeLogoDataUrl ? (
+                      <img
+                        src={settings.storeLogoDataUrl}
+                        alt={isRtl ? 'شعار المتجر' : 'Store logo'}
+                        className="h-full w-full object-contain"
+                      />
+                    ) : (
+                      <Store className="h-8 w-8 text-slate-300" aria-hidden="true" />
+                    )}
+                  </div>
+                  <dl className="grid min-w-0 flex-1 grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
+                    {([
+                      [isRtl ? 'اسم المتجر (English)' : 'Store Name (English)', settings.storeName],
+                      [isRtl ? 'اسم المتجر بالعربية' : 'Store Name (Arabic)', settings.storeNameAr],
+                      [isRtl ? 'رقم السجل التجاري' : 'CR Number', settings.crNumber],
+                      [isRtl ? 'الرقم الضريبي' : 'VAT Number', settings.taxId],
+                      [isRtl ? 'رقم المبنى' : 'Building Number', settings.buildingNo],
+                      [isRtl ? 'الرقم الإضافي' : 'Additional Number', settings.additionalNo],
+                      [isRtl ? 'الشارع' : 'Street', settings.streetName],
+                      [isRtl ? 'الحي' : 'District', settings.district],
+                      [isRtl ? 'المدينة' : 'City', settings.city],
+                      [isRtl ? 'المنطقة / المحافظة' : 'State / Province', settings.stateProvince],
+                      [isRtl ? 'الرمز البريدي' : 'Postal Code', settings.postalCode],
+                      [isRtl ? 'الدولة' : 'Country', settings.country],
+                      [isRtl ? 'رقم الهاتف' : 'Phone Number', settings.phone],
+                      [isRtl ? 'البريد الإلكتروني' : 'Email Address', settings.email],
+                    ] as const)
+                      .filter(([, value]) => typeof value === 'string' && value.trim().length > 0)
+                      .map(([label, value]) => (
+                        <div key={label} className="min-w-0">
+                          <dt className="text-[11px] font-medium text-slate-500">{label}</dt>
+                          <dd className="mt-0.5 break-words text-sm font-medium text-slate-900">{value}</dd>
+                        </div>
+                      ))}
+                  </dl>
+                </div>
+              </section>
+            )}
+
+            {activeSettingsSection === 'business' && isBusinessEditing && (
+              <div className="fixed inset-0 z-[300] flex items-center justify-center bg-slate-950/50 p-3 sm:p-6">
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="business-edit-title"
+                  className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+                >
+                <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+                  <div>
+                    <h2 id="business-edit-title" className="flex items-center gap-2 text-[15px] font-semibold text-slate-900">
+                      <Store className="h-4 w-4 text-blue-700" />
+                      <span>{isRtl ? 'تعديل بيانات النشاط التجاري' : 'Edit Business Details'}</span>
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Business identity, contact details, and receipt branding for your store.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={cancelBusinessEdit}
+                    className="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {isRtl ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+
+                {settingsSaveError && (
+                  <p className="mx-5 mt-3 text-xs text-red-600" role="alert">
+                    {settingsSaveError}
+                  </p>
+                )}
+
+                <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+                <div className="business-edit-fields">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                    <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-2">
+                    <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-2">
                       {form.storeLogoDataUrl ? (
                         <img
                           src={form.storeLogoDataUrl}
@@ -5486,14 +6027,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">Country / الدولة</label>
-                    <input
-                      type="text"
-                      value={form.country || ''}
+                    <label htmlFor="business-country" className="block font-medium text-slate-700 mb-1">
+                      Country / الدولة
+                    </label>
+                    <select
+                      id="business-country"
+                      value={selectedBusinessCountry}
                       onChange={(e) => setForm({ ...form, country: e.target.value })}
-                      placeholder="Enter country"
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
-                    />
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:outline-none focus:border-blue-700"
+                    >
+                      {!MIDDLE_EAST_COUNTRIES.some(
+                        (country) =>
+                          country.value.toLowerCase() === (form.country || '').trim().toLowerCase()
+                      ) && form.country?.trim() && (
+                        <option value={form.country}>{form.country}</option>
+                      )}
+                      <option value="" disabled>
+                        {isRtl ? 'اختر الدولة' : 'Select country'}
+                      </option>
+                      {MIDDLE_EAST_COUNTRIES.map((country) => (
+                        <option key={country.value} value={country.value}>
+                          {isRtl ? country.labelAr : country.value}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div>
@@ -5547,6 +6104,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-700"
                     />
                   </div>
+                </div>
+              </div>
+                <div className="flex shrink-0 justify-end gap-2 border-t border-slate-200 px-5 py-4">
+                  <button
+                    type="button"
+                    onClick={cancelBusinessEdit}
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {isRtl ? 'إلغاء' : 'Cancel'}
+                  </button>
+                  <button
+                    type="submit"
+                    form="settings-form"
+                    disabled={saving}
+                    className="settings-save-button"
+                  >
+                    {saving
+                      ? (isRtl ? 'جارٍ الحفظ...' : 'Saving...')
+                      : (isRtl ? 'حفظ بيانات النشاط' : 'Save Business Details')}
+                  </button>
+                </div>
                 </div>
               </div>
             )}
@@ -6968,7 +7546,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {isRtl ? 'تم تفعيل الإصدار' : 'Version activated'}
             </span>
           )}
-          {activeSettingsSection === 'registration' ? null : activeSettingsSection === 'updates' && updateSettingsPanel === 'version' ? (
+          {activeSettingsSection === 'registration' ||
+          activeSettingsSection === 'business'
+            ? null
+            : activeSettingsSection === 'updates' && updateSettingsPanel === 'version' ? (
             <>
               {!settings.registeredSystem && (policyVersion === 'Soft' || policyVersion === 'Silver') && (
                 <button

@@ -438,6 +438,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savingAsDraft, setSavingAsDraft] = useState(false);
+  const [saveConfirmationOpen, setSaveConfirmationOpen] = useState(false);
   const invoiceNumberRequestsRef = useRef(new Map<string, Promise<string>>());
   const activeTicketIdRef = useRef(ticket.id);
   activeTicketIdRef.current = ticket.id;
@@ -572,7 +573,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
   }, [draftSales, draftsSearch]);
 
   const formRef = useRef<HTMLFormElement | null>(null);
-  const submitInvoiceRef = useRef<((asDraft: boolean) => Promise<void>) | null>(null);
+  const submitInvoiceRef = useRef<((asDraft: boolean, confirmed?: boolean) => Promise<void>) | null>(null);
   const cellRefs = useRef(
     new Map<number, Partial<Record<GridField, HTMLInputElement | HTMLSelectElement>>>()
   );
@@ -938,6 +939,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
       isReadOnly ||
       customerModalOpen ||
       draftsModalOpen ||
+      saveConfirmationOpen ||
       pendingOrdersModalOpen ||
       settingsModalOpen ||
       quotationsModalOpen ||
@@ -963,6 +965,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     additionalInfoRowId,
     customerModalOpen,
     draftsModalOpen,
+    saveConfirmationOpen,
     pendingOrdersModalOpen,
     quotationDetailsModalOpen,
     quotationHistoryModalOpen,
@@ -1133,7 +1136,8 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
         .slice(0, 10),
     };
   }, [activeProduct, invoicePreferences.itemHistoryPopup, purchases, sales]);
-  const hasBillableRow = rows.some((row) => row.productId !== null);
+  const billableRowCount = rows.filter((row) => row.productId !== null).length;
+  const hasBillableRow = billableRowCount > 0;
   // Invoice numbers are issued on invoice completion so drafts and abandoned tickets never skip numbers.
   useEffect(() => {
     const isB2B = Boolean(customer?.vatNumber && /^\d{15}$/.test(customer.vatNumber.trim()));
@@ -1855,7 +1859,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
     focusCell(1, 'barcode', false);
   };
 
-  const submitInvoice = async (asDraft: boolean) => {
+  const submitInvoice = async (asDraft: boolean, confirmed = false) => {
     if (saving || isNavigatedInvoiceReadOnly) return;
     setError(null);
     const hasIncompleteRow = rows.some(
@@ -1898,7 +1902,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
         Math.max(0, customerPendingBalance - previousSaleBalance + totals.total).toFixed(2)
       );
       if (projectedBalance > customer.creditLimit) {
-        const proceedOverLimit = window.confirm(
+        const proceedOverLimit = confirmed || window.confirm(
           isRtl
             ? `تجاوز هذا العميل الحد الائتماني (${currency} ${customer.creditLimit.toFixed(decimalPlaces)}). الرصيد المتوقع بعد هذه الفاتورة: ${currency} ${projectedBalance.toFixed(decimalPlaces)}. هل تريد المتابعة؟`
             : `This invoice exceeds ${customer.name}'s credit limit (${currency} ${customer.creditLimit.toFixed(decimalPlaces)}). Projected balance: ${currency} ${projectedBalance.toFixed(decimalPlaces)}. Continue anyway?`
@@ -1938,6 +1942,11 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
           ? 'اختر عميلاً للفاتورة ذات الرصيد المتبقي.'
           : 'Select a customer for an invoice with an outstanding balance.'
       );
+      return;
+    }
+
+    if (!asDraft && !isNonSaleDocumentMode && !confirmed) {
+      setSaveConfirmationOpen(true);
       return;
     }
 
@@ -2155,6 +2164,7 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
         throw new Error('The sales service returned an invalid invoice.');
       }
       const result = payload as { sale: Sale; queuedOfflinePrint?: boolean };
+      setSaveConfirmationOpen(false);
       if (result.sale.status !== 'DRAFT') {
         try {
           const completedChannel = new BroadcastChannel(CUSTOMER_DISPLAY_CHANNEL);
@@ -3821,6 +3831,113 @@ export const ErpSalesView: React.FC<ErpSalesViewProps> = ({
             </div>
           </footer>
         </form>
+        {saveConfirmationOpen &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/55 p-3"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="erp-sale-save-confirm-title"
+              onMouseDown={(event) => {
+                if (!saving && event.target === event.currentTarget) {
+                  setSaveConfirmationOpen(false);
+                  setError(null);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && !saving) {
+                  event.preventDefault();
+                  setSaveConfirmationOpen(false);
+                  setError(null);
+                  return;
+                }
+                if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !saving) {
+                  const buttons = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+                  );
+                  if (buttons.length > 1) {
+                    event.preventDefault();
+                    const activeIndex = buttons.findIndex((button) => button === document.activeElement);
+                    const step = event.key === 'ArrowRight'
+                      ? (isRtl ? -1 : 1)
+                      : (isRtl ? 1 : -1);
+                    const nextIndex = activeIndex < 0
+                      ? buttons.length - 1
+                      : (activeIndex + step + buttons.length) % buttons.length;
+                    buttons[nextIndex].focus();
+                  }
+                }
+              }}
+            >
+              <div
+                dir={isRtl ? 'rtl' : 'ltr'}
+                className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+              >
+                <header className="border-b border-slate-200 px-5 py-4">
+                  <h2 id="erp-sale-save-confirm-title" className="text-base font-bold text-slate-900">
+                    {isRtl ? 'تأكيد حفظ البيع' : 'Confirm Sale'}
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600">
+                    {isRtl
+                      ? 'هل تريد حفظ هذه الفاتورة كعملية بيع مكتملة؟'
+                      : 'Save this invoice as a completed sale?'}
+                  </p>
+                </header>
+                <div className="space-y-2 px-5 py-4 text-sm">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500">{isRtl ? 'العميل' : 'Customer'}</span>
+                    <span className="truncate font-medium text-slate-900">
+                      {customer?.name || settings.defaultCustomer || (isRtl ? 'عميل نقدي' : 'Walk-in Customer')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500">{isRtl ? 'الأصناف' : 'Items'}</span>
+                    <span className="font-medium text-slate-900">{billableRowCount}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="text-slate-500">{isRtl ? 'طريقة الدفع' : 'Payment method'}</span>
+                    <span className="font-medium text-slate-900">{paymentMethod}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-3">
+                    <span className="font-semibold text-slate-700">{isRtl ? 'الإجمالي' : 'Total'}</span>
+                    <span className="text-base font-bold text-slate-900">
+                      {currency} {totals.total.toFixed(decimalPlaces)}
+                    </span>
+                  </div>
+                  {error && (
+                    <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
+                      {error}
+                    </p>
+                  )}
+                </div>
+                <footer className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setSaveConfirmationOpen(false);
+                      setError(null);
+                    }}
+                    className="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {isRtl ? 'إلغاء' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void submitInvoice(false, true)}
+                    autoFocus
+                    className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {saving
+                      ? (isRtl ? 'جارٍ الحفظ…' : 'Saving…')
+                      : (isRtl ? 'تأكيد وحفظ البيع' : 'Confirm & Save Sale')}
+                  </button>
+                </footer>
+              </div>
+            </div>,
+            document.body
+          )}
         {settingsModalOpen &&
           createPortal(
             <div

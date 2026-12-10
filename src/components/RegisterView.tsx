@@ -11,11 +11,13 @@ import {
   Edit2,
   ArrowRight,
   ArrowLeft,
+  ArrowUpDown,
   X,
   Layers,
   LayoutGrid,
   List,
   Sparkles,
+  Package,
   PackageCheck,
   CreditCard,
   Banknote,
@@ -107,6 +109,7 @@ interface RegisterViewProps {
   onClearRestoredSale?: () => void;
   receiptModalOpen?: boolean;
   onOpenSalesHistory?: () => void;
+  onOpenInventory?: () => void;
   onEditProduct?: (product: Product) => void;
   onAddProduct?: (barcode: string) => void;
   productEditorOpen?: boolean;
@@ -317,6 +320,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   onClearRestoredSale,
   receiptModalOpen,
   onOpenSalesHistory,
+  onOpenInventory,
   onEditProduct,
   onAddProduct,
   productEditorOpen = false,
@@ -348,6 +352,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const productCardHeightIn = resolveCardDimension(settings.productCardHeightIn, 3);
   const categoryCardWidthIn = resolveCardDimension(settings.categoryCardWidthIn, 2);
   const categoryCardHeightIn = resolveCardDimension(settings.categoryCardHeightIn, 3);
+  const wrapCategoryNavigation = settings.catalogCategoryDisplay === 'wrap';
   const productCardGridStyle: React.CSSProperties = {
     gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${productCardWidthIn}in), 1fr))`,
     justifyItems: 'start',
@@ -380,6 +385,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     }
   }, [isRpos, rposStartWithCategories]);
   const [catalogSearch, setCatalogSearch] = useState('');
+  const [rposSearchMode, setRposSearchMode] = useState<'barcode' | 'all'>(
+    () => settings.rposDefaultSearchField || 'barcode'
+  );
+  useEffect(() => {
+    setRposSearchMode(settings.rposDefaultSearchField || 'barcode');
+  }, [settings.rposDefaultSearchField]);
   const [catalogView, setCatalogView] = useState<'grid' | 'list'>('grid');
   const [highlightedCatalogProductId, setHighlightedCatalogProductId] = useState<number | null>(null);
   const [catalogSort, setCatalogSort] = useState<'frequent' | 'featured' | 'name' | 'price-low' | 'price-high'>(
@@ -2140,7 +2151,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   }, [products]);
 
   const posSearchMode = settings.posDefaultSearchField || 'barcode';
-  const rposSearchMode = settings.rposDefaultSearchField || 'barcode';
 
   const posSearchMatches = useMemo(() => {
     const raw = posProductSearch.trim();
@@ -2256,7 +2266,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const catalogFilteredProducts = useMemo(() => {
     const hasSearchTerms = tokenizeSearchTerms(catalogSearch).length > 0;
     const filtered = products.filter((p) => {
-      if (catalogCategory !== 'All' && p.category !== catalogCategory) return false;
+      if (
+        catalogCategory !== 'All' &&
+        p.category !== catalogCategory &&
+        !(isRpos && rposSearchMode === 'all' && hasSearchTerms)
+      ) {
+        return false;
+      }
       if (hasSearchTerms) {
         const taxRate = p.taxRate ?? settings.taxRate ?? 0;
         const searchableValues =
@@ -3009,91 +3025,104 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     </div>
   );
 
+  const renderTicketTabs = () => (
+    <header
+      className={`bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0 z-10 ${
+        isRpos ? 'px-2 py-1.5' : 'px-3 sm:px-4 py-2'
+      }`}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div
+          role="tablist"
+          aria-label={isRtl ? 'فواتير البيع المفتوحة' : 'Open tickets'}
+          className="flex w-fit min-w-0 max-w-[calc(100%-2.75rem)] flex-none items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {tabs.map((tab) => {
+            const isActive = tab.id === activeTabId;
+            const itemCount = tab.cart.reduce((s, i) => s + i.quantity, 0);
+            const tabTotal = tab.cart.reduce(
+              (s, i) => s + i.product.retailPrice * i.quantity,
+              0
+            );
+
+            return (
+              <div
+                key={tab.id}
+                className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border px-1.5 text-xs font-bold transition-all active:scale-[0.98] ${
+                  isActive
+                    ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => {
+                    if (tab.id !== activeTabId) {
+                      postCustomerDisplayMessage({ type: 'ticket-opened' });
+                    }
+                    setActiveTabId(tab.id);
+                    focusBarcodeInput();
+                  }}
+                  className={`flex items-center gap-2 text-left ${isRpos ? 'px-1.5 py-2' : 'px-2.5 py-2'}`}
+                >
+                  {tab.isHeld && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"
+                      title={isRtl ? 'الفاتورة معلقة' : 'Ticket on Hold'}
+                    />
+                  )}
+                  <span>{tab.label}</span>
+                  {itemCount > 0 && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                        isActive ? 'bg-slate-700 text-white' : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {itemCount} | {c} {tabTotal.toFixed(2)}
+                    </span>
+                  )}
+                </button>
+
+                {tabs.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleCloseTab(tab.id)}
+                    className={`me-1 rounded p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                      isActive
+                        ? 'text-slate-300 hover:bg-slate-700 hover:text-white'
+                        : 'text-slate-400 hover:bg-slate-100 hover:text-red-600'
+                    }`}
+                    title={isRtl ? 'إغلاق الفاتورة' : 'Close ticket'}
+                    aria-label={`${isRtl ? 'إغلاق' : 'Close'} ${tab.label}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={handleNewTab}
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          title={isRtl ? 'فتح فاتورة جديدة' : 'Open new invoice tab'}
+          aria-label={isRtl ? 'فتح فاتورة جديدة' : 'New ticket'}
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+      </div>
+    </header>
+  );
+
   return (
     <div
       onClick={handleContainerClick}
       className="flex-1 flex flex-col min-h-0 bg-slate-100 overflow-hidden relative pb-[0.5cm]"
     >
-      {/* 1. TOP BAR: MULTI-INVOICE TICKET TABS */}
-      <header className="bg-white border-b border-slate-200 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 shrink-0 z-10 shadow-xs">
-        <div className="flex items-center gap-2 overflow-x-auto min-w-0 flex-1 py-0.5">
-          <div className="flex items-center gap-1.5 shrink-0">
-            {tabs.map((tab) => {
-              const isActive = tab.id === activeTabId;
-              const itemCount = tab.cart.reduce((s, i) => s + i.quantity, 0);
-              const tabTotal = tab.cart.reduce(
-                (s, i) => s + i.product.retailPrice * i.quantity,
-                0
-              );
-
-              return (
-                <div
-                  key={tab.id}
-                  className={`flex items-center rounded-lg text-xs font-medium transition-all shrink-0 border ${
-                    isActive
-                      ? 'bg-blue-50 text-blue-900 border-blue-400 shadow-xs font-bold'
-                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (tab.id !== activeTabId) {
-                        postCustomerDisplayMessage({ type: 'ticket-opened' });
-                      }
-                      setActiveTabId(tab.id);
-                      focusBarcodeInput();
-                    }}
-                    className="px-3 py-1.5 flex items-center gap-2 text-left"
-                  >
-                    {tab.isHeld && (
-                      <span
-                        className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"
-                        title="Ticket on Hold"
-                      />
-                    )}
-                    <span>{tab.label}</span>
-                    {itemCount > 0 && (
-                      <span
-                        className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-                          isActive
-                            ? 'bg-blue-600 text-white font-bold'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {itemCount} | {c} {tabTotal.toFixed(2)}
-                      </span>
-                    )}
-                  </button>
-
-                  {tabs.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleCloseTab(tab.id)}
-                      className="p-1 mr-1 text-slate-400 hover:text-red-600 hover:bg-white rounded transition-colors"
-                      title="Close ticket"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleNewTab}
-            className="px-2.5 py-1.5 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 border border-slate-200 rounded-lg text-slate-700 text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors"
-            title={isRtl ? 'فتح فاتورة جديدة' : 'Open new invoice tab'}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{isRtl ? 'فاتورة جديدة' : 'New Tab'}</span>
-          </button>
-
-        </div>
-
-      </header>
+      {!isRpos && renderTicketTabs()}
 
       {/* Universal Register Feedback Banner (Always visible in both POS and RPOS) */}
       {feedback && (
@@ -3174,12 +3203,50 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <div className="shrink-0 border-b border-slate-200 bg-slate-100/80 p-2.5 sm:p-3">
               <div className="flex min-w-0 flex-row items-stretch gap-1.5 min-[900px]:gap-2">
                 <div className="flex min-w-0 flex-1 items-stretch gap-1.5 min-[900px]:gap-2">
-                  <div className="relative min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatalogCategory('All');
+                      setCatalogPage(1);
+                      setCatalogSearch('');
+                      setIsBrowsingCategories(false);
+                    }}
+                    aria-label={isRtl ? 'كل الفئات' : 'All categories'}
+                    aria-pressed={catalogCategory === 'All'}
+                    title={isRtl ? 'كل الفئات' : 'All categories'}
+                    className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-blue-300 ${
+                      catalogCategory === 'All'
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:bg-blue-50'
+                    }`}
+                  >
+                    <LayoutGrid className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRposSearchMode((mode) => (mode === 'barcode' ? 'all' : 'barcode'))
+                    }
+                    aria-label={
+                      rposSearchMode === 'barcode'
+                        ? (isRtl ? 'التبديل إلى البحث' : 'Switch to search mode')
+                        : (isRtl ? 'التبديل إلى مسح الباركود' : 'Switch to barcode scan mode')
+                    }
+                    aria-pressed={rposSearchMode === 'all'}
+                    title={
+                      rposSearchMode === 'barcode'
+                        ? (isRtl ? 'التبديل إلى البحث' : 'Switch to search mode')
+                        : (isRtl ? 'التبديل إلى مسح الباركود' : 'Switch to barcode scan mode')
+                    }
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-sky-200 bg-sky-50 text-sky-700 shadow-xs transition-colors hover:bg-sky-100 focus:outline-none focus:ring-2 focus:ring-sky-300"
+                  >
                     {rposSearchMode === 'barcode' ? (
-                      <Barcode className={`pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-sky-600 ${isRtl ? 'right-3' : 'left-3'}`} />
+                      <Barcode className="h-4 w-4" />
                     ) : (
-                      <Search className={`pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 text-sky-600 ${isRtl ? 'right-3' : 'left-3'}`} />
+                      <Search className="h-4 w-4" />
                     )}
+                  </button>
+                  <div className="relative min-w-0 flex-1">
                     <input
                       ref={rposSearchInputRef}
                       id="rpos-search-scanner-input"
@@ -3225,13 +3292,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       placeholder={
                         rposSearchMode === 'barcode'
                           ? (isRtl ? 'امسح أو أدخل الباركود...' : 'Scan or enter barcode...')
-                          : catalogCategory === 'All'
-                            ? (isRtl ? 'ابحث بجميع التفاصيل أو امسح الباركود...' : 'Search all details or scan barcode...')
-                            : isRtl
-                              ? `بحث في ${getGroupDisplayName(catalogCategory)}...`
-                              : `Search ${getGroupDisplayName(catalogCategory)}...`
+                          : (isRtl
+                              ? 'ابحث في جميع المنتجات أو امسح الباركود...'
+                              : 'Search all products or scan barcode...')
                       }
-                      className={`h-full w-full rounded-[5px] border border-sky-200 bg-sky-50 py-2.5 text-xs font-medium text-slate-900 shadow-xs placeholder:text-sky-700/60 focus:bg-white focus:outline-none ${rposSearchMode === 'barcode' ? 'font-mono' : ''} ${isRtl ? 'pr-9 pl-9' : 'pl-9 pr-9'}`}
+                      className={`h-full w-full rounded-[5px] border border-sky-200 bg-sky-50 py-2.5 text-xs font-medium text-slate-900 shadow-xs placeholder:text-sky-700/60 focus:bg-white focus:outline-none ${rposSearchMode === 'barcode' ? 'font-mono' : ''} ${isRtl ? 'pr-3 pl-9' : 'pl-3 pr-9'}`}
                     />
                     {catalogSearch && (
                       <button
@@ -3252,33 +3317,56 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       type="button"
                       onClick={onOpenSalesHistory}
                       aria-label={isRtl ? 'سجل المبيعات' : 'Sales history'}
-                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-600 p-0 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 min-[900px]:h-auto min-[900px]:w-auto min-[900px]:px-3.5 min-[900px]:py-2.5"
+                      title={isRtl ? 'سجل المبيعات' : 'Sales history'}
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-emerald-600 bg-emerald-600 text-white shadow-xs transition-colors hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-300"
                     >
                       <HistoryIcon className="h-4 w-4 text-white" />
-                      <span className="hidden min-[900px]:inline">{isRtl ? 'سجل المبيعات' : 'Sales History'}</span>
+                    </button>
+                  )}
+                  {onOpenInventory && (
+                    <button
+                      type="button"
+                      onClick={onOpenInventory}
+                      aria-label={isRtl ? 'المخزون' : 'Inventory'}
+                      title={isRtl ? 'المخزون' : 'Inventory'}
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 shadow-xs transition-colors hover:border-blue-300 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-300"
+                    >
+                      <Package className="h-4 w-4" aria-hidden="true" />
                     </button>
                   )}
                 </div>
-                <select
-                  aria-label={isRtl ? 'ترتيب المنتجات' : 'Sort products'}
-                  value={catalogSort}
-                  onChange={(event) => {
-                    setCatalogSort(event.target.value as typeof catalogSort);
-                    requestAnimationFrame(() => focusBarcodeInput());
-                  }}
-                  className="h-10 w-28 min-w-0 shrink-0 rounded-[5px] border border-violet-200 bg-violet-50 px-1.5 text-[10px] font-bold text-violet-900 shadow-xs transition-colors hover:bg-violet-100 focus:border-violet-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-200 min-[900px]:h-auto min-[900px]:w-44 min-[900px]:px-3 min-[900px]:py-2.5 min-[900px]:text-xs"
+                <div
+                  title={isRtl ? 'ترتيب المنتجات' : 'Sort products'}
+                  className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-violet-200 bg-violet-50 text-violet-800 shadow-xs transition-colors hover:bg-violet-100 focus-within:border-violet-500 focus-within:ring-2 focus-within:ring-violet-200"
                 >
-                  <option value="frequent">{isRtl ? 'الأكثر استخداماً' : 'Frequently Used'}</option>
-                  <option value="featured">{isRtl ? 'الترتيب الافتراضي' : 'Featured'}</option>
-                  <option value="name">{isRtl ? 'الاسم: أ إلى ي' : 'Name: A to Z'}</option>
-                  <option value="price-low">{isRtl ? 'السعر: الأقل أولاً' : 'Price: Low to high'}</option>
-                  <option value="price-high">{isRtl ? 'السعر: الأعلى أولاً' : 'Price: High to low'}</option>
-                </select>
+                  <ArrowUpDown className="h-4 w-4" aria-hidden="true" />
+                  <select
+                    aria-label={isRtl ? 'ترتيب المنتجات' : 'Sort products'}
+                    value={catalogSort}
+                    onChange={(event) => {
+                      setCatalogSort(event.target.value as typeof catalogSort);
+                      requestAnimationFrame(() => focusBarcodeInput());
+                    }}
+                    className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
+                  >
+                    <option value="frequent">{isRtl ? 'الأكثر استخداماً' : 'Frequently Used'}</option>
+                    <option value="featured">{isRtl ? 'الترتيب الافتراضي' : 'Featured'}</option>
+                    <option value="name">{isRtl ? 'الاسم: أ إلى ي' : 'Name: A to Z'}</option>
+                    <option value="price-low">{isRtl ? 'السعر: الأقل أولاً' : 'Price: Low to high'}</option>
+                    <option value="price-high">{isRtl ? 'السعر: الأعلى أولاً' : 'Price: High to low'}</option>
+                  </select>
+                </div>
               </div>
             </div>
 
             {/* 3. Product Cards Grid */}
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 pb-24 sm:p-2.5 sm:pb-24 min-[900px]:pb-2.5 bg-slate-100/60">
+            <div
+              className={`min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-100/60 ${
+                isBrowsingCategories
+                  ? 'p-2 pb-24 sm:p-2.5 sm:pb-24 min-[900px]:pb-2.5'
+                  : 'px-2 pb-24 pt-0 sm:px-2.5 sm:pb-24 sm:pt-0 min-[900px]:pb-2.5'
+              }`}
+            >
               {isBrowsingCategories ? (
                 <>
                   {rposCategoryError && (
@@ -3381,34 +3469,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="mb-2 flex items-stretch gap-1.5 overflow-x-auto pb-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCatalogCategory('All');
-                        setCatalogPage(1);
-                        setCatalogSearch('');
-                        setIsBrowsingCategories(false);
-                      }}
-                      className={`group flex w-28 sm:w-32 shrink-0 items-center gap-2 rounded-xl border bg-white px-2 py-1.5 text-start shadow-xs transition-all active:scale-[0.98] ${
-                        catalogCategory === 'All'
-                          ? 'border-blue-600 bg-blue-50/50 text-blue-800 ring-2 ring-blue-500/20 shadow-sm'
-                          : 'border-slate-200 text-slate-700 hover:border-blue-300 hover:shadow-sm'
+                  <div className="sticky top-0 z-30 -mx-2 mb-2 flex min-w-0 items-stretch gap-1.5 bg-slate-100/95 px-2 pb-2 sm:-mx-2.5 sm:px-2.5">
+                    <div
+                      className={`min-w-0 flex-1 ${
+                        wrapCategoryNavigation
+                          ? 'grid w-full gap-2'
+                          : 'flex items-stretch gap-1.5 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
                       }`}
+                      style={wrapCategoryNavigation ? productCardGridStyle : undefined}
                     >
-                      <span
-                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
-                          catalogCategory === 'All'
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-100 text-slate-500 group-hover:bg-blue-50 group-hover:text-blue-700'
-                        }`}
-                      >
-                        <LayoutGrid className="h-4 w-4" />
-                      </span>
-                      <span className="min-w-0 flex-1 text-[11px] font-bold leading-tight line-clamp-2">
-                        {isRtl ? 'الكل' : 'All'}
-                      </span>
-                    </button>
                     {availableGroups.map((group) => {
                       const active = catalogCategory === group;
                       const imageData = categoryImageByName.get(group) || '';
@@ -3427,11 +3496,20 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                             setCatalogSearch('');
                             setIsBrowsingCategories(false);
                           }}
-                          className={`group relative flex w-36 sm:w-40 shrink-0 items-center gap-2 rounded-xl border bg-white px-2 py-1.5 text-start shadow-xs transition-all active:scale-[0.98] ${
+                          className={`group relative flex items-center rounded-xl border bg-white text-start shadow-xs transition-all active:scale-[0.98] ${
+                            wrapCategoryNavigation
+                              ? 'w-full min-w-0 gap-1.5 px-1.5 py-1'
+                              : 'w-36 shrink-0 gap-2 px-2 py-1.5 sm:w-40'
+                          } ${
                             active
                               ? 'border-blue-600 bg-blue-50/50 text-blue-800 ring-2 ring-blue-500/20 shadow-sm'
                               : 'border-slate-200 text-slate-700 hover:border-blue-300 hover:shadow-sm'
                           }`}
+                          style={
+                            wrapCategoryNavigation
+                              ? { maxWidth: `${productCardWidthIn}in` }
+                              : undefined
+                          }
                         >
                           {cartCount > 0 && (
                             <span
@@ -3441,7 +3519,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                               {cartCount}
                             </span>
                           )}
-                          <span className="product-image-surface flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white">
+                          <span
+                            className={`product-image-surface flex shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white ${
+                              wrapCategoryNavigation ? 'h-7 w-7' : 'h-10 w-10'
+                            }`}
+                          >
                             {imageData ? (
                               <img
                                 src={imageData}
@@ -3452,12 +3534,18 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                               <LayoutGrid className="h-4 w-4 text-slate-300" />
                             )}
                           </span>
-                          <span className="min-w-0 flex-1 text-[11px] font-bold leading-tight line-clamp-2 break-words" title={getGroupDisplayName(group)}>
+                          <span
+                            className={`min-w-0 flex-1 font-bold leading-tight line-clamp-2 break-words ${
+                              wrapCategoryNavigation ? 'text-[10px]' : 'text-[11px]'
+                            }`}
+                            title={getGroupDisplayName(group)}
+                          >
                             {getGroupDisplayName(group)}
                           </span>
                         </button>
                       );
                     })}
+                    </div>
                   </div>
                   <div
                     className="grid gap-2"
@@ -3468,90 +3556,89 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                     const inCartCount = cart.find((ci) => ci.product.id === prod.id)?.quantity || 0;
 
                     return (
-                      <button
+                      <div
                         key={prod.id}
-                        type="button"
-                        disabled={isOut}
-                        onMouseDown={(event) => {
-                          if (event.button === 0) event.preventDefault();
-                        }}
-                        onClick={() => addToCart(prod)}
-                        className={`rpos-product-card group relative flex w-full select-none flex-col overflow-hidden rounded-2xl border bg-white p-1.5 text-start shadow-sm transition-all active:scale-[0.99] ${
-                          isOut
-                            ? 'cursor-not-allowed border-slate-200 opacity-60'
-                            : inCartCount > 0
-                            ? 'border-blue-500 ring-2 ring-blue-500/20 shadow-md'
-                            : 'border-slate-200 hover:-translate-y-0.5 hover:border-blue-400 hover:shadow-lg'
-                        }`}
-                        style={{
-                          maxWidth: `${productCardWidthIn}in`,
-                          height: `${productCardHeightIn}in`,
-                        }}
+                        className="w-full min-w-0"
+                        style={{ maxWidth: `${productCardWidthIn}in` }}
                       >
-                        <div className="product-image-surface relative mb-1.5 flex min-h-0 flex-1 w-full items-center justify-center overflow-hidden rounded-2xl bg-white">
-                          {!prod.imagePath && !prod.imageData && (
-                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300">
-                              <PackageCheck className="h-10 w-10" />
-                              <span className="text-[10px] font-medium text-slate-400">
-                                {isRtl ? 'لا توجد صورة' : 'No image'}
-                              </span>
-                            </div>
-                          )}
-                          {(prod.imagePath || prod.imageData) && (
-                            <ProductImage
-                              imagePath={prod.imagePath}
-                              imageData={prod.imageData}
-                              alt={prod.name}
-                              className="relative z-10 h-auto w-auto max-h-full max-w-full object-contain p-1"
-                            />
-                          )}
-                          {inCartCount > 0 && (
-                            <span className={`absolute ${isRtl ? 'left-2' : 'right-2'} top-2 z-20 inline-flex items-center gap-1 rounded-full bg-blue-700 px-2.5 py-1 text-[10px] font-bold text-white shadow-sm`}>
-                              <ShoppingBag className="h-3 w-3" />
-                              ×{inCartCount}
-                            </span>
-                          )}
-                          {isOut && (
-                            <span className={`absolute bottom-2 ${isRtl ? 'right-2' : 'left-2'} z-20 rounded-full bg-slate-900/80 px-2.5 py-1 text-[10px] font-bold text-white`}>
-                              {isRtl ? 'نفذ المخزون' : 'Out of stock'}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="mt-auto flex w-full shrink-0 flex-col gap-0.5 pt-1">
-                          <div className="flex w-full min-w-0 flex-col items-center text-center">
-                            <div
-                              dir="ltr"
-                              title={prod.name}
-                              className="w-full truncate whitespace-nowrap text-[11px] font-medium leading-snug text-slate-900"
-                            >
-                              {prod.name}
-                            </div>
-                            {prod.nameAr && (
-                              <div
-                                dir="rtl"
-                                title={prod.nameAr}
-                                className="w-full truncate whitespace-nowrap text-[10px] font-medium leading-snug text-slate-500"
-                              >
-                                {prod.nameAr}
+                        <button
+                          type="button"
+                          disabled={isOut}
+                          onMouseDown={(event) => {
+                            if (event.button === 0) event.preventDefault();
+                          }}
+                          onClick={() => addToCart(prod)}
+                          className={`rpos-product-card group relative flex w-full select-none flex-col overflow-hidden rounded-2xl border bg-white text-start shadow-sm transition-all active:scale-[0.99] ${
+                            isOut
+                              ? 'cursor-not-allowed border-slate-200 opacity-60'
+                              : inCartCount > 0
+                              ? 'border-blue-500 ring-2 ring-blue-500/20 shadow-md'
+                              : 'border-slate-200 hover:-translate-y-0.5 hover:border-blue-400 hover:shadow-lg'
+                          }`}
+                          style={{ height: `${productCardHeightIn}in` }}
+                        >
+                          <div className="product-image-surface relative mb-1.5 flex aspect-square w-full flex-none items-center justify-center overflow-hidden rounded-2xl bg-white">
+                            {!prod.imagePath && !prod.imageData && (
+                              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300">
+                                <PackageCheck className="h-10 w-10" />
+                                <span className="text-[10px] font-medium text-slate-400">
+                                  {isRtl ? 'لا توجد صورة' : 'No image'}
+                                </span>
                               </div>
                             )}
-                          </div>
-
-                          <div className="flex w-full flex-col items-center gap-1">
-                            <div className="min-w-0 max-w-full text-center">
-                              <span className="font-mono text-sm font-black tabular-nums text-red-600">
-                                {c} {prod.retailPrice.toFixed(2)}
+                            {(prod.imagePath || prod.imageData) && (
+                              <ProductImage
+                                imagePath={prod.imagePath}
+                                imageData={prod.imageData}
+                                alt={prod.name}
+                                className="relative z-10 h-auto w-auto max-h-full max-w-full object-contain"
+                              />
+                            )}
+                            {inCartCount > 0 && (
+                              <span className={`absolute ${isRtl ? 'left-2' : 'right-2'} top-2 z-20 inline-flex items-center gap-1 rounded-full bg-blue-700 px-2.5 py-1 text-[10px] font-bold text-white shadow-sm`}>
+                                <ShoppingBag className="h-3 w-3" />
+                                ×{inCartCount}
                               </span>
-                            </div>
+                            )}
                             {isOut && (
-                              <span className="max-w-full truncate rounded-lg bg-slate-100 px-1.5 py-1 text-[9px] font-bold text-slate-500">
-                                {isRtl ? 'نفذ' : 'Unavailable'}
+                              <span className={`absolute bottom-2 ${isRtl ? 'right-2' : 'left-2'} z-20 rounded-full bg-slate-900/80 px-2.5 py-1 text-[10px] font-bold text-white`}>
+                                {isRtl ? 'نفذ المخزون' : 'Out of stock'}
                               </span>
                             )}
                           </div>
+
+                          <div className="mt-auto flex w-full shrink-0 flex-col gap-0.5 px-1.5 pb-1.5 pt-1">
+                            <div className="flex w-full min-w-0 flex-col items-center text-center">
+                              <div
+                                dir="ltr"
+                                title={prod.name}
+                                className="w-full truncate whitespace-nowrap text-[11px] font-medium leading-snug text-slate-900"
+                              >
+                                {prod.name}
+                              </div>
+                              {prod.nameAr && (
+                                <div
+                                  dir="rtl"
+                                  title={prod.nameAr}
+                                  className="w-full truncate whitespace-nowrap text-[10px] font-medium leading-snug text-slate-500"
+                                >
+                                  {prod.nameAr}
+                                </div>
+                              )}
+                            </div>
                         </div>
-                      </button>
+                        </button>
+                        <div className="mt-1 flex min-h-8 w-full flex-col items-center justify-center gap-0.5 rounded-lg border border-slate-200 bg-white px-1.5 py-1 shadow-xs">
+                          <span className="font-mono text-sm font-black tabular-nums text-red-600">
+                            {c} {prod.retailPrice.toFixed(2)}
+                          </span>
+                          {isOut && (
+                            <span className="max-w-full truncate rounded-lg bg-slate-100 px-1.5 py-0.5 text-[9px] font-bold text-slate-500">
+                              {isRtl ? 'نفذ' : 'Unavailable'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     );
                   })}
                   </div>
@@ -4021,32 +4108,27 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               : mobileTab === 'checkout' ? 'flex flex-1 min-[900px]:flex-none' : 'hidden min-[900px]:flex'
           }`}
         >
-          {/* Header */}
-          <div className={`px-3 ${isRpos ? 'py-1' : 'py-2'} border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0 gap-2`}>
-            <div className="min-w-0">
-              <h2 className={`${isRpos ? 'text-xs' : 'text-sm'} font-bold text-slate-900 flex items-center gap-1.5`}>
-                {!isRpos && <Zap className="h-4 w-4 text-amber-600 shrink-0" />}
-                <span>
-                  {isRpos
-                    ? activeTab.label
-                    : (isRtl ? 'المنتجات سريعة الحركة' : 'Fast Moving Items')}
-                </span>
-              </h2>
-              {!isRpos && (
+          {isRpos && renderTicketTabs()}
+          {/* Fast-moving product header */}
+          {!isRpos && (
+            <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0 gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Zap className="h-4 w-4 text-amber-600 shrink-0" />
+                  <span>{isRtl ? 'المنتجات سريعة الحركة' : 'Fast Moving Items'}</span>
+                </h2>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   {fastMovingMode === 'frequent'
                     ? (isRtl ? 'المنتجات الأكثر مبيعاً' : 'Frequent Products')
                     : activeTab.label}{' '}
                   · {cart.length} {isRtl ? 'بنود' : 'lines'} ({totalUnitsInCart} {isRtl ? 'قطع' : 'items'})
                 </p>
-              )}
-            </div>
-            {!isRpos && (
+              </div>
               <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200">
                 {displayedFastMovingProductIds.filter((id) => id !== null && productsById.has(id)).length}/9
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
           {(linkedTable || linkedRunningOrder || (settings.enableOrderManagement && cart.length > 0)) && (
             <div className="border-b border-blue-200 bg-blue-50/80 px-2.5 py-1.5 shrink-0 flex flex-wrap items-center justify-between gap-1.5">

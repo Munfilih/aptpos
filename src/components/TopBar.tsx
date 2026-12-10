@@ -287,6 +287,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       : launcherSummary?.storeName?.trim() || appName;
   const settingsSectionLabel: Record<SettingsSectionId, string> = {
     general: language === 'ar' ? 'عام' : 'General',
+    rpos: language === 'ar' ? 'إعدادات RPOS' : 'RPOS Settings',
     business: language === 'ar' ? 'الأعمال' : 'Business',
     billing: language === 'ar' ? 'الفوترة' : 'Billing',
     'voucher-numbers': language === 'ar' ? 'أرقام الفواتير والسندات' : 'Voucher Numbers',
@@ -2071,6 +2072,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <div className="[&_.settings-section-tabs]:!w-full [&_.settings-section-tabs]:flex-wrap">
                       <SettingsSectionTabs
                         activeSection={null}
+                        appScreenMode={appScreenMode}
                         isAdmin={currentUser?.role === 'admin'}
                         isAppAdmin={isAppAdmin}
                         onSelect={(section) => {
@@ -2140,24 +2142,40 @@ export const TopBar: React.FC<TopBarProps> = ({
             ) : (
               <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:gap-4">
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <div className="relative min-w-[200px] flex-1">
-                    <Search
-                      aria-hidden="true"
-                      className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                    />
-                    <input
-                      type="search"
-                      value={launcherSearch}
-                      onChange={(event) => setLauncherSearch(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' && filteredLauncherItems[0]) {
-                          handleLauncherEntry(filteredLauncherItems[0]);
-                        }
-                      }}
-                      placeholder={language === 'ar' ? 'ابحث عن شاشة أو تقرير أو إعداد...' : 'Search screens, reports, or settings...'}
-                      aria-label={language === 'ar' ? 'بحث في الوحدات' : 'Search modules'}
-                      className="w-full rounded-xl border border-slate-200 bg-white/95 py-2 pe-3 ps-9 text-sm text-slate-900 shadow-2xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                    />
+                  <div className="flex min-w-[220px] w-full max-w-[410px] flex-1 items-center gap-2">
+                    <div className="relative min-w-0 flex-1">
+                      <Search
+                        aria-hidden="true"
+                        className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                      />
+                      <input
+                        type="search"
+                        value={launcherSearch}
+                        onChange={(event) => setLauncherSearch(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' && filteredLauncherItems[0]) {
+                            handleLauncherEntry(filteredLauncherItems[0]);
+                          }
+                        }}
+                        placeholder={language === 'ar' ? 'ابحث عن شاشة أو تقرير أو إعداد...' : 'Search screens, reports, or settings...'}
+                        aria-label={language === 'ar' ? 'بحث في الوحدات' : 'Search modules'}
+                        className="w-full rounded-xl border border-slate-200 bg-white/95 py-2 pe-3 ps-9 text-sm text-slate-900 shadow-2xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                      />
+                    </div>
+                    {hasTabPermission('settings') && (
+                      <button
+                        type="button"
+                        title={language === 'ar' ? 'الإعدادات' : 'Settings'}
+                        aria-label={language === 'ar' ? 'الإعدادات' : 'Settings'}
+                        onClick={() => {
+                          handleSelectNavigationTab('settings');
+                          setLauncherSearch('');
+                        }}
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white/95 text-slate-600 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                      >
+                        <SettingsIcon className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
 
                   {/* Quick Layout Mode Switcher */}
@@ -2198,6 +2216,40 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     <span>{language === 'ar' ? 'تخصيص' : 'Customize'}</span>
                   </button>
+
+                  {currentUser && (
+                    <div className={`flex min-w-0 shrink-0 items-center gap-3 ${language === 'ar' ? 'order-first' : 'ml-auto'}`}>
+                      <div
+                        className="flex min-w-0 cursor-pointer items-center gap-2.5"
+                        onDoubleClick={toggleLanguage}
+                        title={language === 'ar' ? 'انقر مرتين لتغيير اللغة' : 'Double-click to switch language'}
+                      >
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold uppercase text-white shadow-xs">
+                          {(currentUser.displayName || currentUser.username || 'U').slice(0, 2)}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-slate-900">
+                            {currentUser.displayName || currentUser.username}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-500">
+                            {currentUser.username} · {currentUser.role}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeLauncher();
+                          onLogout();
+                        }}
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 text-xs font-bold text-red-700 shadow-2xs transition-colors hover:bg-red-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+                        aria-label={language === 'ar' ? 'تسجيل الخروج' : 'Log out'}
+                      >
+                        <LogOut className="h-3.5 w-3.5" strokeWidth={2.2} />
+                        <span>{language === 'ar' ? 'تسجيل الخروج' : 'Log Out'}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {filteredLauncherItems.length === 0 && (
@@ -2315,39 +2367,6 @@ export const TopBar: React.FC<TopBarProps> = ({
               </div>
             )}
 
-            {currentUser && (
-              <div className="mt-2 flex shrink-0 items-center justify-between gap-3 border-t border-slate-200/80 bg-white/85 px-3 py-2.5 backdrop-blur-sm rounded-b-2xl sm:rounded-b-3xl">
-                <div
-                  className="flex min-w-0 cursor-pointer items-center gap-2.5"
-                  onDoubleClick={toggleLanguage}
-                  title={language === 'ar' ? 'انقر مرتين لتغيير اللغة' : 'Double-click to switch language'}
-                >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs font-bold uppercase text-white shadow-xs">
-                    {(currentUser.displayName || currentUser.username || 'U').slice(0, 2)}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-bold text-slate-900">
-                      {currentUser.displayName || currentUser.username}
-                    </div>
-                    <div className="truncate text-[11px] text-slate-500">
-                      {currentUser.username} · {currentUser.role}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeLauncher();
-                    onLogout();
-                  }}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 text-xs font-bold text-red-700 shadow-2xs transition-colors hover:bg-red-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
-                  aria-label={language === 'ar' ? 'تسجيل الخروج' : 'Log out'}
-                >
-                  <LogOut className="h-3.5 w-3.5" strokeWidth={2.2} />
-                  <span>{language === 'ar' ? 'تسجيل الخروج' : 'Log Out'}</span>
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}

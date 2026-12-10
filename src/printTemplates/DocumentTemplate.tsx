@@ -457,6 +457,19 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   const isThermal = format === '58mm' || format === '80mm';
   const companyAddressLines = getCompanyAddressLines(data);
   const fullCompanyAddress = companyAddressLines.join(', ');
+  const invoiceNumberLabel =
+    data.documentType === 'sales-invoice' || data.documentType === 'purchase-invoice'
+      ? data.multiLanguage
+        ? 'Invoice # / رقم الفاتورة'
+        : data.direction === 'rtl'
+          ? 'رقم الفاتورة'
+          : 'Invoice #'
+      : undefined;
+  const alignArabicCompanyNameLeft =
+    format === 'A4' &&
+    invoiceNumberLabel !== undefined &&
+    !data.multiLanguage &&
+    data.direction !== 'rtl';
   const isCompact = variant === 'minimal';
   const isTaxOriented = variant === 'tax-oriented';
   const isModern80mm = format === '80mm' && !isCompact;
@@ -1410,7 +1423,16 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 </div>
               )}
               {!isKot && data.companyNameAr && (
-                <div dir="rtl" style={{ fontSize: '1.12em', fontWeight: 700, color: '#1e293b', marginTop: '2px' }}>
+                <div
+                  dir="rtl"
+                  style={{
+                    fontSize: '1.12em',
+                    fontWeight: 700,
+                    color: '#1e293b',
+                    marginTop: '2px',
+                    textAlign: alignArabicCompanyNameLeft ? 'left' : undefined,
+                  }}
+                >
                   {data.companyNameAr}
                 </div>
               )}
@@ -1465,6 +1487,9 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             </div>
             {data.number && (
               <div style={{ marginTop: '6px', fontSize: '1.08em', fontWeight: 800, fontFamily: MODERN_DIGIT_FONT, color: palette.accent }}>
+                {format === 'A4' && invoiceNumberLabel && (
+                  <span style={{ fontSize: '0.78em', marginInlineEnd: '4px' }}>{invoiceNumberLabel}:</span>
+                )}
                 {data.number}
               </div>
             )}
@@ -1879,6 +1904,46 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           </div>
         );
       })()}
+      {data.bankDetails && data.bankDetails.length > 0 && (
+        <section
+          dir={data.direction || 'ltr'}
+          style={{
+            marginTop: isCompact ? '7px' : '12px',
+            paddingTop: '6px',
+            borderTop: divider,
+            color: palette.muted,
+            fontSize: '0.82em',
+          }}
+        >
+          <div style={{ color: palette.primary, fontWeight: 800 }}>
+            {data.multiLanguage
+              ? 'Bank Details / التفاصيل البنكية'
+              : data.direction === 'rtl'
+                ? 'التفاصيل البنكية'
+                : 'Bank Details'}
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              gap: '3px 14px',
+              marginTop: '4px',
+            }}
+          >
+            {data.bankDetails.map((detail, index) => (
+              <div
+                key={`${detail.label}-${index}`}
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '3px', minWidth: 0 }}
+              >
+                <strong><bdi dir="auto">{detail.label}:</bdi></strong>
+                <bdi dir="auto" style={{ overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>
+                  {detail.value}
+                </bdi>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {isKot && isThermal ? (
         <footer
           style={{

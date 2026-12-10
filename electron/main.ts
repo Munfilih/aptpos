@@ -122,6 +122,45 @@ function getCustomerDisplayPreferencesPath(): string {
   return path.join(app.getPath('userData'), 'customer-display.json');
 }
 
+function getProductImagePickerPreferencesPath(): string {
+  return path.join(app.getPath('userData'), 'product-image-picker.json');
+}
+
+async function readLastProductImageDirectory(): Promise<string | null> {
+  try {
+    const parsed: unknown = JSON.parse(
+      await readFile(getProductImagePickerPreferencesPath(), 'utf8')
+    );
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('lastDirectory' in parsed) ||
+      typeof parsed.lastDirectory !== 'string' ||
+      !path.isAbsolute(parsed.lastDirectory)
+    ) {
+      console.error('Saved product image picker directory is invalid.');
+      return null;
+    }
+
+    const directoryStats = await stat(parsed.lastDirectory);
+    return directoryStats.isDirectory() ? parsed.lastDirectory : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    console.error('Could not read the saved product image picker directory.', error);
+    return null;
+  }
+}
+
+async function rememberProductImageDirectory(directory: string): Promise<void> {
+  const preferencesPath = getProductImagePickerPreferencesPath();
+  try {
+    await mkdir(path.dirname(preferencesPath), { recursive: true });
+    await writeFile(preferencesPath, JSON.stringify({ lastDirectory: directory }, null, 2), 'utf8');
+  } catch (error) {
+    console.error('Could not save the product image picker directory.', error);
+  }
+}
+
 async function readCustomerDisplayEnabled(): Promise<boolean> {
   try {
     const parsed: unknown = JSON.parse(await readFile(getCustomerDisplayPreferencesPath(), 'utf8'));
@@ -1245,12 +1284,19 @@ async function openCustomerDisplayWindow(options?: { focus?: boolean }): Promise
 
 ipcMain.handle('pos:choose-product-image', async (event) => {
   assertTrustedSender(event);
+  const lastDirectory = await readLastProductImageDirectory();
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow!, {
     title: 'Choose Product Image',
+    defaultPath: lastDirectory || app.getPath('pictures'),
     properties: ['openFile'],
     filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
   });
-  return canceled ? null : filePaths[0] || null;
+  if (canceled) return null;
+
+  const imagePath = filePaths[0] || null;
+  if (!imagePath) return null;
+  await rememberProductImageDirectory(path.dirname(imagePath));
+  return imagePath;
 });
 
 ipcMain.handle('pos:read-product-image', async (event, rawPath: unknown) => {

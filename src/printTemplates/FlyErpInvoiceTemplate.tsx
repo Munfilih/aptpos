@@ -401,6 +401,24 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
                       <div style={{ fontSize: '14px', fontWeight: 800, color: BRAND.text, lineHeight: 1.2 }}>
                         <bdi dir="ltr">{data.companyName}</bdi>
                       </div>
+                      {data.documentType === 'sales-invoice' &&
+                        data.companyNameAr &&
+                        !enableArabic &&
+                        !isRtl && (
+                          <div
+                            dir="rtl"
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              color: BRAND.muted,
+                              lineHeight: 1.2,
+                              textAlign: 'left',
+                              marginTop: '1px',
+                            }}
+                          >
+                            <bdi dir="rtl">{data.companyNameAr}</bdi>
+                          </div>
+                        )}
                       <div style={{ marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px', lineHeight: 1.22 }}>
                         {addressLines.map((line, lineIndex) => line.length > 0 && (
                           <div
@@ -544,6 +562,9 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
                         color: BRAND.navy,
                       }}
                     >
+                      {data.documentType === 'sales-invoice' && (
+                        <span style={{ fontSize: '9px', marginInlineEnd: '4px' }}>Invoice #:</span>
+                      )}
                       {data.number}
                     </div>
                   )}
@@ -801,6 +822,50 @@ export const FlyErpInvoiceTemplate: React.FC<FlyErpInvoiceTemplateProps> = ({ da
                     </div>
                   )}
                 </div>
+              </td>
+            </tr>
+          )}
+
+          {data.bankDetails && data.bankDetails.length > 0 && (
+            <tr style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+              <td style={{ paddingTop: '8px' }}>
+                <section
+                  dir={data.direction || 'ltr'}
+                  style={{
+                    borderTop: `1px solid ${BRAND.border}`,
+                    paddingTop: '6px',
+                    color: BRAND.muted,
+                    fontSize: '9px',
+                  }}
+                >
+                  <div style={{ color: BRAND.text, fontWeight: 800 }}>
+                    {data.multiLanguage
+                      ? 'Bank Details / التفاصيل البنكية'
+                      : data.direction === 'rtl'
+                        ? 'التفاصيل البنكية'
+                        : 'Bank Details'}
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: '3px 12px',
+                      marginTop: '4px',
+                    }}
+                  >
+                    {data.bankDetails.map((detail, index) => (
+                      <div
+                        key={`${detail.label}-${index}`}
+                        style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '3px', minWidth: 0 }}
+                      >
+                        <strong><bdi dir="auto">{detail.label}:</bdi></strong>
+                        <bdi dir="auto" style={{ overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>
+                          {detail.value}
+                        </bdi>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               </td>
             </tr>
           )}
